@@ -14,7 +14,7 @@ function bucketOf(ep, b) {
  *   best?: {uci:string, score:object}, second?: {uci:string, score:object},
  *   played?: object,  // score of the played move, mover's POV
  *   playedMaterial?: number,  // mover's material change (pawns) after the played move + best reply line
- *   sacrifice?: number,       // material the move leaves en prise (static exchange), pawns
+ *   sacrifice?: number,       // material the move newly leaves en prise (static exchange), pawns
  *   rating?: number,          // the mover's rating (chess.com scale); refRating if unknown
  * }>} plies
  * @param {typeof CLASSIFY} [P] thresholds (defaults from config.js; the calibration harness passes others)
@@ -60,6 +60,7 @@ export function classifyPlies(plies, P = CLASSIFY) {
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.
     const brilliant = loss <= BRILLIANT.maxLoss
+      && !(BRILLIANT.noKingMoves && /^K/.test(p.san ?? ''))  // castling still counts
       && (p.sacrifice ?? 0) >= BRILLIANT.minSacrifice
       && epPlayed >= BRILLIANT.minEpAfter
       && (!p.second || epSecond < BRILLIANT.maxEpWithout);

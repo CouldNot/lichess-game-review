@@ -53,20 +53,47 @@ function exchangeGain(chess, square) {
   return Math.max(0, gain);
 }
 
+/** The most the opponent (to move in `chess`) can win by capturing one of `color`'s pieces (not pawns or king). */
+function mostEnPrise(chess, color) {
+  let most = 0;
+  for (const row of chess.board()) {
+    for (const sq of row) {
+      if (!sq || sq.color !== color || sq.type === 'p' || sq.type === 'k') continue;
+      most = Math.max(most, exchangeGain(chess, sq.square));
+    }
+  }
+  return most;
+}
+
 /**
  * How much material (pawns) the mover has just offered: the most the opponent can win by
  * capturing any of the mover's pieces (not pawns or king), minus what the move itself captured.
  */
 export function sacrificedMaterial(fenAfter, moverColor, capturedValue) {
-  const chess = new Chess(fenAfter);
-  let most = 0;
-  for (const row of chess.board()) {
-    for (const sq of row) {
-      if (!sq || sq.color !== moverColor || sq.type === 'p' || sq.type === 'k') continue;
-      most = Math.max(most, exchangeGain(chess, sq.square));
-    }
+  return mostEnPrise(new Chess(fenAfter), moverColor) - capturedValue;
+}
+
+/**
+ * The sacrifice the move itself makes. A piece that was already en prise before the move is not a
+ * new offer, so only the increase counts, unless the piece en prise is the one that just moved
+ * (it moved from one attacked square to another). Before the move, "en prise" is measured as if
+ * the opponent were to move; when the mover is in check that can't be asked, so nothing counts as
+ * already en prise.
+ */
+export function newSacrifice(fenBefore, fenAfter, move, capturedValue) {
+  const after = sacrificedMaterial(fenAfter, move.color, capturedValue);
+  const before = new Chess(fenBefore);
+  let already = 0;
+  if (!before.inCheck()) {
+    const f = fenBefore.split(' ');
+    f[1] = f[1] === 'w' ? 'b' : 'w';
+    f[3] = '-';
+    already = mostEnPrise(new Chess(f.join(' ')), move.color);
   }
-  return most - capturedValue;
+  if (after > already) return after - already;
+  const chess = new Chess(fenAfter);
+  const moved = exchangeGain(chess, move.to) - capturedValue;
+  return moved >= after ? after : 0;
 }
 
 /** Replay SAN moves; record what classification needs for each ply. */
@@ -89,7 +116,7 @@ export function preparePlies(sans, book) {
       fenBefore,
       fenAfter,
       terminal: chess.isCheckmate() ? 'mate' : (chess.isStalemate() || chess.isInsufficientMaterial()) ? 'draw' : null,
-      sacrifice: chess.isGameOver() ? 0 : sacrificedMaterial(fenAfter, m.color, m.captured ? MATERIAL.values[m.captured] : 0),
+      sacrifice: chess.isGameOver() ? 0 : newSacrifice(fenBefore, fenAfter, m, m.captured ? MATERIAL.values[m.captured] : 0),
     };
   });
 }

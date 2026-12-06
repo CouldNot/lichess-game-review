@@ -74,3 +74,14 @@ test('not Brilliant: no sacrifice, already completely winning, or bad position a
   assert.notEqual(classifyPlies([{ ...brill, sacrifice: 8, second: { uci: 'h2h3', score: { cp: 900 } } }])[0].label, 'brilliant');
   assert.notEqual(classifyPlies([{ ...brill, sacrifice: 8, best: { uci: 'f3e5', score: { cp: -200 } }, second: { uci: 'h2h3', score: { cp: -250 } } }])[0].label, 'brilliant');
 });
+
+test('sacrifice: only what the move newly offers counts', async () => {
+  const { newSacrifice } = await import('../extension/core/analyze.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const play = (fen, san) => { const c = new Chess(fen); const m = c.move(san); return newSacrifice(fen, c.fen(), m, 0); };
+  const hanging = '4k3/8/3p4/4N3/8/8/8/4K3 w - - 0 1'; // the knight on e5 is already attacked by the d6 pawn
+  assert.equal(play(hanging, 'Kd1'), 0);  // leaving it there offers nothing new
+  assert.equal(play(hanging, 'Nc4'), 0);  // moving it to safety offers nothing
+  assert.equal(play(hanging, 'Nc6'), 0);
+  assert.equal(play('4k3/8/3p4/8/2N5/8/8/4K3 w - - 0 1', 'Ne5'), 3);  // a safe knight moved where the pawn takes it
+});

@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '4';
+export const CONFIG_VERSION = '5';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -36,10 +36,11 @@ export const MATERIAL = {
 // nearly best move, "you should not be in a bad position after", and "you should not be
 // completely winning even if you hadn't found the move".
 export const BRILLIANT = {
-  minSacrifice: 2,     // net material (pawns) left en prise, by static exchange: a piece for a pawn or more
+  minSacrifice: 1,     // material (pawns) the move newly leaves en prise, by static exchange
   maxLoss: 0.02,       // best or nearly best: no worse than Excellent
   minEpAfter: 0.40,    // not in a bad position after the move
-  maxEpWithout: 0.90,  // the second-best move must not already be completely winning
+  maxEpWithout: 0.98,  // the second-best move must not already be completely winning
+  noKingMoves: true,   // king moves (not castling) are not Brilliant: chess.com almost never marks one
 };
 
 export const GREAT = {
