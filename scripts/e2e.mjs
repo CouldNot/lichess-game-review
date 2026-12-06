@@ -25,6 +25,10 @@ const games = {
   refgame1: { ...fixture },                                  // finished, yours (black)
   othergm1: { ...fixture, id: 'othergm1', players: { white: { user: { id: 'alice', name: 'alice' }, rating: 1500 }, black: { user: { id: 'bob', name: 'bob' }, rating: 1500 } } },
   livegam1: { ...fixture, id: 'livegam1', status: 'started', winner: undefined },
+  // an imported game: players have names but no lichess accounts
+  legalmat: { id: 'legalmat', status: 'mate', variant: 'standard', rated: false, winner: 'white', source: 'import',
+    players: { white: { name: 'Legal' }, black: { name: 'Saint Brie' } },
+    moves: 'e4 e5 Nf3 d6 Bc4 Bg4 Nc3 g6 Nxe5 Bxd1 Bxf7+ Ke7 Nd5#' },
 };
 const apiCalls = [];
 
@@ -122,6 +126,20 @@ await scenario('API still reports "started" -> engine never runs', async () => {
   assert.equal(await tab.locator('#lgr-card-host .card:not([hidden])').count(), 0);
   const calls = apiCalls.filter((c) => c === 'livegam1').length;
   assert.equal(calls, 5, `expected 5 retries, got ${calls}`);
+});
+
+await scenario('test mode: imported game -> summary with a Brilliant', async () => {
+  await sw.evaluate(() => chrome.storage.local.set({ testMode: true }));
+  pageMode = { user: 'woozywazit', finished: true };
+  await tab.goto('https://lichess.org/game/legalmat/white');
+  await tab.getByRole('button', { name: /Game summary/ }).click();
+  await tab.locator('#lgr-card-host .tile').first().waitFor({ timeout: 30000 });
+  assert.equal(await tab.locator('#lgr-card-host .title').innerText(), 'White won');
+  const tiles = (await tileText()).map((t) => t.replace(/\s+/g, ' ').trim());
+  assert.ok(tiles[0].endsWith('Brilliant'), tiles.join(' | '));
+  results.push(`     tiles: ${tiles.join(' | ')}`);
+  if (shotPath) await tab.screenshot({ path: shotPath.replace(/\.png$/, '-brilliant.png') });
+  await sw.evaluate(() => chrome.storage.local.remove('testMode'));
 });
 
 console.log(results.join('\n'));

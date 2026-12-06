@@ -16,6 +16,7 @@
   });
   const log = (...a) => (debug === null ? pending.push(a) : debug && console.info('[lichess-game-review]', ...a));
   const match = location.pathname.match(GAME_PATH);
+  const colorHint = location.pathname.match(/\/(white|black)\/?$/)?.[1] ?? null;
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
   log('loaded on', location.pathname, match ? '(game page)' : '(not a game page)');
   if (!match) return;
@@ -59,9 +60,12 @@
 
   if (resultShown()) {
     // Already finished when the page loaded: offer the summary on demand.
+    // Test mode (chrome.storage.local.testMode) offers the summary on any finished game.
     const mine = document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`);
-    log('finished game; your name on the page:', Boolean(mine));
-    if (mine) showPill();
+    chrome.storage.local.get('testMode').then(({ testMode }) => {
+      log('finished game; your name on the page:', Boolean(mine), 'test mode:', Boolean(testMode));
+      if (mine || testMode) showPill();
+    });
   } else {
     if (playing()) connect().postMessage({ type: 'warm' }); // loads the engine; sends no position
     const observer = new MutationObserver(() => {
@@ -100,7 +104,7 @@
     };
     p.onMessage.addListener(onMessage);
     log('requesting review', { gameId, justEnded });
-    p.postMessage({ type: 'review', gameId, user, justEnded });
+    p.postMessage({ type: 'review', gameId, user, justEnded, colorHint });
   }
 
   function createCard() {
@@ -143,8 +147,12 @@
       setMeta(meta) {
         myColor = meta.color;
         const won = meta.winner === meta.color;
-        $('.title').textContent = meta.winner == null ? 'Draw' : won ? 'You won!' : 'You lost';
-        $('.subtitle').textContent = STATUS_TEXT[meta.status] ?? '';
+        const side = meta.color === 'white' ? 'White' : 'Black';
+        $('.title').textContent = meta.spectating
+          ? (meta.winner == null ? 'Draw' : `${meta.winner === 'white' ? 'White' : 'Black'} won`)
+          : meta.winner == null ? 'Draw' : won ? 'You won!' : 'You lost';
+        if (meta.spectating) $('.subtitle').dataset.prefix = `Test mode · ${side}'s moves`;
+        $('.subtitle').textContent = [$('.subtitle').dataset.prefix, STATUS_TEXT[meta.status]].filter(Boolean).join(' · ');
         const me = meta[meta.color];
         if (meta.rated && typeof me.rating === 'number') {
           const diff = me.ratingDiff ?? 0;

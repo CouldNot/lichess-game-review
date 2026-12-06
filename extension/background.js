@@ -34,37 +34,44 @@ async function fetchGame(gameId) {
   return res.json();
 }
 
-/** Own, finished, standard games only. */
-function eligibility(game, user) {
+/**
+ * Own, finished, standard games only. In test mode (chrome.storage.local.testMode) any
+ * finished standard game is allowed, seen from `colorHint` (the URL's /white or /black).
+ * Games in progress are refused either way.
+ */
+function eligibility(game, user, { testMode = false, colorHint = null } = {}) {
   const id = (c) => game.players?.[c]?.user?.id;
-  const color = id('white') === user ? 'white' : id('black') === user ? 'black' : null;
+  let color = id('white') === user ? 'white' : id('black') === user ? 'black' : null;
+  const spectating = !color && testMode;
+  if (spectating) color = colorHint || 'white';
   if (!color) return { ok: false, reason: 'not-your-game' };
   if (game.status === 'aborted') return { ok: false, reason: 'aborted' };
   if (!FINISHED_STATUSES.has(game.status)) return { ok: false, reason: 'in-progress' };
   if (game.variant !== 'standard' || game.initialFen) return { ok: false, reason: 'not-standard' };
   if (!game.moves) return { ok: false, reason: 'no-moves' };
-  return { ok: true, color };
+  return { ok: true, color, spectating };
 }
 
-function meta(game, color) {
-  const p = (c) => ({ name: game.players[c].user?.name, rating: game.players[c].rating, ratingDiff: game.players[c].ratingDiff });
-  return { gameId: game.id, color, status: game.status, winner: game.winner ?? null, rated: game.rated, white: p('white'), black: p('black') };
+function meta(game, color, spectating) {
+  const p = (c) => ({ name: game.players[c].user?.name ?? game.players[c].name, rating: game.players[c].rating, ratingDiff: game.players[c].ratingDiff });
+  return { gameId: game.id, color, spectating, status: game.status, winner: game.winner ?? null, rated: game.rated, white: p('white'), black: p('black') };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function handleReview(port, { gameId, user, justEnded }) {
+async function handleReview(port, { gameId, user, justEnded, colorHint }) {
+  const { testMode } = await chrome.storage.local.get('testMode');
   // Right after the board shows a result, the API can briefly still report the game as started.
   let game, el;
   for (let attempt = 0; attempt < (justEnded ? 5 : 1); attempt++) {
     if (attempt) await sleep(1000);
     game = await fetchGame(gameId);
-    el = eligibility(game, user);
+    el = eligibility(game, user, { testMode: Boolean(testMode), colorHint });
     log('game', gameId, 'status', game.status, 'players', game.players?.white?.user?.id, game.players?.black?.user?.id, '->', el);
     if (el.ok || el.reason !== 'in-progress') break;
   }
   if (!el.ok) return port.postMessage({ type: 'ineligible', reason: el.reason });
-  port.postMessage({ type: 'meta', meta: meta(game, el.color) });
+  port.postMessage({ type: 'meta', meta: meta(game, el.color, el.spectating) });
 
   const key = `review:${gameId}:${CONFIG_VERSION}`;
   const cached = (await chrome.storage.local.get(key))[key];

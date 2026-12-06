@@ -37,6 +37,18 @@ Logging is off by default. To turn it on:
 
 Turn it off again with `chrome.storage.local.set({ debug: false })`.
 
+## Test mode
+
+Brilliant moves are rare, so test mode lets the **★ Game summary** button work on *any* finished standard lichess game, including imported ones. Games in progress are still refused.
+
+1. Turn it on in the extension's service-worker console (`chrome://extensions`, then **service worker**):
+   `chrome.storage.local.set({ testMode: true })`
+2. Import a game at <https://lichess.org/paste>, for example Legal's Trap, where 5.Nxe5!! is Brilliant:
+   `1. e4 e5 2. Nf3 d6 3. Bc4 Bg4 4. Nc3 g6 5. Nxe5 Bxd1 6. Bxf7+ Ke7 7. Nd5# 1-0`
+3. Open the imported game and click **★ Game summary**. Add `/black` to the URL to see Black's moves.
+
+Turn it off with `chrome.storage.local.remove('testMode')`.
+
 ## Tests
 
 ```bash
