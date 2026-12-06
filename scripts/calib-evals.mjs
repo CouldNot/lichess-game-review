@@ -7,7 +7,8 @@ import { parsePgn, readJsonl } from './calib-lib.mjs';
 const evals = new Map();
 for (const l of fs.readFileSync(process.env.CACHE || 'calibration/cache/evals.jsonl', 'utf8').split('\n')) if (l) { const r = JSON.parse(l); evals.set(r.fen, r.lines); }
 const reviews = new Map(readJsonl('calibration/chesscom-reviews.jsonl', fs).map((g) => [g.url, g]));
-export const kArg = process.argv[2] ? JSON.parse(process.argv[2]) : { winK: 0.0057, perK: 0.4 };
+const isMain = import.meta.url === `file://${process.argv[1]}`;
+export const kArg = isMain && process.argv[2] ? JSON.parse(process.argv[2]) : { winK: 0.0057, perK: 0.4 };
 
 // chess.com eval text -> {cp} or {mate}, from White's point of view. Mate has no sign on chess.com:
 // the mating side is the one that was ahead in the previous evaluation.
