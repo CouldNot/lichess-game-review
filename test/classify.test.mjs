@@ -1,8 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPlies } from '../extension/core/classify.js';
+import { classifyPlies as classifyWith } from '../extension/core/classify.js';
+import { CLASSIFY } from '../extension/core/config.js';
 import { expectedPoints } from '../extension/core/winprob.js';
 import { popupCounters, countLabels } from '../extension/core/counters.js';
+
+// These tests check the classifier's logic, so they pin the thresholds instead of using the tuned
+// values in config.js (which change whenever calibration does).
+const P = {
+  ...CLASSIFY, winK: 0.00368208, winKPerKRating: 0, bestTolerance: 0.005, bookMaxPly: 30, blunderLoss: 2,
+  great: { onlyMoveGap: 0.15, punishGap: 0.05, alreadyWonEp: 0.97 }, bucket: { equal: 0.30, winning: 0.70 },
+};
+const classifyPlies = (plies) => classifyWith(plies, P);
 
 const base = { to: 'e4', captured: false, legalMoves: 20, book: false };
 const ply = (o) => ({ ...base, uci: 'a2a3', best: { uci: 'a2a3', score: { cp: 0 } }, second: { uci: 'h2h3', score: { cp: 0 } }, ...o });

@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '3';
+export const CONFIG_VERSION = '4';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -19,9 +19,9 @@ export const EP = {
 
 // A move that loses no more than this vs. the engine's top move is within search noise
 // (about 1-2 cp near equality) and counts as Best.
-export const BEST_TOLERANCE = 0.005;
+export const BEST_TOLERANCE = 0;
 
-export const BOOK_MAX_PLY = 30;
+export const BOOK_MAX_PLY = 14;
 
 // chess.com: "a blunder must lose material or allow a forced checkmate"; otherwise it is a
 // Mistake (or a Miss, if it missed a chance). Material is read off the engine's best line,
@@ -29,7 +29,7 @@ export const BOOK_MAX_PLY = 30;
 export const MATERIAL = {
   values: { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 },
   plies: 6,
-  blunderLoss: 2,   // pawns of material a blunder must lose (a minor piece for a pawn, the exchange)
+  blunderLoss: 1,   // pawns of material a blunder must lose (tuned on chess.com reviews)
 };
 
 // chess.com: "a Brilliant move is when you find a good piece sacrifice", which is the best or
@@ -43,19 +43,19 @@ export const BRILLIANT = {
 };
 
 export const GREAT = {
-  onlyMoveGap: 0.15,      // best vs 2nd-best EP gap for an "only move"
-  punishGap: 0.05,        // gap needed when punishing the opponent's error
+  onlyMoveGap: 0.09,      // best vs 2nd-best EP gap for an "only move"
+  punishGap: 0.14,        // gap needed when punishing the opponent's error
   alreadyWonEp: 0.97,     // no Great when the mover is completely winning anyway
 };
 
-// Outcome buckets on EP: losing < 0.30 <= equal < 0.70 <= winning.
-export const BUCKET = { equal: 0.30, winning: 0.70 };
+// Outcome buckets on EP: losing < equal < winning (tuned on chess.com reviews).
+export const BUCKET = { equal: 0.425, winning: 0.625 };
 
 // Everything the classifier reads, in one object, so the calibration harness can try
 // alternative values without touching the defaults above.
 export const CLASSIFY = {
-  winK: 0.00368208,   // slope of the win-probability curve at refRating (lichess's value)
-  winKPerKRating: 0,  // log-growth of that slope per 1000 rating points (0: same curve for everyone)
+  winK: 0.0057,       // slope of the win-probability curve at refRating (tuned; lichess uses 0.00368)
+  winKPerKRating: 0.4, // log-growth of that slope per 1000 rating points: stronger players, steeper curve
   refRating: 1500,
   carry: false,       // carry the evaluation forward after top moves (chess.com does; measured no gain)
   ep: EP,
@@ -66,6 +66,14 @@ export const CLASSIFY = {
   great: GREAT,
   bucket: BUCKET,
 };
+
+// chess.com ratings are lower than lichess ratings for the same strength. Rough linear fit to
+// published comparisons (lichess 1500 ~ chess.com 1150, 2000 ~ 1750, 2500 ~ 2350).
+export const RATING = { lichessScale: 1.2, lichessOffset: -650, min: 100, unknown: 1500 };
+export function chessComRating(lichessRating) {
+  const r = Number.isFinite(lichessRating) ? lichessRating : RATING.unknown;
+  return Math.max(RATING.min, Math.round(RATING.lichessScale * r + RATING.lichessOffset));
+}
 
 // Popup: first three non-zero categories in this order.
 export const POPUP_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];

@@ -152,12 +152,16 @@ function round(x) { return Math.round(x * 1e4) / 1e4; }
  * @param {{sans:string[], book:object, evaluate:(fens:string[], onDone:(n:number)=>void)=>Promise<Map>,
  *          onProgress?:(done:number,total:number)=>void}} args
  */
-export async function analyzeGame({ sans, book, evaluate, onProgress = () => {} }) {
+/**
+ * @param ratings  {white, black} on chess.com's scale (see chessComRating); missing means refRating.
+ */
+export async function analyzeGame({ sans, book, evaluate, ratings = {}, onProgress = () => {} }) {
   const prepared = preparePlies(sans, book);
   const fens = positionsToSearch(prepared);
   onProgress(0, fens.length);
   const evals = await evaluate(fens, (done) => onProgress(done, fens.length));
-  const plies = buildReview(prepared, evals);
+  const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: ratings[p.color] }));
+  const plies = labelPlies(input);
   const summary = {};
   for (const color of ['white', 'black']) {
     const counts = countLabels(plies.filter((p) => p.color === color).map((p) => p.label));

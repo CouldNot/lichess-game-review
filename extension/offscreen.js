@@ -1,7 +1,7 @@
 // Engine host. Accepts work only from the service worker, and refuses unfinished games
 // even if asked (fair-play gate, enforced here as well as in the service worker).
 import { analyzeGame } from './core/analyze.js';
-import { FINISHED_STATUSES } from './core/config.js';
+import { FINISHED_STATUSES, chessComRating } from './core/config.js';
 import { EnginePool } from './engine/pool.js';
 
 const IDLE_MS = 60_000;
@@ -30,6 +30,7 @@ async function run({ jobId, game }) {
     const review = await analyzeGame({
       sans: game.moves.split(' '),
       book: await loadBook(),
+      ratings: { white: chessComRating(game.ratings?.white), black: chessComRating(game.ratings?.black) },
       evaluate: (fens, onDone) => getPool().evaluate(fens, onDone),
       onProgress: (done, total) => send({ type: 'progress', jobId, done, total }),
     });

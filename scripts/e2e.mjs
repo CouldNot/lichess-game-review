@@ -18,6 +18,23 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = new URL('..', import.meta.url).pathname;
 const extPath = join(root, 'extension');
 const fixture = JSON.parse(readFileSync(join(root, 'test/fixtures/reference-game.json'), 'utf8'));
+
+// The tiles the card should show for the reference game (you are Black): the same analysis run in
+// Node, with the same lichess-to-chess.com rating conversion the extension applies.
+const { analyzeGame } = await import('../extension/core/analyze.js');
+const { chessComRating } = await import('../extension/core/config.js');
+const { createNodePool } = await import('../test/node-engine.mjs');
+const GLYPH = { brilliant: '!!', great: '!', best: '★', excellent: '✓', good: '✓', book: '≡' };
+const NAME = (l) => l[0].toUpperCase() + l.slice(1);
+const expectedTiles = await (async () => {
+  const pool = await createNodePool(4);
+  try {
+    const book = JSON.parse(readFileSync(join(root, 'extension/data/book.json'), 'utf8'));
+    const ratings = { white: chessComRating(fixture.players.white.rating), black: chessComRating(fixture.players.black.rating) };
+    const r = await analyzeGame({ sans: fixture.moves.split(' '), book, evaluate: pool.evaluate, ratings });
+    return r.summary.black.popup.map((c) => `${GLYPH[c.label]} ${c.count} ${NAME(c.label)}`);
+  } finally { pool.terminate(); }
+})();
 const shotArg = process.argv.indexOf('--screenshot');
 const shotPath = shotArg > 0 ? process.argv[shotArg + 1] : null;
 
@@ -102,7 +119,7 @@ await scenario('your game ends -> card with counters', async () => {
   assert.equal(await tab.locator('#lgr-card-host .subtitle').innerText(), 'On time');
   assert.equal((await tab.locator('#lgr-card-host .rating .value').innerText()), '1560');
   const tiles = (await tileText()).map((t) => t.replace(/\s+/g, ' ').trim());
-  assert.deepEqual(tiles, ['! 1 Great', '★ 5 Best', '✓ 1 Excellent']);
+  assert.deepEqual(tiles, expectedTiles);
   results.push(`     counters appeared ${secs}s after the card (analysis incl. engine start)`);
   if (shotPath) await tab.screenshot({ path: shotPath });
 });

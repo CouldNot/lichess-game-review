@@ -2,13 +2,17 @@
 // Usage: node scripts/review-game.mjs test/fixtures/reference-game.json [workers]
 import { readFileSync } from 'node:fs';
 import { analyzeGame } from '../extension/core/analyze.js';
+import { chessComRating } from '../extension/core/config.js';
 import { createNodePool } from '../test/node-engine.mjs';
 
 const game = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const book = JSON.parse(readFileSync(new URL('../extension/data/book.json', import.meta.url)));
-const pool = await createNodePool(Number(process.argv[3] || 4));
+const pool = await createNodePool(Number(process.argv[3]) || 4);
 const t0 = Date.now();
-const review = await analyzeGame({ sans: game.moves.split(' '), book, evaluate: pool.evaluate });
+// Fixtures from chess.com carry chess.com ratings already; pass --lichess to convert lichess ratings.
+const toCc = process.argv.includes('--lichess') ? chessComRating : (r) => r;
+const ratings = { white: toCc(game.players?.white?.rating), black: toCc(game.players?.black?.rating) };
+const review = await analyzeGame({ sans: game.moves.split(' '), book, evaluate: pool.evaluate, ratings });
 const ms = Date.now() - t0;
 pool.terminate();
 for (const p of review.plies) {
