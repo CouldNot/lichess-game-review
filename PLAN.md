@@ -397,5 +397,17 @@ The popup MVP is built in `extension/` and **works on the real lichess.org**. It
 - **Still unchecked**:
   - The rating line on rated games, i.e. whether `ratingDiff` is present the instant a game ends.
 
+### Matching chess.com's published definitions (help-centre article, as of 2026-12)
+
+| chess.com | Ours |
+|---|---|
+| Best / Excellent / Good / Inaccuracy / Mistake / Blunder by expected-points loss: 0 / 0.02 / 0.05 / 0.10 / 0.20 | Same cut-offs. Best also allows 0.005 for search noise. |
+| Expected points depend on **rating** and engine eval | **Gap.** We use lichess's rating-independent curve. |
+| Blunder "must lose material or allow a forced checkmate" | Engine reply line read to the first quiet position: a loss of ≥ 2 pawns, or an allowed mate. |
+| **Brilliant**: "a good piece sacrifice"; best or nearly best; "not in a bad position after"; "not completely winning even if you hadn't found the move" | Static exchange finds the material left en prise (≥ 2 pawns net). Loss ≤ 0.02, EP after ≥ 0.40, second-best EP < 0.90. Legal's trap 5.Nxe5 is a test case. |
+| **Great**: "critical to the outcome", e.g. losing → equal, equal → winning, or "the only good move" | Only move (gap ≥ 0.15 and the outcome bucket changes), or punishing the opponent's error (gap ≥ 0.05); never a plain recapture. |
+| **Miss**: "fail to capitalize on your opponent's mistake and miss the opportunity to gain a winning position" | Opponent's last move was an error, the best move was winning (EP ≥ 0.70), and the played move isn't. |
+| Brilliant, Great and Miss are more generous for lower-rated players | **Gap**: no rating adjustment yet. |
+
 ### Research on the popup's three stats
 chess.com doesn't document how the popup picks its three counters. Everything found shows only positive categories (a forum thread calls them "brilliant, great and best" counts). chess.com confirms that the quick post-game analysis can disagree with the deeper full review. Our rule (first three non-zero of Brilliant, Great, Best, Excellent, Good, Book) is consistent with every example seen so far.

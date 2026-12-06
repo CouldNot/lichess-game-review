@@ -33,3 +33,14 @@ test('reference game: labels, popup, and determinism across worker counts', asyn
   // chess.com's popup for Black showed Great 1, Best 5, Excellent 1.
   assert.deepEqual(a.summary.black.popup.map((c) => [c.label, c.count]), game.chessComPopupBlack);
 });
+
+test("Legal's trap: 5.Nxe5! is Brilliant", async () => {
+  const legal = JSON.parse(readFileSync(new URL('./fixtures/legal-trap.json', import.meta.url)));
+  const pool = await createNodePool(4);
+  try {
+    const r = await analyzeGame({ sans: legal.moves.split(' '), book, evaluate: pool.evaluate });
+    assert.equal(r.plies[8].san, 'Nxe5');
+    assert.equal(r.plies[8].label, 'brilliant');
+    assert.equal(r.plies.filter((p) => p.label === 'brilliant').length, 1);
+  } finally { pool.terminate(); }
+});

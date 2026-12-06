@@ -1,5 +1,5 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
-import { EP, BEST_TOLERANCE, BOOK_MAX_PLY, GREAT, BUCKET, MATERIAL } from './config.js';
+import { EP, BEST_TOLERANCE, BOOK_MAX_PLY, GREAT, BUCKET, MATERIAL, BRILLIANT } from './config.js';
 import { expectedPoints } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
@@ -14,7 +14,7 @@ function bucket(ep) {
  *   best?: {uci:string, score:object}, second?: {uci:string, score:object},
  *   played?: object,  // score of the played move, mover's POV
  *   playedMaterial?: number,  // mover's material change (pawns) after the played move + best reply line
- *   bestMaterial?: number,    // mover's material change along the engine's best line
+ *   sacrifice?: number,       // material the move leaves en prise (static exchange), pawns
  * }>} plies
  * @returns {Array<{label:string, loss:number, gap:number}>}
  */
@@ -42,6 +42,14 @@ export function classifyPlies(plies) {
       : loss <= EP.mistake ? 'mistake'
       : 'blunder';
 
+    // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
+    // and not already completely winning without it.
+    const brilliant = loss <= BRILLIANT.maxLoss
+      && (p.sacrifice ?? 0) >= BRILLIANT.minSacrifice
+      && epPlayed >= BRILLIANT.minEpAfter
+      && (!p.second || epSecond < BRILLIANT.maxEpWithout);
+    if (brilliant) return out.push({ label: 'brilliant', loss, gap });
+
     // Great: the engine's move, and either the only move that keeps the outcome,
     // or the move that punishes the opponent's error. Trivial recaptures never count.
     if (label === 'best' && isTop) {
@@ -57,16 +65,13 @@ export function classifyPlies(plies) {
     const losesMaterial = playedMaterial <= -MATERIAL.blunderLoss;
     const concrete = allowsMate || losesMaterial;
 
-    // Miss: a mistake-sized loss that comes from a missed chance rather than a concrete
-    // loss: failing to punish the opponent's error, missing a forced mate, or missing a
-    // material win.
+    // Miss (chess.com): "you fail to capitalize on your opponent's mistake and miss the
+    // opportunity to gain a winning position". The opponent's last move was an error, the
+    // best move would have been winning, and the played move isn't. A Blunder that loses
+    // material or allows mate stays a Blunder; any other Blunder is a Mistake.
     if ((label === 'mistake' || label === 'blunder') && !(label === 'blunder' && concrete)) {
-      const missedMate = 'mate' in p.best.score && p.best.score.mate > 0
-        && !('mate' in p.played && p.played.mate > 0);
-      const bestMaterial = p.bestMaterial ?? 0;
-      const missedGain = bestMaterial >= MATERIAL.missedGain
-        && bestMaterial - playedMaterial >= MATERIAL.missedGain;
-      if (ERRORS.has(prevLabel) || missedMate || missedGain) label = 'miss';
+      const missedWin = bucket(epBest) === 2 && bucket(epPlayed) < 2;
+      if (ERRORS.has(prevLabel) && missedWin) label = 'miss';
       else if (label === 'blunder') label = 'mistake';
     }
 

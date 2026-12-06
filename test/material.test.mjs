@@ -40,7 +40,37 @@ test('a big drop with no material lost is only a Mistake', () => {
   assert.equal(r.label, 'mistake');
 });
 
-test('missing a material win is a Miss', () => {
-  const [r] = classifyPlies([{ ...base, best: { uci: 'a2a3', score: { cp: 300 } }, played: { cp: 0 }, playedMaterial: 0, bestMaterial: 3 }]);
-  assert.equal(r.label, 'miss');
+test('Miss needs an opponent error and a missed winning position', () => {
+  const err = { ...base, played: { cp: -300 }, playedMaterial: -3 }; // opponent's blunder
+  const missed = { ...base, best: { uci: 'a2a3', score: { cp: 400 } }, played: { cp: 0 }, playedMaterial: 0 };
+  assert.deepEqual(classifyPlies([err, missed]).map((r) => r.label), ['blunder', 'miss']);
+  // same move without the opponent's error before it: just a Mistake
+  assert.equal(classifyPlies([missed])[0].label, 'mistake');
+});
+
+import { sacrificedMaterial } from '../extension/core/analyze.js';
+
+test('sacrifice: leaving the queen to a bishop after Nxe5 (Legal\'s trap)', () => {
+  // after 5.Nxe5: the queen on d1 hangs to Bg4, and the knight captured a pawn
+  const fen = 'rn1qkbnr/ppp2p1p/3p2p1/4N3/2B1P1b1/2N5/PPPP1PPP/R1BQK2R b KQkq - 0 5';
+  assert.equal(sacrificedMaterial(fen, 'w', 1), 5); // Bxd1 Kxd1: queen for bishop (9 - 3), minus the pawn Nxe5 took
+});
+
+test('sacrifice: an even trade is not a sacrifice', () => {
+  // white knight takes a knight on c6, recaptured by the b-pawn
+  const fen = 'r1bqkbnr/pppp1ppp/2N5/4p3/4P3/8/PPPP1PPP/RNBQKB1R b KQkq - 0 3';
+  assert.equal(sacrificedMaterial(fen, 'w', 3), 0);
+});
+
+const brill = { to: 'e5', captured: true, legalMoves: 30, book: false, uci: 'f3e5',
+  best: { uci: 'f3e5', score: { cp: 250 } }, second: { uci: 'h2h3', score: { cp: 30 } }, played: { cp: 250 } };
+
+test('Brilliant: a sound sacrifice that is the best move', () => {
+  assert.equal(classifyPlies([{ ...brill, sacrifice: 8 }])[0].label, 'brilliant');
+});
+
+test('not Brilliant: no sacrifice, already completely winning, or bad position after', () => {
+  assert.notEqual(classifyPlies([{ ...brill, sacrifice: 0 }])[0].label, 'brilliant');
+  assert.notEqual(classifyPlies([{ ...brill, sacrifice: 8, second: { uci: 'h2h3', score: { cp: 900 } } }])[0].label, 'brilliant');
+  assert.notEqual(classifyPlies([{ ...brill, sacrifice: 8, best: { uci: 'f3e5', score: { cp: -200 } }, second: { uci: 'h2h3', score: { cp: -250 } } }])[0].label, 'brilliant');
 });

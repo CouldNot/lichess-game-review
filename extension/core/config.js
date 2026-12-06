@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '2';
+export const CONFIG_VERSION = '3';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -30,7 +30,16 @@ export const MATERIAL = {
   values: { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 },
   plies: 6,
   blunderLoss: 2,   // pawns of material a blunder must lose (a minor piece for a pawn, the exchange)
-  missedGain: 2,    // pawns the best move would have won, for a Miss
+};
+
+// chess.com: "a Brilliant move is when you find a good piece sacrifice", which is the best or
+// nearly best move, "you should not be in a bad position after", and "you should not be
+// completely winning even if you hadn't found the move".
+export const BRILLIANT = {
+  minSacrifice: 2,     // net material (pawns) left en prise, by static exchange: a piece for a pawn or more
+  maxLoss: 0.02,       // best or nearly best: no worse than Excellent
+  minEpAfter: 0.40,    // not in a bad position after the move
+  maxEpWithout: 0.90,  // the second-best move must not already be completely winning
 };
 
 export const GREAT = {

@@ -1,0 +1,6 @@
+{
+  "note": "Legal's Trap: 5.Nxe5! leaves the queen en prise; 5...Bxd1 6.Bxf7+ Ke7 7.Nd5# (a textbook Brilliant). Black declines here.",
+  "id": "legaltrp", "status": "resign", "variant": "standard", "rated": false, "winner": "white",
+  "players": { "white": { "user": { "name": "w", "id": "w" } }, "black": { "user": { "name": "b", "id": "b" } } },
+  "moves": "e4 e5 Nf3 d6 Bc4 Bg4 Nc3 g6 Nxe5 dxe5 Qxg4"
+}

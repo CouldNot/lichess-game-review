@@ -30,12 +30,12 @@ test('book and forced take priority', () => {
   assert.equal(classifyPlies([ply({ legalMoves: 1 })])[0].label, 'forced');
 });
 
-test('miss: failing to punish an error, or missing mate', () => {
+test('miss: failing to punish an error, including a missed mate', () => {
   const blunder = ply({ uci: 'b2b3', played: { cp: -300 }, playedMaterial: -3 });
   const r = classifyPlies([blunder, ply({ uci: 'b7b6', best: { uci: 'd8h4', score: { cp: 300 } }, played: { cp: 0 } })]);
   assert.deepEqual(r.map((x) => x.label), ['blunder', 'miss']);
-  const mate = classifyPlies([ply({ uci: 'b2b3', best: { uci: 'd1h5', score: { mate: 1 } }, played: { cp: 300 } })]);
-  assert.equal(mate[0].label, 'miss');
+  const mate = classifyPlies([blunder, ply({ uci: 'b7b6', best: { uci: 'd1h5', score: { mate: 1 } }, played: { cp: 0 } })]);
+  assert.equal(mate[1].label, 'miss');
 });
 
 test('great: punishing an error, but never a trivial recapture', () => {

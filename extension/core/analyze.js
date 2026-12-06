@@ -36,6 +36,39 @@ export function settledBalance(fen, pv, color) {
   return materialBalance(chess.fen(), color);
 }
 
+/**
+ * Static exchange: what the side to move gains by capturing on `square`, if it captures
+ * with its least valuable piece each time and either side may stop. Uses legal moves, so
+ * pins and x-rays are handled by replaying the exchange.
+ */
+function exchangeGain(chess, square) {
+  const captures = chess.moves({ verbose: true }).filter((m) => m.to === square && m.captured);
+  if (!captures.length) return 0;
+  const value = (p) => (p === 'k' ? 100 : MATERIAL.values[p]);
+  captures.sort((a, b) => value(a.piece) - value(b.piece));
+  const m = captures[0];
+  chess.move(m);
+  const gain = MATERIAL.values[m.captured] - exchangeGain(chess, square);
+  chess.undo();
+  return Math.max(0, gain);
+}
+
+/**
+ * How much material (pawns) the mover has just offered: the most the opponent can win by
+ * capturing any of the mover's pieces (not pawns or king), minus what the move itself captured.
+ */
+export function sacrificedMaterial(fenAfter, moverColor, capturedValue) {
+  const chess = new Chess(fenAfter);
+  let most = 0;
+  for (const row of chess.board()) {
+    for (const sq of row) {
+      if (!sq || sq.color !== moverColor || sq.type === 'p' || sq.type === 'k') continue;
+      most = Math.max(most, exchangeGain(chess, sq.square));
+    }
+  }
+  return most - capturedValue;
+}
+
 /** Replay SAN moves; record what classification needs for each ply. */
 export function preparePlies(sans, book) {
   const chess = new Chess();
@@ -56,6 +89,7 @@ export function preparePlies(sans, book) {
       fenBefore,
       fenAfter,
       terminal: chess.isCheckmate() ? 'mate' : (chess.isStalemate() || chess.isInsufficientMaterial()) ? 'draw' : null,
+      sacrifice: chess.isGameOver() ? 0 : sacrificedMaterial(fenAfter, m.color, m.captured ? MATERIAL.values[m.captured] : 0),
     };
   });
 }
@@ -86,11 +120,9 @@ export function buildReview(prepared, evals) {
       ...p,
       best: before?.[0],
       second: before?.[1],
-      // material the mover ends up with vs. before the move: after the played move and the
-      // opponent's best reply line, and along the engine's best line instead
+      // material the mover ends up with vs. before the move, after the opponent's best reply line
       playedMaterial: after ? settledBalance(p.fenAfter, after[0].pv, me) - base
         : materialBalance(p.fenAfter, me) - base,
-      bestMaterial: before?.[0] ? settledBalance(p.fenBefore, before[0].pv, me) - base : 0,
       played: p.terminal === 'mate' ? { mate: 1 }
         : p.terminal === 'draw' ? { cp: 0 }
         : after ? negate(after[0].score) : undefined,
