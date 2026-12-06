@@ -109,9 +109,9 @@ export function positionsToSearch(prepared) {
   return [...fens];
 }
 
-/** evals: Map fen -> [{uci, score}, ...] (MultiPV lines, side-to-move POV). */
-export function buildReview(prepared, evals) {
-  const input = prepared.map((p) => {
+/** Everything the classifier needs per ply. Independent of thresholds, so it can be reused. */
+export function classificationInput(prepared, evals) {
+  return prepared.map((p) => {
     const before = evals.get(p.fenBefore);
     const after = evals.get(p.fenAfter);
     const me = p.color === 'white' ? 'w' : 'b';
@@ -128,7 +128,15 @@ export function buildReview(prepared, evals) {
         : after ? negate(after[0].score) : undefined,
     };
   });
-  const labels = classifyPlies(input);
+}
+
+/** evals: Map fen -> [{uci, score, pv}, ...] (MultiPV lines, side-to-move POV). */
+export function buildReview(prepared, evals, params) {
+  return labelPlies(classificationInput(prepared, evals), params);
+}
+
+export function labelPlies(input, params) {
+  const labels = classifyPlies(input, params);
   return input.map((p, i) => ({
     ply: p.ply, color: p.color, san: p.san, uci: p.uci,
     best: p.best ? p.best.uci : null,

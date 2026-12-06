@@ -51,6 +51,18 @@ export const GREAT = {
 // Outcome buckets on EP: losing < 0.30 <= equal < 0.70 <= winning.
 export const BUCKET = { equal: 0.30, winning: 0.70 };
 
+// Everything the classifier reads, in one object, so the calibration harness can try
+// alternative values without touching the defaults above.
+export const CLASSIFY = {
+  ep: EP,
+  bestTolerance: BEST_TOLERANCE,
+  bookMaxPly: BOOK_MAX_PLY,
+  blunderLoss: MATERIAL.blunderLoss,
+  brilliant: BRILLIANT,
+  great: GREAT,
+  bucket: BUCKET,
+};
+
 // Popup: first three non-zero categories in this order.
 export const POPUP_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];
 

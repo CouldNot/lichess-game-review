@@ -1,11 +1,11 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
-import { EP, BEST_TOLERANCE, BOOK_MAX_PLY, GREAT, BUCKET, MATERIAL, BRILLIANT } from './config.js';
+import { CLASSIFY } from './config.js';
 import { expectedPoints } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
 
-function bucket(ep) {
-  return ep >= BUCKET.winning ? 2 : ep >= BUCKET.equal ? 1 : 0;
+function bucketOf(ep, b) {
+  return ep >= b.winning ? 2 : ep >= b.equal ? 1 : 0;
 }
 
 /**
@@ -16,23 +16,26 @@ function bucket(ep) {
  *   playedMaterial?: number,  // mover's material change (pawns) after the played move + best reply line
  *   sacrifice?: number,       // material the move leaves en prise (static exchange), pawns
  * }>} plies
+ * @param {typeof CLASSIFY} [P] thresholds (defaults from config.js; the calibration harness passes others)
  * @returns {Array<{label:string, loss:number, gap:number}>}
  */
-export function classifyPlies(plies) {
+export function classifyPlies(plies, P = CLASSIFY) {
+  const { ep: EP, great: GREAT, brilliant: BRILLIANT } = P;
+  const bucket = (ep) => bucketOf(ep, P.bucket);
   const out = [];
   plies.forEach((p, i) => {
     const prev = i > 0 ? plies[i - 1] : null;
     const prevLabel = i > 0 ? out[i - 1].label : null;
 
     if (p.legalMoves === 1) return out.push({ label: 'forced', loss: 0, gap: 0 });
-    if (p.book && i < BOOK_MAX_PLY) return out.push({ label: 'book', loss: 0, gap: 0 });
+    if (p.book && i < P.bookMaxPly) return out.push({ label: 'book', loss: 0, gap: 0 });
 
     const epBest = expectedPoints(p.best.score);
     const epSecond = p.second ? expectedPoints(p.second.score) : 0;
     const isTop = p.uci === p.best.uci;
     const epPlayed = isTop ? epBest : expectedPoints(p.played);
     const loss = Math.max(0, epBest - epPlayed);
-    const isBest = isTop || loss <= BEST_TOLERANCE;
+    const isBest = isTop || loss <= P.bestTolerance;
     const gap = epBest - epSecond;
 
     let label = isBest ? 'best'
@@ -62,7 +65,7 @@ export function classifyPlies(plies) {
     // Blunder must be concrete: it loses material or allows a forced mate (chess.com's rule).
     const playedMaterial = p.playedMaterial ?? 0;
     const allowsMate = !isTop && 'mate' in p.played && p.played.mate < 0;
-    const losesMaterial = playedMaterial <= -MATERIAL.blunderLoss;
+    const losesMaterial = playedMaterial <= -P.blunderLoss;
     const concrete = allowsMate || losesMaterial;
 
     // Miss (chess.com): "you fail to capitalize on your opponent's mistake and miss the
