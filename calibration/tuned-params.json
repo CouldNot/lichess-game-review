@@ -19,8 +19,8 @@
     "noKingMoves": true
   },
   "great": {
-    "onlyMoveGap": 0.12,
-    "punishGap": 0.11,
+    "onlyMoveGap": 0.09,
+    "punishGap": 0.09,
     "alreadyWonEp": 0.97
   },
   "bucket": {

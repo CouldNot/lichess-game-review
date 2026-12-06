@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '6';
+export const CONFIG_VERSION = '7';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -44,8 +44,8 @@ export const BRILLIANT = {
 };
 
 export const GREAT = {
-  onlyMoveGap: 0.12,      // best vs 2nd-best EP gap for an "only move"
-  punishGap: 0.11,        // gap needed when punishing the opponent's error
+  onlyMoveGap: 0.09,      // best vs 2nd-best EP gap for an "only move"
+  punishGap: 0.09,        // gap needed when punishing the opponent's error
   alreadyWonEp: 0.97,     // no Great when the mover is completely winning anyway
 };
 

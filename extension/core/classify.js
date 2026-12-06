@@ -67,12 +67,15 @@ export function classifyPlies(plies, P = CLASSIFY) {
     if (brilliant) return out.push({ label: 'brilliant', loss, gap });
 
     // Great: the engine's move, and either the only move that keeps the outcome,
-    // or the move that punishes the opponent's error. Trivial recaptures never count.
+    // or the move that punishes the opponent's error. Trivial recaptures and
+    // plain non-checking captures of hanging material don't count as Great.
     if (label === 'best' && isTop) {
       const recapture = prev && prev.captured && p.captured && prev.to === p.to;
+      const isCheck = /[+#]$/.test(p.san ?? '');
+      const freeCapture = p.captured && !isCheck && (p.playedMaterial ?? 0) >= 2;
       const onlyMove = gap >= GREAT.onlyMoveGap && bucket(epBest) !== bucket(epSecond);
       const punish = ERRORS.has(prevLabel) && gap >= GREAT.punishGap;
-      if (!recapture && epBest < GREAT.alreadyWonEp && (onlyMove || punish)) label = 'great';
+      if (!recapture && !freeCapture && epBest < GREAT.alreadyWonEp && (onlyMove || punish)) label = 'great';
     }
 
     // Blunder must be concrete: it loses material or allows a forced mate (chess.com's rule).
@@ -81,12 +84,12 @@ export function classifyPlies(plies, P = CLASSIFY) {
     const losesMaterial = playedMaterial <= -P.blunderLoss;
     const concrete = allowsMate || losesMaterial;
 
-    // Miss (chess.com): failing to capitalize on an opponent's error (whether to win or equalize),
-    // or missing a forced checkmate. A Blunder that loses material or allows mate stays a Blunder;
-    // any other Blunder drops to Mistake.
+    // Miss (chess.com): failing to capitalize on an opponent's error when the best move
+    // at least equalized (epBest >= bucket.equal), or missing a forced checkmate. A Blunder
+    // that loses material or allows mate stays a Blunder; any other Blunder drops to Mistake.
     if ((label === 'mistake' || label === 'blunder') && !(label === 'blunder' && concrete)) {
       const missedMate = 'mate' in p.best.score && p.best.score.mate > 0 && !('mate' in p.played && p.played.mate > 0);
-      if (ERRORS.has(prevLabel) || missedMate) label = 'miss';
+      if ((ERRORS.has(prevLabel) && bucket(epBest) >= 1) || missedMate) label = 'miss';
       else if (label === 'blunder') label = 'mistake';
     }
 
