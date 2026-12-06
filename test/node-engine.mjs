@@ -4,9 +4,7 @@ import { createRequire } from 'node:module';
 import { searchCommands, setupCommands, createCollector } from '../extension/engine/uci.js';
 
 const require = createRequire(import.meta.url);
-const enginePath = require('stockfish').findEngine('lite-single');
-
-function startEngine() {
+function startEngine(enginePath) {
   const proc = spawn(process.execPath, [enginePath], { stdio: 'pipe' });
   let buf = '';
   const listeners = new Set();
@@ -26,11 +24,13 @@ function startEngine() {
   return { proc, send, waitFor };
 }
 
-export async function createNodePool(size) {
-  const engines = Array.from({ length: size }, startEngine);
+// Defaults match the extension; the calibration scripts can try other engines and search lengths.
+export async function createNodePool(size, { flavor = 'lite-single', nodes, hashMb } = {}) {
+  const enginePath = require('stockfish').findEngine(flavor);
+  const engines = Array.from({ length: size }, () => startEngine(enginePath));
   await Promise.all(engines.map(async (e) => {
     const ok = e.waitFor(/^uciok/); e.send('uci'); await ok;
-    setupCommands().forEach(e.send);
+    setupCommands(hashMb).forEach(e.send);
     const r = e.waitFor(/^readyok/); e.send('isready'); await r;
   }));
   return {
@@ -40,7 +40,7 @@ export async function createNodePool(size) {
       await Promise.all(engines.map(async (e) => {
         while (next < fens.length) {
           const fen = fens[next++];
-          const [newGame, ...rest] = searchCommands(fen);
+          const [newGame, ...rest] = searchCommands(fen, nodes);
           e.send(newGame);
           const r = e.waitFor(/^readyok/); e.send('isready'); await r;
           const c = createCollector();

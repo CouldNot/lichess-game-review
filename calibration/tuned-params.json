@@ -1,0 +1,27 @@
+{
+  "winK": 0.0051,
+  "ep": {
+    "excellent": 0.03,
+    "good": 0.06,
+    "inaccuracy": 0.12,
+    "mistake": 0.25
+  },
+  "bestTolerance": 0,
+  "bookMaxPly": 14,
+  "blunderLoss": 1,
+  "brilliant": {
+    "minSacrifice": 1,
+    "maxLoss": 0.02,
+    "minEpAfter": 0.7,
+    "maxEpWithout": 0.7
+  },
+  "great": {
+    "onlyMoveGap": 0.08,
+    "punishGap": 0.16,
+    "alreadyWonEp": 0.93
+  },
+  "bucket": {
+    "equal": 0.35,
+    "winning": 0.65
+  }
+}

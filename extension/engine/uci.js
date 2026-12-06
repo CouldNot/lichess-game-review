@@ -2,13 +2,13 @@
 import { ENGINE } from '../core/config.js';
 
 /** Commands for one deterministic search: cleared hash, fixed nodes. */
-export function searchCommands(fen) {
-  return ['ucinewgame', `position fen ${fen}`, `go nodes ${ENGINE.nodes}`];
+export function searchCommands(fen, nodes = ENGINE.nodes) {
+  return ['ucinewgame', `position fen ${fen}`, `go nodes ${nodes}`];
 }
 
-export function setupCommands() {
+export function setupCommands(hashMb = ENGINE.hashMb) {
   return [
-    `setoption name Hash value ${ENGINE.hashMb}`,
+    `setoption name Hash value ${hashMb}`,
     `setoption name MultiPV value ${ENGINE.multiPv}`,
     'setoption name Threads value 1',
   ];

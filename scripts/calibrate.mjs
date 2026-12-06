@@ -27,7 +27,7 @@ const file = args[0] || 'calibration/chesscom-reviews.jsonl';
 
 // ---- load games and engine results once ---------------------------------------------------
 const evals = new Map();
-for (const l of fs.readFileSync('calibration/cache/evals.jsonl', 'utf8').split('\n')) if (l) { const r = JSON.parse(l); evals.set(r.fen, r.lines); }
+for (const l of fs.readFileSync(process.env.CACHE || 'calibration/cache/evals.jsonl', 'utf8').split('\n')) if (l) { const r = JSON.parse(l); evals.set(r.fen, r.lines); }
 const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
 
 const games = readJsonl(file, fs).map((g) => {
