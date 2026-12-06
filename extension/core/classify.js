@@ -1,6 +1,6 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
-import { expectedPoints } from './winprob.js';
+import { expectedPoints as epOf } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
 
@@ -22,6 +22,7 @@ function bucketOf(ep, b) {
 export function classifyPlies(plies, P = CLASSIFY) {
   const { ep: EP, great: GREAT, brilliant: BRILLIANT } = P;
   const bucket = (ep) => bucketOf(ep, P.bucket);
+  const expectedPoints = (score) => epOf(score, P.winK);
   const out = [];
   plies.forEach((p, i) => {
     const prev = i > 0 ? plies[i - 1] : null;

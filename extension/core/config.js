@@ -54,6 +54,7 @@ export const BUCKET = { equal: 0.30, winning: 0.70 };
 // Everything the classifier reads, in one object, so the calibration harness can try
 // alternative values without touching the defaults above.
 export const CLASSIFY = {
+  winK: 0.00368208,   // slope of the win-probability curve (lichess's value)
   ep: EP,
   bestTolerance: BEST_TOLERANCE,
   bookMaxPly: BOOK_MAX_PLY,
