@@ -7,7 +7,7 @@ import { parsePgn, readJsonl } from './calib-lib.mjs';
 const evals = new Map();
 for (const l of fs.readFileSync(process.env.CACHE || 'calibration/cache/evals.jsonl', 'utf8').split('\n')) if (l) { const r = JSON.parse(l); evals.set(r.fen, r.lines); }
 const reviews = new Map(readJsonl('calibration/chesscom-reviews.jsonl', fs).map((g) => [g.url, g]));
-const kArg = process.argv[2] ? JSON.parse(process.argv[2]) : { winK: 0.0057, perK: 0.4 };
+export const kArg = process.argv[2] ? JSON.parse(process.argv[2]) : { winK: 0.0057, perK: 0.4 };
 
 // chess.com eval text -> {cp} or {mate}, from White's point of view. Mate has no sign on chess.com:
 // the mating side is the one that was ahead in the previous evaluation.
@@ -25,6 +25,7 @@ export function parseEvals(moves) {
     return s;
   });
 }
+if (import.meta.url === `file://${process.argv[1]}`) {
 const kFor = (rating) => kArg.winK * Math.exp(kArg.perK * (rating - 1500) / 1000);
 const ep = (s, k) => ('mate' in s ? (s.mate > 0 ? 1 : 0) : 1 / (1 + Math.exp(-k * Math.max(-1000, Math.min(1000, s.cp)))));
 const flip = (s) => ('mate' in s ? { mate: -s.mate } : { cp: -s.cp });
@@ -77,3 +78,4 @@ console.log(`  median ${q(0.5)}, 75th ${q(0.75)}, 90th ${q(0.9)}; within 30 cp: 
 console.log(`plain labels (best..blunder) reproduced by the published cut-offs: with chess.com's evals ${(100 * agree.cc / agree.n).toFixed(1)}%, with ours ${(100 * agree.ours / agree.n).toFixed(1)}%  (${agree.n} moves, k=${JSON.stringify(kArg)})`);
 console.log('disagreements using chess.com evals (chess.com label -> cut-off label):');
 Object.entries(conf).filter(([k]) => k.split(' -> ')[0] !== k.split(' -> ')[1]).sort((a, b) => b[1] - a[1]).slice(0, 12).forEach(([k, v]) => console.log(`  ${String(v).padStart(4)}  ${k}`));
+}
