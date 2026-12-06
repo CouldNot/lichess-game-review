@@ -1,0 +1,19 @@
+{
+  "note": "Reference game from the project brief (chess.com 2026.12.06, mhdkh121 vs woozywazit, 0-1 on time). chessCom holds the labels chess.com showed in its review UI.",
+  "id": "refgame1",
+  "status": "outoftime",
+  "variant": "standard",
+  "rated": true,
+  "speed": "bullet",
+  "winner": "black",
+  "players": {
+    "white": { "user": { "name": "mhdkh121", "id": "mhdkh121" }, "rating": 1519, "ratingDiff": -11 },
+    "black": { "user": { "name": "woozywazit", "id": "woozywazit" }, "rating": 1549, "ratingDiff": 11 }
+  },
+  "moves": "e4 c5 d4 Nc6 Nf3 cxd4 Nxd4 g6 Nc3 Bg7 Be3 Nf6 Qd2 O-O Bh6 d5 Bxg7 Kxg7 exd5 Nxd5 Nxd5 Qxd5 c3 Nxd4 cxd4 Bf5 h4 Rfd8 h5 Qxd4 hxg6 Bxg6",
+  "chessCom": {
+    "1": "book", "4": "mistake", "12": "book", "15": "blunder", "16": "miss", "17": "great",
+    "21": "mistake", "23": "mistake", "24": "great", "25": "mistake", "31": "mistake", "32": "miss"
+  },
+  "chessComPopupBlack": [["great", 1], ["best", 5], ["excellent", 1]]
+}

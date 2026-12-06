@@ -1,0 +1,43 @@
+// Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
+// which invalidates cached reviews (results are cached per version).
+export const CONFIG_VERSION = '1';
+
+export const ENGINE = {
+  name: 'stockfish-19-lite-single',
+  nodes: 200_000,   // fixed node budget: results depend only on the game, never the machine
+  multiPv: 2,
+  hashMb: 16,
+};
+
+// Expected-points loss thresholds (upper bounds, inclusive).
+export const EP = {
+  excellent: 0.02,
+  good: 0.05,
+  inaccuracy: 0.10,
+  mistake: 0.20,
+};
+
+// A move that loses no more than this vs. the engine's top move is within search noise
+// (about 1-2 cp near equality) and counts as Best.
+export const BEST_TOLERANCE = 0.005;
+
+export const BOOK_MAX_PLY = 30;
+
+export const GREAT = {
+  onlyMoveGap: 0.15,      // best vs 2nd-best EP gap for an "only move"
+  punishGap: 0.05,        // gap needed when punishing the opponent's error
+  alreadyWonEp: 0.97,     // no Great when the mover is completely winning anyway
+};
+
+// Outcome buckets on EP: losing < 0.30 <= equal < 0.70 <= winning.
+export const BUCKET = { equal: 0.30, winning: 0.70 };
+
+// Popup: first three non-zero categories in this order.
+export const POPUP_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];
+
+// Lichess game statuses that mean "the game is over". Anything else (created, started, ...)
+// is treated as in progress and the engine must not run.
+export const FINISHED_STATUSES = new Set([
+  'mate', 'resign', 'stalemate', 'timeout', 'draw', 'outoftime', 'cheat',
+  'noStart', 'unknownFinish', 'insufficientMaterialClaim', 'variantEnd',
+]);

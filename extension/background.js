@@ -1,0 +1,102 @@
+// Service worker: talks to lichess's API, enforces "own finished games only", caches results,
+// and relays work to the offscreen document that hosts the engine.
+import { FINISHED_STATUSES, CONFIG_VERSION } from './core/config.js';
+
+const OFFSCREEN_URL = 'offscreen.html';
+const jobs = new Map(); // jobId -> port
+let creatingOffscreen = null;
+
+async function ensureOffscreen() {
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (contexts.length) return;
+  creatingOffscreen ??= chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: ['WORKERS'],
+    justification: 'Runs the Stockfish chess engine to review finished games.',
+  }).finally(() => { creatingOffscreen = null; });
+  await creatingOffscreen;
+}
+
+class ReviewError extends Error {}
+
+async function fetchGame(gameId) {
+  const res = await fetch(`https://lichess.org/game/export/${gameId}?moves=true&clocks=false&evals=false&opening=true`, {
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 429) throw new ReviewError('rate-limited');
+  if (res.status === 404) throw new ReviewError('not-found');
+  if (!res.ok) throw new ReviewError('lichess-error');
+  return res.json();
+}
+
+/** Own, finished, standard games only. */
+function eligibility(game, user) {
+  const id = (c) => game.players?.[c]?.user?.id;
+  const color = id('white') === user ? 'white' : id('black') === user ? 'black' : null;
+  if (!color) return { ok: false, reason: 'not-your-game' };
+  if (game.status === 'aborted') return { ok: false, reason: 'aborted' };
+  if (!FINISHED_STATUSES.has(game.status)) return { ok: false, reason: 'in-progress' };
+  if (game.variant !== 'standard' || game.initialFen) return { ok: false, reason: 'not-standard' };
+  if (!game.moves) return { ok: false, reason: 'no-moves' };
+  return { ok: true, color };
+}
+
+function meta(game, color) {
+  const p = (c) => ({ name: game.players[c].user?.name, rating: game.players[c].rating, ratingDiff: game.players[c].ratingDiff });
+  return { gameId: game.id, color, status: game.status, winner: game.winner ?? null, rated: game.rated, white: p('white'), black: p('black') };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function handleReview(port, { gameId, user, justEnded }) {
+  // Right after the board shows a result, the API can briefly still report the game as started.
+  let game, el;
+  for (let attempt = 0; attempt < (justEnded ? 5 : 1); attempt++) {
+    if (attempt) await sleep(1000);
+    game = await fetchGame(gameId);
+    el = eligibility(game, user);
+    if (el.ok || el.reason !== 'in-progress') break;
+  }
+  if (!el.ok) return port.postMessage({ type: 'ineligible', reason: el.reason });
+  port.postMessage({ type: 'meta', meta: meta(game, el.color) });
+
+  const key = `review:${gameId}:${CONFIG_VERSION}`;
+  const cached = (await chrome.storage.local.get(key))[key];
+  if (cached) return port.postMessage({ type: 'result', review: cached });
+
+  await ensureOffscreen();
+  const jobId = crypto.randomUUID();
+  jobs.set(jobId, { port, key });
+  port.onDisconnect.addListener(() => { const j = jobs.get(jobId); if (j) j.port = null; });
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'analyze', jobId, game: { id: game.id, status: game.status, moves: game.moves } });
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'review' || !port.sender?.tab) return;
+  port.onMessage.addListener(async (msg) => {
+    try {
+      if (msg.type === 'warm') {
+        await ensureOffscreen();
+        chrome.runtime.sendMessage({ target: 'offscreen', type: 'warm' });
+      } else if (msg.type === 'review') {
+        await handleReview(port, msg);
+      }
+    } catch (e) {
+      try { port.postMessage({ type: 'error', reason: e instanceof ReviewError ? e.message : 'unexpected', detail: String(e) }); } catch {}
+    }
+  });
+});
+
+// Messages from the offscreen document only.
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg.target !== 'background' || sender.url !== chrome.runtime.getURL(OFFSCREEN_URL)) return;
+  const job = jobs.get(msg.jobId);
+  if (!job) return;
+  if (msg.type === 'result') {
+    chrome.storage.local.set({ [job.key]: msg.review });
+    jobs.delete(msg.jobId);
+  } else if (msg.type === 'error') {
+    jobs.delete(msg.jobId);
+  }
+  try { job.port?.postMessage(msg); } catch {}
+});

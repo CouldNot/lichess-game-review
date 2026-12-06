@@ -1,0 +1,210 @@
+// Content script on lichess.org. Watches one of your own games; when it ends, shows the
+// summary card. It never sends anything to the engine itself: the service worker checks
+// with lichess's API that the game is finished and yours before any analysis runs.
+(() => {
+  const GAME_PATH = /^\/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4})?(?:\/(?:white|black))?\/?$/;
+  const match = location.pathname.match(GAME_PATH);
+  const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
+  if (!match || !user) return;
+  const gameId = match[1];
+
+  const LABELS = {
+    brilliant: { name: 'Brilliant', glyph: '!!', color: '#1fb5a8' },
+    great: { name: 'Great', glyph: '!', color: '#4b8fd6' },
+    best: { name: 'Best', glyph: '★', color: '#5fae3e' },
+    excellent: { name: 'Excellent', glyph: '✓', color: '#86b84a' },
+    good: { name: 'Good', glyph: '✓', color: '#9bb37a' },
+    book: { name: 'Book', glyph: '≡', color: '#a88865' },
+  };
+  const STATUS_TEXT = {
+    mate: 'By checkmate', resign: 'By resignation', outoftime: 'On time', timeout: 'Opponent left the game',
+    stalemate: 'By stalemate', draw: 'By agreement', insufficientMaterialClaim: 'Insufficient material',
+    cheat: 'Cheat detected', variantEnd: 'Variant ending', noStart: 'Game did not start', unknownFinish: '',
+  };
+  const ERROR_TEXT = {
+    'rate-limited': 'lichess is rate-limiting requests. Try again in a minute.',
+    'not-found': 'lichess could not find this game.',
+    'lichess-error': 'Could not load the game from lichess.',
+    engine: 'The engine failed to analyse this game.',
+    unexpected: 'Something went wrong.',
+  };
+
+  let port = null;
+  function connect() {
+    if (!port) {
+      port = chrome.runtime.connect({ name: 'review' });
+      port.onDisconnect.addListener(() => { port = null; });
+    }
+    return port;
+  }
+
+  const resultShown = () => document.querySelector('.result-wrap');
+  const playing = () => document.body.classList.contains('playing');
+
+  if (resultShown()) {
+    // Already finished when the page loaded: offer the summary on demand.
+    if (document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`)) showPill();
+  } else {
+    if (playing()) connect().postMessage({ type: 'warm' }); // loads the engine; sends no position
+    const observer = new MutationObserver(() => {
+      if (!resultShown()) return;
+      observer.disconnect();
+      if (playing() || document.querySelector('.rcontrols, .follow-up')) startReview(true);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function showPill() {
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>
+      button { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; border: 0; border-radius: 999px;
+        padding: 10px 16px; font: 600 14px/1 system-ui, sans-serif; color: #fff; background: #3f7a2b;
+        box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: pointer; }
+      button:hover { background: #4a8d33; }
+    </style><button type="button">★ Game summary</button>`;
+    root.querySelector('button').addEventListener('click', () => { host.remove(); startReview(false); });
+    document.body.append(host);
+  }
+
+  function startReview(justEnded) {
+    const card = createCard();
+    const p = connect();
+    const onMessage = (msg) => {
+      if (msg.type === 'ineligible') { card.remove(); if (!justEnded) showPill(); }
+      else if (msg.type === 'meta') card.setMeta(msg.meta);
+      else if (msg.type === 'progress') card.setProgress(msg.done, msg.total);
+      else if (msg.type === 'result') { card.setResult(msg.review); p.onMessage.removeListener(onMessage); }
+      else if (msg.type === 'error') { card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected); p.onMessage.removeListener(onMessage); }
+    };
+    p.onMessage.addListener(onMessage);
+    p.postMessage({ type: 'review', gameId, user, justEnded });
+  }
+
+  function createCard() {
+    const host = document.createElement('div');
+    host.id = 'lgr-card-host';
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>${CSS_TEXT}</style>
+      <div class="card" role="dialog" aria-label="Game summary" hidden>
+        <button class="close" type="button" aria-label="Close">×</button>
+        <h2 class="title"></h2>
+        <p class="subtitle"></p>
+        <div class="rating" hidden><span class="value"></span><span class="diff"></span><span class="label">Rating</span></div>
+        <div class="tiles"></div>
+        <div class="progress" hidden><div class="bar"><div class="fill"></div></div><p class="ptext">Reviewing your game…</p></div>
+        <p class="error" hidden></p>
+        <button class="review" type="button" disabled title="Coming in the next version">Game Review <small>coming soon</small></button>
+      </div>`;
+    const $ = (s) => root.querySelector(s);
+    const card = $('.card');
+    let myColor = null;
+
+    const remove = () => { host.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = (e) => { if (e.key === 'Escape') remove(); };
+    $('.close').addEventListener('click', remove);
+    document.addEventListener('keydown', onKey);
+
+    function place() {
+      // Centre over the board when we can find it, otherwise over the viewport.
+      const board = document.querySelector('cg-wrap, .round__app__board');
+      const r = board?.getBoundingClientRect();
+      if (r && r.width > 200) {
+        card.style.left = `${r.left + r.width / 2}px`;
+        card.style.top = `${Math.max(16, r.top + r.height / 2)}px`;
+      }
+    }
+
+    document.body.append(host);
+    return {
+      remove,
+      setMeta(meta) {
+        myColor = meta.color;
+        const won = meta.winner === meta.color;
+        $('.title').textContent = meta.winner == null ? 'Draw' : won ? 'You won!' : 'You lost';
+        $('.subtitle').textContent = STATUS_TEXT[meta.status] ?? '';
+        const me = meta[meta.color];
+        if (meta.rated && typeof me.rating === 'number') {
+          const diff = me.ratingDiff ?? 0;
+          $('.rating').hidden = false;
+          $('.rating .value').textContent = String(me.rating + diff);
+          $('.rating .diff').textContent = me.ratingDiff == null ? '' : diff >= 0 ? `+${diff}` : `−${-diff}`;
+          $('.rating .diff').classList.toggle('neg', diff < 0);
+        }
+        $('.progress').hidden = false;
+        card.hidden = false;
+        place();
+      },
+      setProgress(done, total) {
+        $('.progress').hidden = false;
+        $('.fill').style.width = `${total ? Math.round((100 * done) / total) : 0}%`;
+        $('.ptext').textContent = `Reviewing your game… ${done}/${total}`;
+      },
+      setResult(review) {
+        $('.progress').hidden = true;
+        const counters = review.summary[myColor].popup;
+        const tiles = $('.tiles');
+        tiles.innerHTML = '';
+        if (!counters.length) {
+          tiles.innerHTML = '<p class="empty">No standout moves this time.</p>';
+        }
+        for (const { label, count } of counters) {
+          const l = LABELS[label];
+          const tile = document.createElement('div');
+          tile.className = 'tile';
+          tile.dataset.label = label;
+          tile.innerHTML = `<div class="top"><span class="icon" style="background:${l.color}">${l.glyph}</span><span class="count"></span></div><span class="name" style="color:${l.color}"></span>`;
+          tile.querySelector('.count').textContent = String(count);
+          tile.querySelector('.name').textContent = l.name;
+          tiles.append(tile);
+        }
+        card.hidden = false;
+      },
+      setError(text) {
+        $('.progress').hidden = true;
+        $('.error').hidden = false;
+        $('.error').textContent = text;
+        card.hidden = false;
+        place();
+      },
+    };
+  }
+
+  const CSS_TEXT = `
+    :host { all: initial; }
+    .card { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 2147483000;
+      width: 340px; box-sizing: border-box; padding: 22px 20px 18px; border-radius: 14px;
+      background: #262421; color: #e8e6e3; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+      box-shadow: 0 18px 50px rgba(0,0,0,.55); text-align: center; }
+    .card[hidden] { display: none; }
+    .close { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: #9a9894;
+      font-size: 24px; line-height: 1; cursor: pointer; padding: 4px 6px; }
+    .close:hover { color: #fff; }
+    .title { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -.01em; }
+    .subtitle { margin: 2px 0 14px; color: #a7a5a1; font-weight: 600; }
+    .subtitle:empty { display: none; }
+    .rating { display: grid; grid-template-columns: auto auto; justify-content: center; column-gap: 6px;
+      align-items: baseline; margin-bottom: 16px; }
+    .rating[hidden] { display: none; }
+    .rating .value { font-size: 30px; font-weight: 800; }
+    .rating .diff { font-weight: 700; color: #7fb94a; }
+    .rating .diff.neg { color: #d9534f; }
+    .rating .label { grid-column: 1 / -1; color: #a7a5a1; font-weight: 600; }
+    .tiles { display: flex; gap: 8px; justify-content: center; min-height: 0; }
+    .tile { flex: 1; max-width: 100px; padding: 10px 6px 8px; border-radius: 10px; background: #33312e; }
+    .tile .top { display: flex; align-items: center; justify-content: center; gap: 6px; }
+    .icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+      border-radius: 50%; color: #fff; font-weight: 900; font-size: 13px; }
+    .count { font-size: 22px; font-weight: 800; }
+    .name { display: block; margin-top: 2px; font-weight: 700; font-size: 13px; }
+    .empty { margin: 4px 0; color: #a7a5a1; }
+    .progress[hidden], .error[hidden] { display: none; }
+    .bar { height: 6px; border-radius: 3px; background: #3a3835; overflow: hidden; }
+    .fill { height: 100%; width: 0; background: #5fae3e; transition: width .15s linear; }
+    .ptext { margin: 8px 0 0; color: #a7a5a1; font-size: 13px; }
+    .error { margin: 8px 0 0; color: #e0807c; }
+    .review { margin-top: 16px; width: 100%; padding: 11px; border: 0; border-radius: 10px;
+      background: #3f7a2b; color: #fff; font: 700 16px/1.2 inherit; font-family: inherit; opacity: .55; cursor: not-allowed; }
+    .review small { display: block; font-size: 11px; font-weight: 600; opacity: .85; }
+  `;
+})();

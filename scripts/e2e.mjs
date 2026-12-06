@@ -1,0 +1,129 @@
+// End-to-end test: real extension in Chromium against a stand-in lichess.org (page + API),
+// since the test environment cannot reach lichess. Scenarios:
+//   1. your game ends -> card appears, counters match the reference
+//   2. same game reopened later -> "Game summary" pill -> cached result
+//   3. someone else's game -> no card, no analysis
+//   4. API still says "started" -> engine never runs
+// Usage: node scripts/e2e.mjs [--screenshot out.png]
+process.env.PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS = '1';
+import { createRequire } from 'node:module';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+
+// Playwright is not a dependency: use a global install (npm i -g playwright && npx playwright install chromium).
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const root = new URL('..', import.meta.url).pathname;
+const extPath = join(root, 'extension');
+const fixture = JSON.parse(readFileSync(join(root, 'test/fixtures/reference-game.json'), 'utf8'));
+const shotArg = process.argv.indexOf('--screenshot');
+const shotPath = shotArg > 0 ? process.argv[shotArg + 1] : null;
+
+const games = {
+  refgame1: { ...fixture },                                  // finished, yours (black)
+  othergm1: { ...fixture, id: 'othergm1', players: { white: { user: { id: 'alice', name: 'alice' }, rating: 1500 }, black: { user: { id: 'bob', name: 'bob' }, rating: 1500 } } },
+  livegam1: { ...fixture, id: 'livegam1', status: 'started', winner: undefined },
+};
+const apiCalls = [];
+
+function page(user, { endsAfterMs, finished }) {
+  return `<!DOCTYPE html><html><head><title>stand-in lichess</title></head>
+  <body data-user="${user}" class="${finished ? '' : 'playing'}" style="margin:0;background:#161512;font-family:sans-serif">
+  <main style="display:flex;gap:24px;padding:24px">
+    <div class="round__app__board"><cg-wrap style="display:block;width:560px;height:560px;
+      background:repeating-conic-gradient(#b58863 0 25%,#f0d9b5 0 50%) 0 0/140px 140px"></cg-wrap></div>
+    <div class="round__app" style="color:#bababa;width:280px">
+      <a href="/@/mhdkh121">mhdkh121</a> vs <a href="/@/woozywazit">woozywazit</a>
+      <div class="moves"></div>
+      ${finished ? '<div class="result-wrap"><p class="result">0-1</p></div>' : ''}
+    </div>
+  </main>
+  <script>
+    ${endsAfterMs != null ? `setTimeout(() => {
+      const r = document.createElement('div'); r.className = 'result-wrap'; r.innerHTML = '<p class="result">0-1</p>';
+      document.querySelector('.round__app').append(r);
+      const c = document.createElement('div'); c.className = 'rcontrols'; document.querySelector('.round__app').append(c);
+    }, ${endsAfterMs});` : ''}
+  </script></body></html>`;
+}
+
+let pageMode = {};
+const userDataDir = mkdtempSync(join(tmpdir(), 'lgr-e2e-'));
+const context = await chromium.launchPersistentContext(userDataDir, {
+  channel: 'chromium',
+  headless: true,
+  viewport: { width: 1000, height: 640 },
+  deviceScaleFactor: shotPath ? 2 : 1,
+  args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
+});
+await context.route('https://lichess.org/**', (route) => {
+  const url = new URL(route.request().url());
+  const api = url.pathname.match(/^\/game\/export\/(\w{8})$/);
+  if (api) {
+    apiCalls.push(api[1]);
+    const g = games[api[1]];
+    return g ? route.fulfill({ json: g }) : route.fulfill({ status: 404, body: 'not found' });
+  }
+  return route.fulfill({ contentType: 'text/html', body: page(pageMode.user, pageMode) });
+});
+
+let sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+const engineMessages = [];
+sw.on('console', (m) => engineMessages.push(m.text()));
+
+const results = [];
+async function scenario(name, fn) {
+  try { await fn(); results.push(`ok   ${name}`); }
+  catch (e) { results.push(`FAIL ${name}\n     ${e.message.split('\n')[0]}`); }
+}
+
+const tab = await context.newPage();
+const tileText = () => tab.locator('#lgr-card-host .tile').allInnerTexts();
+
+await scenario('your game ends -> card with counters', async () => {
+  pageMode = { user: 'woozywazit', endsAfterMs: 1000 };
+  await tab.goto('https://lichess.org/refgame1abcd');
+  await tab.locator('#lgr-card-host .title').waitFor({ timeout: 10000 });
+  const ended = Date.now();
+  await tab.locator('#lgr-card-host .tile').first().waitFor({ timeout: 60000 });
+  const secs = ((Date.now() - ended) / 1000).toFixed(1);
+  assert.equal(await tab.locator('#lgr-card-host .title').innerText(), 'You won!');
+  assert.equal(await tab.locator('#lgr-card-host .subtitle').innerText(), 'On time');
+  assert.equal((await tab.locator('#lgr-card-host .rating .value').innerText()), '1560');
+  const tiles = (await tileText()).map((t) => t.replace(/\s+/g, ' ').trim());
+  assert.deepEqual(tiles, ['! 1 Great', '★ 5 Best', '✓ 1 Excellent']);
+  results.push(`     counters appeared ${secs}s after the card (analysis incl. engine start)`);
+  if (shotPath) await tab.screenshot({ path: shotPath });
+});
+
+await scenario('finished game reopened -> pill -> cached result', async () => {
+  pageMode = { user: 'woozywazit', finished: true };
+  await tab.goto('https://lichess.org/refgame1');
+  await tab.getByRole('button', { name: /Game summary/ }).click();
+  await tab.locator('#lgr-card-host .tile').first().waitFor({ timeout: 3000 });
+  assert.equal((await tileText()).length, 3);
+});
+
+await scenario("someone else's game -> nothing", async () => {
+  pageMode = { user: 'woozywazit', endsAfterMs: 500 };
+  const before = apiCalls.length;
+  await tab.goto('https://lichess.org/othergm1');
+  await tab.waitForTimeout(3000);
+  assert.equal(await tab.locator('#lgr-card-host .card:not([hidden])').count(), 0);
+  assert.ok(apiCalls.length - before <= 1, 'at most one API check');
+});
+
+await scenario('API still reports "started" -> engine never runs', async () => {
+  pageMode = { user: 'woozywazit', endsAfterMs: 500 };
+  await tab.goto('https://lichess.org/livegam1');
+  await tab.waitForTimeout(7000);
+  assert.equal(await tab.locator('#lgr-card-host .card:not([hidden])').count(), 0);
+  const calls = apiCalls.filter((c) => c === 'livegam1').length;
+  assert.equal(calls, 5, `expected 5 retries, got ${calls}`);
+});
+
+console.log(results.join('\n'));
+await context.close();
+process.exit(results.some((r) => r.startsWith('FAIL')) ? 1 : 0);

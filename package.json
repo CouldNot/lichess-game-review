@@ -1,0 +1,18 @@
+{
+  "name": "lichess-game-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome extension: chess.com-style post-game review for lichess.org",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-vendor.mjs",
+    "build:book": "node scripts/build-book.mjs",
+    "test": "node --test test/*.test.mjs",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "devDependencies": {
+    "chess.js": "^1.4.0",
+    "stockfish": "19.0.1"
+  }
+}

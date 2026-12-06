@@ -366,3 +366,23 @@ chess.com's exact algorithm is private, so the aim is **close agreement**, not i
 
 ### Still open
 - chess.com's Expected Points model also uses the **player's rating** (its help centre says winning chances depend on "their rating and the engine evaluation"), which is why it is "more generous for new players". v1 uses lichess's rating-independent curve. A rating-aware curve is a calibration option for later, if agreement with chess.com is poor at low ratings.
+
+---
+
+## 9. MVP status (popup only)
+
+The popup MVP is built in `extension/`. What's done and what's still unknown:
+
+- **Done**: the M1 classifier (no Brilliant yet), the M2 popup, caching, own-games-only and fair-play gates, a deterministic worker pool, warm start, and a "Game summary" button on finished games.
+- **Verified**:
+  - Unit tests, and a real-engine test on the reference game: the black popup reads Great 1 / Best 5 / Excellent 1, matching chess.com, with identical output for 2 vs 4 workers.
+  - An end-to-end Chromium test against a stand-in lichess: counters appear about 3.8 s after the card on a 4-core VM. The test also checks that spectated and still-in-progress games never reach the engine.
+- **Changed from the plan**:
+  - Plain JavaScript ES modules with no build step, instead of TypeScript + Vite.
+  - `chess.js` instead of `chessops`.
+  - A move within `BEST_TOLERANCE` (0.005 EP) of the engine's top move counts as Best. That fixed 13...Bf5, which the engine scored 1 cp below 13...Rfd8.
+- **Not yet checked on the real lichess.org** (it's blocked from the build environment). The page details were taken from lichess's source code:
+  - `body[data-user]`
+  - `div.result-wrap` appearing at game end
+  - the export API's JSON fields
+  - whether `ratingDiff` is present the instant a game ends

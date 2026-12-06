@@ -1,0 +1,43 @@
+# Lichess Game Review
+
+A Chrome extension that shows a chess.com-style summary card after your lichess games: the result, your new rating, and three move-quality counters (e.g. **Great 1 · Best 5 · Excellent 1**). All analysis runs on your computer with Stockfish. No server is involved.
+
+![Popup card](docs/popup.png)
+
+This is the MVP of the post-game popup. The full move-by-move review is planned (see [PLAN.md](PLAN.md)).
+
+## Install (developer mode)
+
+```bash
+npm install
+npm run build        # copies Stockfish and chess.js into extension/vendor
+```
+
+Then open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick the `extension/` folder.
+
+Play a game on lichess while logged in. When it ends, the card appears over the board. On a page for one of your finished games, a **★ Game summary** button in the bottom-right corner opens the same card.
+
+## How it works
+
+1. **content.js** runs on lichess.org. On your game page it watches for the result to appear. It reads your username from `<body data-user>`.
+2. **background.js** (service worker) fetches the game from `https://lichess.org/game/export/{id}`. It only continues if the game is **finished**, **yours** and **standard chess**. It also caches results.
+3. **offscreen.js** hosts a pool of Stockfish 19 lite WASM workers (one per core, minus one). It refuses unfinished games too.
+4. **core/** holds the pure, deterministic logic: win-probability curve, move classification, book lookup and popup counters. Every tunable number is in `core/config.js`.
+
+Each position is searched single-threaded from a cleared hash with a fixed node budget. The same game therefore always gets the same counters, however many cores the machine has.
+
+**Fair play:** the engine never runs while a game is in progress. While you play, the extension only loads the engine (no position is sent), so analysis can start the moment the game ends.
+
+## Tests
+
+```bash
+npm test                      # unit tests + real-engine test on the reference game (a few seconds)
+node scripts/review-game.mjs test/fixtures/reference-game.json   # per-move labels vs chess.com
+npm run e2e                   # extension in real Chromium vs a stand-in lichess (needs Playwright installed globally)
+```
+
+`npm run build:book` regenerates `extension/data/book.json` from [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0).
+
+## License
+
+GPL-3.0-or-later. Stockfish is GPL-3.0. chess.js is BSD-2-Clause.

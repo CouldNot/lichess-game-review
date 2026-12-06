@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Lichess Game Review",
+  "version": "0.1.0",
+  "description": "A post-game summary for your own lichess games: move-quality counters computed by Stockfish on your machine.",
+  "permissions": ["offscreen", "storage"],
+  "host_permissions": ["https://lichess.org/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    { "matches": ["https://lichess.org/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}
