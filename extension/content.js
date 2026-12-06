@@ -6,7 +6,8 @@
   const log = (...a) => console.info('[lichess-game-review]', ...a);
   const match = location.pathname.match(GAME_PATH);
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
-  if (!match) return; // not a game page
+  log('loaded on', location.pathname, match ? '(game page)' : '(not a game page)');
+  if (!match) return;
   if (!user) return log('not logged in (no body[data-user]); doing nothing');
   const gameId = match[1];
   log('game page', gameId, 'user', user, 'playing:', document.body.classList.contains('playing'),
