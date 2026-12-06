@@ -19,7 +19,9 @@ for (const g of readJsonl(file, fs)) {
     const played = isTop ? p.best.score : p.played;
     rows.push({ url: g.url, tc: g.time_control, ply: p.ply, san: p.san, side: p.color, rating: g[p.color].rating, label: truth.get(p.ply) ?? null,
       cpBest: cpOf(p.best.score), cpPlayed: cpOf(played), cpSecond: p.second ? cpOf(p.second.score) : null, isTop, book: p.book,
-      lossEp: expectedPoints(p.best.score) - expectedPoints(played), material: p.playedMaterial, sacrifice: p.sacrifice });
+      lossEp: expectedPoints(p.best.score) - expectedPoints(played), material: p.playedMaterial, sacrifice: p.sacrifice,
+      bestRaw: p.best.score, playedRaw: played, secondRaw: p.second?.score ?? null,
+      captured: p.captured, to: p.to, check: /[+#]/.test(p.san), legal: p.legalMoves });
   }
 }
 fs.writeFileSync(process.argv[3] || 'calibration/cache/moves.json', JSON.stringify(rows));

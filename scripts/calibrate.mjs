@@ -21,6 +21,8 @@ const args = process.argv.slice(2);
 const flag = (f) => { const i = args.indexOf(f); return i >= 0 ? args.splice(i, 1) && true : false; };
 const opt = (f) => { const i = args.indexOf(f); return i >= 0 ? args.splice(i, 2)[1] : null; };
 const sweep = flag('--sweep');
+// chess.com publishes its expected-points cut-offs; tune them only when asked.
+const freeCutoffs = flag('--free-cutoffs');
 const paramsFile = opt('--params');
 const outFile = opt('--out') || 'calibration/tuned-params.json';
 const file = args[0] || 'calibration/chesscom-reviews.jsonl';
@@ -35,7 +37,7 @@ const games = readJsonl(file, fs).map((g) => {
   const prepared = preparePlies(sans, book);
   const missing = prepared.filter((p) => !evals.has(p.fenBefore) || (!p.terminal && !evals.has(p.fenAfter)));
   if (missing.length) throw new Error(`${g.url}: ${missing.length} positions not in the engine cache; run calib-eval.mjs`);
-  const input = classificationInput(prepared, evals);
+  const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: g[p.color].rating }));
   const truth = new Map(); // ply -> chess.com label, for marked moves
   for (const m of g.marked_moves) {
     const mm = /^(\d+)(\.\.\.|\.)/.exec(m.move);
@@ -120,7 +122,8 @@ const set = (o, path, v) => { const ks = path.split('.'); ks.slice(0, -1).reduce
 const range = (a, b, step) => Array.from({ length: Math.round((b - a) / step) + 1 }, (_, i) => +(a + i * step).toFixed(6));
 
 const GRID = {
-  'winK': range(0.0025, 0.0060, 0.0002),
+  'winK': range(0.0025, 0.0070, 0.0002),
+  'winKPerKRating': range(0, 0.8, 0.05),
   'bestTolerance': range(0, 0.02, 0.0025),
   'ep.excellent': range(0.01, 0.05, 0.005),
   'ep.good': range(0.03, 0.10, 0.005),
@@ -145,6 +148,7 @@ function tune(start) {
   for (let round = 1; round <= 4; round++) {
     let improved = false;
     for (const [path, values] of Object.entries(GRID)) {
+      if (path.startsWith('ep.') && !freeCutoffs) continue;
       let pick = get(best, path);
       for (const v of values) {
         const trial = clone(best); set(trial, path, v);

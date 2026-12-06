@@ -15,6 +15,7 @@ function bucketOf(ep, b) {
  *   played?: object,  // score of the played move, mover's POV
  *   playedMaterial?: number,  // mover's material change (pawns) after the played move + best reply line
  *   sacrifice?: number,       // material the move leaves en prise (static exchange), pawns
+ *   rating?: number,          // the mover's rating (chess.com scale); refRating if unknown
  * }>} plies
  * @param {typeof CLASSIFY} [P] thresholds (defaults from config.js; the calibration harness passes others)
  * @returns {Array<{label:string, loss:number, gap:number}>}
@@ -22,9 +23,12 @@ function bucketOf(ep, b) {
 export function classifyPlies(plies, P = CLASSIFY) {
   const { ep: EP, great: GREAT, brilliant: BRILLIANT } = P;
   const bucket = (ep) => bucketOf(ep, P.bucket);
-  const expectedPoints = (score) => epOf(score, P.winK);
   const out = [];
   plies.forEach((p, i) => {
+    // chess.com: expected points depend on the mover's rating. A stronger player converts the same
+    // advantage more surely, so the curve is steeper: k grows exponentially with rating.
+    const k = P.winK * Math.exp((P.winKPerKRating ?? 0) * ((p.rating ?? P.refRating) - P.refRating) / 1000);
+    const expectedPoints = (score) => epOf(score, k);
     const prev = i > 0 ? plies[i - 1] : null;
     const prevLabel = i > 0 ? out[i - 1].label : null;
 
