@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '5';
+export const CONFIG_VERSION = '6';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -37,26 +37,26 @@ export const MATERIAL = {
 // completely winning even if you hadn't found the move".
 export const BRILLIANT = {
   minSacrifice: 1,     // material (pawns) the move newly leaves en prise, by static exchange
-  maxLoss: 0.02,       // best or nearly best: no worse than Excellent
+  maxLoss: 0.03,       // best or nearly best (tuned on chess.com Stockfish reviews)
   minEpAfter: 0.40,    // not in a bad position after the move
-  maxEpWithout: 0.98,  // the second-best move must not already be completely winning
+  maxEpWithout: 0.975, // the second-best move must not already be completely winning
   noKingMoves: true,   // king moves (not castling) are not Brilliant: chess.com almost never marks one
 };
 
 export const GREAT = {
-  onlyMoveGap: 0.09,      // best vs 2nd-best EP gap for an "only move"
-  punishGap: 0.14,        // gap needed when punishing the opponent's error
+  onlyMoveGap: 0.12,      // best vs 2nd-best EP gap for an "only move"
+  punishGap: 0.11,        // gap needed when punishing the opponent's error
   alreadyWonEp: 0.97,     // no Great when the mover is completely winning anyway
 };
 
-// Outcome buckets on EP: losing < equal < winning (tuned on chess.com reviews).
-export const BUCKET = { equal: 0.425, winning: 0.625 };
+// Outcome buckets on EP: losing < equal < winning (tuned on chess.com Stockfish reviews).
+export const BUCKET = { equal: 0.35, winning: 0.60 };
 
 // Everything the classifier reads, in one object, so the calibration harness can try
 // alternative values without touching the defaults above.
 export const CLASSIFY = {
-  winK: 0.0057,       // slope of the win-probability curve at refRating (tuned; lichess uses 0.00368)
-  winKPerKRating: 0.4, // log-growth of that slope per 1000 rating points: stronger players, steeper curve
+  winK: 0.0042,        // slope of the win-probability curve at refRating (tuned on chess.com Stockfish)
+  winKPerKRating: 0.5, // log-growth of that slope per 1000 rating points: stronger players, steeper curve
   refRating: 1500,
   evalMap: null,      // optional map of our evaluations onto chess.com's scale (see calib-evalmap.mjs)
   carry: false,       // carry the evaluation forward after top moves (chess.com does; measured no gain)

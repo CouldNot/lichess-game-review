@@ -81,13 +81,12 @@ export function classifyPlies(plies, P = CLASSIFY) {
     const losesMaterial = playedMaterial <= -P.blunderLoss;
     const concrete = allowsMate || losesMaterial;
 
-    // Miss (chess.com): "you fail to capitalize on your opponent's mistake and miss the
-    // opportunity to gain a winning position". The opponent's last move was an error, the
-    // best move would have been winning, and the played move isn't. A Blunder that loses
-    // material or allows mate stays a Blunder; any other Blunder is a Mistake.
+    // Miss (chess.com): failing to capitalize on an opponent's error (whether to win or equalize),
+    // or missing a forced checkmate. A Blunder that loses material or allows mate stays a Blunder;
+    // any other Blunder drops to Mistake.
     if ((label === 'mistake' || label === 'blunder') && !(label === 'blunder' && concrete)) {
-      const missedWin = bucket(epBest) === 2 && bucket(epPlayed) < 2;
-      if (ERRORS.has(prevLabel) && missedWin) label = 'miss';
+      const missedMate = 'mate' in p.best.score && p.best.score.mate > 0 && !('mate' in p.played && p.played.mate > 0);
+      if (ERRORS.has(prevLabel) || missedMate) label = 'miss';
       else if (label === 'blunder') label = 'mistake';
     }
 
