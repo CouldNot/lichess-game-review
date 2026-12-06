@@ -57,6 +57,7 @@ export const CLASSIFY = {
   winK: 0.0057,       // slope of the win-probability curve at refRating (tuned; lichess uses 0.00368)
   winKPerKRating: 0.4, // log-growth of that slope per 1000 rating points: stronger players, steeper curve
   refRating: 1500,
+  evalMap: null,      // optional map of our evaluations onto chess.com's scale (see calib-evalmap.mjs)
   carry: false,       // carry the evaluation forward after top moves (chess.com does; measured no gain)
   ep: EP,
   bestTolerance: BEST_TOLERANCE,
@@ -66,14 +67,6 @@ export const CLASSIFY = {
   great: GREAT,
   bucket: BUCKET,
 };
-
-// chess.com ratings are lower than lichess ratings for the same strength. Rough linear fit to
-// published comparisons (lichess 1500 ~ chess.com 1150, 2000 ~ 1750, 2500 ~ 2350).
-export const RATING = { lichessScale: 1.2, lichessOffset: -650, min: 100, unknown: 1500 };
-export function chessComRating(lichessRating) {
-  const r = Number.isFinite(lichessRating) ? lichessRating : RATING.unknown;
-  return Math.max(RATING.min, Math.round(RATING.lichessScale * r + RATING.lichessOffset));
-}
 
 // Popup: first three non-zero categories in this order.
 export const POPUP_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];

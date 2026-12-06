@@ -1,6 +1,6 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
-import { expectedPoints as epOf, negate } from './winprob.js';
+import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
 
@@ -32,7 +32,7 @@ export function classifyPlies(plies, P = CLASSIFY) {
     // chess.com: expected points depend on the mover's rating. A stronger player converts the same
     // advantage more surely, so the curve is steeper: k grows exponentially with rating.
     const k = P.winK * Math.exp((P.winKPerKRating ?? 0) * ((p.rating ?? P.refRating) - P.refRating) / 1000);
-    const expectedPoints = (score) => epOf(score, k);
+    const expectedPoints = (score) => epOf(mapScore(score, P.evalMap), k);
     const prev = i > 0 ? plies[i - 1] : null;
     const prevLabel = i > 0 ? out[i - 1].label : null;
 

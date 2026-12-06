@@ -22,7 +22,7 @@ const fixture = JSON.parse(readFileSync(join(root, 'test/fixtures/reference-game
 // The tiles the card should show for the reference game (you are Black): the same analysis run in
 // Node, with the same lichess-to-chess.com rating conversion the extension applies.
 const { analyzeGame } = await import('../extension/core/analyze.js');
-const { chessComRating } = await import('../extension/core/config.js');
+const { chessComRating } = await import('../extension/core/rating.js');
 const { createNodePool } = await import('../test/node-engine.mjs');
 const GLYPH = { brilliant: '!!', great: '!', best: '★', excellent: '✓', good: '✓', book: '≡' };
 const NAME = (l) => l[0].toUpperCase() + l.slice(1);
@@ -30,7 +30,7 @@ const expectedTiles = await (async () => {
   const pool = await createNodePool(4);
   try {
     const book = JSON.parse(readFileSync(join(root, 'extension/data/book.json'), 'utf8'));
-    const ratings = { white: chessComRating(fixture.players.white.rating), black: chessComRating(fixture.players.black.rating) };
+    const ratings = { white: chessComRating(fixture.players.white.rating, fixture.speed), black: chessComRating(fixture.players.black.rating, fixture.speed) };
     const r = await analyzeGame({ sans: fixture.moves.split(' '), book, evaluate: pool.evaluate, ratings });
     return r.summary.black.popup.map((c) => `${GLYPH[c.label]} ${c.count} ${NAME(c.label)}`);
   } finally { pool.terminate(); }
