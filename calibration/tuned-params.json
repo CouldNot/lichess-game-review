@@ -13,10 +13,10 @@
   "blunderLoss": 1,
   "brilliant": {
     "minSacrifice": 1,
-    "maxLoss": 0.03,
-    "minEpAfter": 0.4,
+    "maxLoss": 0.05,
+    "minEpAfter": 0.45,
     "maxEpWithout": 0.975,
-    "nonTopMinGap": 0.01,
+    "nonTopMinGap": 0.005,
     "noKingMoves": true
   },
   "great": {
