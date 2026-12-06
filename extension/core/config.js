@@ -57,6 +57,7 @@ export const CLASSIFY = {
   winK: 0.00368208,   // slope of the win-probability curve at refRating (lichess's value)
   winKPerKRating: 0,  // log-growth of that slope per 1000 rating points (0: same curve for everyone)
   refRating: 1500,
+  carry: false,       // carry the evaluation forward after top moves (chess.com does; measured no gain)
   ep: EP,
   bestTolerance: BEST_TOLERANCE,
   bookMaxPly: BOOK_MAX_PLY,

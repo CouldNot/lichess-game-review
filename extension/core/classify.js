@@ -1,6 +1,6 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
-import { expectedPoints as epOf } from './winprob.js';
+import { expectedPoints as epOf, negate } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
 
@@ -24,6 +24,10 @@ export function classifyPlies(plies, P = CLASSIFY) {
   const { ep: EP, great: GREAT, brilliant: BRILLIANT } = P;
   const bucket = (ep) => bucketOf(ep, P.bucket);
   const out = [];
+  // chess.com carries the evaluation forward: after the engine's top move it keeps the previous
+  // evaluation instead of re-searching, so search noise between positions isn't counted as loss.
+  // `carried` is the evaluation after the previous move, from the previous mover's point of view.
+  let carried = null;
   plies.forEach((p, i) => {
     // chess.com: expected points depend on the mover's rating. A stronger player converts the same
     // advantage more surely, so the curve is steeper: k grows exponentially with rating.
@@ -32,16 +36,19 @@ export function classifyPlies(plies, P = CLASSIFY) {
     const prev = i > 0 ? plies[i - 1] : null;
     const prevLabel = i > 0 ? out[i - 1].label : null;
 
-    if (p.legalMoves === 1) return out.push({ label: 'forced', loss: 0, gap: 0 });
-    if (p.book && i < P.bookMaxPly) return out.push({ label: 'book', loss: 0, gap: 0 });
+    const ref = P.carry && carried ? negate(carried) : p.best?.score ?? null;
+    if (p.legalMoves === 1) { carried = ref; return out.push({ label: 'forced', loss: 0, gap: 0 }); }
+    if (p.book && i < P.bookMaxPly) { carried = null; return out.push({ label: 'book', loss: 0, gap: 0 }); }
 
-    const epBest = expectedPoints(p.best.score);
+    const epBest = expectedPoints(ref);
     const epSecond = p.second ? expectedPoints(p.second.score) : 0;
     const isTop = p.uci === p.best.uci;
     const epPlayed = isTop ? epBest : expectedPoints(p.played);
+    carried = isTop ? ref : p.played;
     const loss = Math.max(0, epBest - epPlayed);
     const isBest = isTop || loss <= P.bestTolerance;
-    const gap = epBest - epSecond;
+    // gap between the engine's two best moves, both from the same search
+    const gap = expectedPoints(p.best.score) - epSecond;
 
     let label = isBest ? 'best'
       : loss <= EP.excellent ? 'excellent'

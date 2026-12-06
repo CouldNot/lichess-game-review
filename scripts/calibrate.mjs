@@ -124,6 +124,7 @@ const range = (a, b, step) => Array.from({ length: Math.round((b - a) / step) + 
 const GRID = {
   'winK': range(0.0025, 0.0070, 0.0002),
   'winKPerKRating': range(0, 0.8, 0.05),
+  'carry': [false, true],
   'bestTolerance': range(0, 0.02, 0.0025),
   'ep.excellent': range(0.01, 0.05, 0.005),
   'ep.good': range(0.03, 0.10, 0.005),
