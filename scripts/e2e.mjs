@@ -32,9 +32,9 @@ const games = {
 };
 const apiCalls = [];
 
-function page(user, { endsAfterMs, finished }) {
+function page(user, { endsAfterMs, finished, analysis }) {
   return `<!DOCTYPE html><html><head><title>stand-in lichess</title></head>
-  <body data-user="${user}" class="${finished ? '' : 'playing'}" style="margin:0;background:#161512;font-family:sans-serif">
+  <body data-user="${user}" class="${endsAfterMs != null ? 'playing' : ''}" style="margin:0;background:#161512;font-family:sans-serif">
   <main style="display:flex;gap:24px;padding:24px">
     <div class="round__app__board"><cg-wrap style="display:block;width:560px;height:560px;
       background:repeating-conic-gradient(#b58863 0 25%,#f0d9b5 0 50%) 0 0/140px 140px"></cg-wrap></div>
@@ -45,6 +45,11 @@ function page(user, { endsAfterMs, finished }) {
     </div>
   </main>
   <script>
+    ${analysis ? `setTimeout(() => {
+      // lichess's analysis page renders its result line by script after load
+      document.querySelector('.round__app').insertAdjacentHTML('beforeend',
+        '<div class="result">1-0</div><div class="status">Checkmate • White is victorious</div>');
+    }, 400);` : ''}
     ${endsAfterMs != null ? `setTimeout(() => {
       const r = document.createElement('div'); r.className = 'result-wrap'; r.innerHTML = '<p class="result">0-1</p>';
       document.querySelector('.round__app').append(r);
@@ -130,7 +135,7 @@ await scenario('API still reports "started" -> engine never runs', async () => {
 
 await scenario('test mode: imported game -> summary with a Brilliant', async () => {
   await sw.evaluate(() => chrome.storage.local.set({ testMode: true }));
-  pageMode = { user: 'woozywazit', finished: true };
+  pageMode = { user: 'woozywazit', analysis: true };
   await tab.goto('https://lichess.org/game/legalmat/white');
   await tab.getByRole('button', { name: /Game summary/ }).click();
   await tab.locator('#lgr-card-host .tile').first().waitFor({ timeout: 30000 });

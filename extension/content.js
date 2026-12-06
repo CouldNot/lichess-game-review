@@ -55,25 +55,33 @@
     return port;
   }
 
-  const resultShown = () => document.querySelector('.result-wrap');
+  // Game page: div.result-wrap in the move list. Analysis page (finished games opened via
+  // /game/{id}, imported games): div.result + div.status, rendered by script after load.
+  const resultShown = () => document.querySelector('.result-wrap, div.result');
   const playing = () => document.body.classList.contains('playing');
 
-  if (resultShown()) {
-    // Already finished when the page loaded: offer the summary on demand.
-    // Test mode (chrome.storage.local.testMode) offers the summary on any finished game.
+  function offerSummary() {
+    // Finished game: offer the summary on demand. Test mode (chrome.storage.local.testMode)
+    // offers it on any finished game.
     const mine = document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`);
     chrome.storage.local.get('testMode').then(({ testMode }) => {
       log('finished game; your name on the page:', Boolean(mine), 'test mode:', Boolean(testMode));
       if (mine || testMode) showPill();
     });
+  }
+
+  if (resultShown()) {
+    offerSummary();
   } else {
     if (playing()) connect().postMessage({ type: 'warm' }); // loads the engine; sends no position
+    const wasPlaying = playing();
     const observer = new MutationObserver(() => {
       if (!resultShown()) return;
       observer.disconnect();
-      const ownControls = playing() || Boolean(document.querySelector('.rcontrols, .follow-up'));
-      log('game ended; player controls present:', ownControls);
+      const ownControls = wasPlaying || Boolean(document.querySelector('.rcontrols, .follow-up'));
+      log('result appeared; your game just ended:', ownControls);
       if (ownControls) startReview(true);
+      else offerSummary(); // e.g. an analysis page that rendered after load
     });
     observer.observe(document.body, { childList: true, subtree: true });
   }
