@@ -1,27 +1,29 @@
 {
-  "winK": 0.0051,
+  "winK": 0.0057,
+  "winKPerKRating": 0.4,
+  "refRating": 1500,
   "ep": {
-    "excellent": 0.03,
-    "good": 0.06,
-    "inaccuracy": 0.12,
-    "mistake": 0.25
+    "excellent": 0.02,
+    "good": 0.05,
+    "inaccuracy": 0.1,
+    "mistake": 0.2
   },
   "bestTolerance": 0,
   "bookMaxPly": 14,
   "blunderLoss": 1,
   "brilliant": {
     "minSacrifice": 1,
-    "maxLoss": 0.02,
-    "minEpAfter": 0.7,
-    "maxEpWithout": 0.7
+    "maxLoss": 0,
+    "minEpAfter": 0.55,
+    "maxEpWithout": 0.65
   },
   "great": {
-    "onlyMoveGap": 0.08,
-    "punishGap": 0.16,
-    "alreadyWonEp": 0.93
+    "onlyMoveGap": 0.09,
+    "punishGap": 0.14,
+    "alreadyWonEp": 0.97
   },
   "bucket": {
-    "equal": 0.35,
-    "winning": 0.65
+    "equal": 0.425,
+    "winning": 0.625
   }
 }
