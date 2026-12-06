@@ -371,18 +371,31 @@ chess.com's exact algorithm is private, so the aim is **close agreement**, not i
 
 ## 9. MVP status (popup only)
 
-The popup MVP is built in `extension/`. What's done and what's still unknown:
+The popup MVP is built in `extension/` and **works on the real lichess.org**. It has been tried on casual games, including one resigned early and one won by checkmate (Best 9 / Good 1 / Book 8). The user found it fast and the counters believable.
 
-- **Done**: the M1 classifier (no Brilliant yet), the M2 popup, caching, own-games-only and fair-play gates, a deterministic worker pool, warm start, and a "Game summary" button on finished games.
+- **Done**:
+  - M1 classifier (no Brilliant yet)
+  - M2 popup
+  - caching
+  - own-games-only and fair-play gates
+  - deterministic worker pool and warm start
+  - a "Game summary" button on finished games
+  - debug logging, off by default
+  - extension icon
 - **Verified**:
   - Unit tests, and a real-engine test on the reference game: the black popup reads Great 1 / Best 5 / Excellent 1, matching chess.com, with identical output for 2 vs 4 workers.
-  - An end-to-end Chromium test against a stand-in lichess: counters appear about 3.8 s after the card on a 4-core VM. The test also checks that spectated and still-in-progress games never reach the engine.
+  - An end-to-end Chromium test against a stand-in lichess: counters appear ~3.3 s after the card on a 4-core VM. The test also checks that spectated and still-in-progress games never reach the engine.
+  - On real lichess, as above.
 - **Changed from the plan**:
   - Plain JavaScript ES modules with no build step, instead of TypeScript + Vite.
   - `chess.js` instead of `chessops`.
-  - A move within `BEST_TOLERANCE` (0.005 EP) of the engine's top move counts as Best. That fixed 13...Bf5, which the engine scored 1 cp below 13...Rfd8.
-- **Not yet checked on the real lichess.org** (it's blocked from the build environment). The page details were taken from lichess's source code:
-  - `body[data-user]`
-  - `div.result-wrap` appearing at game end
-  - the export API's JSON fields
-  - whether `ratingDiff` is present the instant a game ends
+  - `BEST_TOLERANCE`: a move within 0.005 EP of the top move counts as Best (13...Bf5 was 1 cp off).
+  - **Blunder must be concrete** (chess.com's 2023 rule, "a blunder must lose material or allow a forced checkmate"). We replay the engine's line after the played move to the first quiet position and count material. A loss of at least 2 pawns, or an allowed mate, keeps the Blunder label. Otherwise it drops to Mistake, or becomes a **Miss** if the best line would have won at least 2 pawns more.
+- **Learned on the real site**:
+  - Game pages live under `/game/{id}` (`/game/{id}/{color}`, `/game/{fullId}`), not `/{id}` as older lichess did.
+  - `body[data-user]` and `div.result-wrap` are as expected.
+- **Still unchecked**:
+  - The rating line on rated games, i.e. whether `ratingDiff` is present the instant a game ends.
+
+### Research on the popup's three stats
+chess.com doesn't document how the popup picks its three counters. Everything found shows only positive categories (a forum thread calls them "brilliant, great and best" counts). chess.com confirms that the quick post-game analysis can disagree with the deeper full review. Our rule (first three non-zero of Brilliant, Great, Best, Excellent, Good, Book) is consistent with every example seen so far.

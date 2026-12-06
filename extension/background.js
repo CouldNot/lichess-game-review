@@ -3,7 +3,11 @@
 import { FINISHED_STATUSES, CONFIG_VERSION } from './core/config.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
-const log = (...a) => console.info('[lichess-game-review]', ...a);
+// Step-by-step logging, off by default: chrome.storage.local.set({ debug: true }) in this console.
+let debug = false;
+chrome.storage.local.get('debug').then((r) => { debug = Boolean(r.debug); });
+chrome.storage.onChanged.addListener((c) => { if ('debug' in c) debug = Boolean(c.debug.newValue); });
+const log = (...a) => { if (debug) console.info('[lichess-game-review]', ...a); };
 const jobs = new Map(); // jobId -> port
 let creatingOffscreen = null;
 
@@ -84,7 +88,7 @@ chrome.runtime.onConnect.addListener((port) => {
         await handleReview(port, msg);
       }
     } catch (e) {
-      log('error handling', msg.type, e);
+      console.warn('[lichess-game-review] error handling', msg.type, e);
       try { port.postMessage({ type: 'error', reason: e instanceof ReviewError ? e.message : 'unexpected', detail: String(e) }); } catch {}
     }
   });

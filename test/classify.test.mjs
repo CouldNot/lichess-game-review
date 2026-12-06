@@ -16,7 +16,7 @@ test('expected points: curve and mate', () => {
 });
 
 test('loss thresholds', () => {
-  const lab = (cpPlayed) => classifyPlies([ply({ uci: 'b2b3', played: { cp: cpPlayed } })])[0].label;
+  const lab = (cpPlayed) => classifyPlies([ply({ uci: 'b2b3', played: { cp: cpPlayed }, playedMaterial: -3 })])[0].label;
   assert.equal(lab(0), 'best');          // within noise of the top move
   assert.equal(lab(-8), 'excellent');
   assert.equal(lab(-25), 'good');
@@ -31,7 +31,7 @@ test('book and forced take priority', () => {
 });
 
 test('miss: failing to punish an error, or missing mate', () => {
-  const blunder = ply({ uci: 'b2b3', played: { cp: -300 } });
+  const blunder = ply({ uci: 'b2b3', played: { cp: -300 }, playedMaterial: -3 });
   const r = classifyPlies([blunder, ply({ uci: 'b7b6', best: { uci: 'd8h4', score: { cp: 300 } }, played: { cp: 0 } })]);
   assert.deepEqual(r.map((x) => x.label), ['blunder', 'miss']);
   const mate = classifyPlies([ply({ uci: 'b2b3', best: { uci: 'd1h5', score: { mate: 1 } }, played: { cp: 300 } })]);
@@ -39,7 +39,7 @@ test('miss: failing to punish an error, or missing mate', () => {
 });
 
 test('great: punishing an error, but never a trivial recapture', () => {
-  const err = ply({ uci: 'b2b3', played: { cp: -300 } }); // a blunder
+  const err = ply({ uci: 'b2b3', played: { cp: -300 }, playedMaterial: -3 }); // a blunder
   const punish = ply({ best: { uci: 'a2a3', score: { cp: 100 } }, second: { uci: 'h2h3', score: { cp: 0 } } });
   assert.equal(classifyPlies([err, punish])[1].label, 'great');
   const capture = { ...err, to: 'd5', captured: true };

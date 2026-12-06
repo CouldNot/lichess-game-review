@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '1';
+export const CONFIG_VERSION = '2';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -22,6 +22,16 @@ export const EP = {
 export const BEST_TOLERANCE = 0.005;
 
 export const BOOK_MAX_PLY = 30;
+
+// chess.com: "a blunder must lose material or allow a forced checkmate"; otherwise it is a
+// Mistake (or a Miss, if it missed a chance). Material is read off the engine's best line,
+// up to MATERIAL_PLIES half-moves deep, at the last point where no capture is pending.
+export const MATERIAL = {
+  values: { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 },
+  plies: 6,
+  blunderLoss: 2,   // pawns of material a blunder must lose (a minor piece for a pawn, the exchange)
+  missedGain: 2,    // pawns the best move would have won, for a Miss
+};
 
 export const GREAT = {
   onlyMoveGap: 0.15,      // best vs 2nd-best EP gap for an "only move"

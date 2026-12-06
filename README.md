@@ -28,6 +28,15 @@ Each position is searched single-threaded from a cleared hash with a fixed node 
 
 **Fair play:** the engine never runs while a game is in progress. While you play, the extension only loads the engine (no position is sent), so analysis can start the moment the game ends.
 
+## Debugging
+
+Logging is off by default. To turn it on:
+1. Open `chrome://extensions` and click **service worker** under Lichess Game Review.
+2. In that console, run `chrome.storage.local.set({ debug: true })`.
+3. Reload the lichess tab. Each step is logged as `[lichess-game-review] …` in the tab's console and the service-worker console.
+
+Turn it off again with `chrome.storage.local.set({ debug: false })`.
+
 ## Tests
 
 ```bash

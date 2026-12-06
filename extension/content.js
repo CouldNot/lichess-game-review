@@ -5,7 +5,16 @@
   // lichess game URLs (conf/routes): /game/{gameId}, /game/{gameId}/{white|black}, /game/{fullId}
   // where fullId = 8-char game id + 4-char player id (your own link while playing).
   const GAME_PATH = /^\/game\/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4}|\/(?:white|black))?\/?$/;
-  const log = (...a) => console.info('[lichess-game-review]', ...a);
+  // Step-by-step logging, off by default. Turn on from the extension's service-worker console:
+  //   chrome.storage.local.set({ debug: true })
+  const pending = [];
+  let debug = null; // unknown until storage answers; buffer until then
+  chrome.storage.local.get('debug').then(({ debug: on }) => {
+    debug = Boolean(on);
+    if (debug) pending.forEach((a) => console.info('[lichess-game-review]', ...a));
+    pending.length = 0;
+  });
+  const log = (...a) => (debug === null ? pending.push(a) : debug && console.info('[lichess-game-review]', ...a));
   const match = location.pathname.match(GAME_PATH);
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
   log('loaded on', location.pathname, match ? '(game page)' : '(not a game page)');
@@ -87,7 +96,7 @@
       else if (msg.type === 'meta') card.setMeta(msg.meta);
       else if (msg.type === 'progress') card.setProgress(msg.done, msg.total);
       else if (msg.type === 'result') { card.setResult(msg.review); p.onMessage.removeListener(onMessage); }
-      else if (msg.type === 'error') { card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected); p.onMessage.removeListener(onMessage); }
+      else if (msg.type === 'error') { console.warn('[lichess-game-review]', msg.reason, msg.detail ?? ''); card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected); p.onMessage.removeListener(onMessage); }
     };
     p.onMessage.addListener(onMessage);
     log('requesting review', { gameId, justEnded });

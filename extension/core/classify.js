@@ -1,5 +1,5 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
-import { EP, BEST_TOLERANCE, BOOK_MAX_PLY, GREAT, BUCKET } from './config.js';
+import { EP, BEST_TOLERANCE, BOOK_MAX_PLY, GREAT, BUCKET, MATERIAL } from './config.js';
 import { expectedPoints } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
@@ -12,7 +12,9 @@ function bucket(ep) {
  * @param {Array<{
  *   uci: string, to: string, captured: boolean, legalMoves: number, book: boolean,
  *   best?: {uci:string, score:object}, second?: {uci:string, score:object},
- *   played?: object   // score of the played move, mover's POV
+ *   played?: object,  // score of the played move, mover's POV
+ *   playedMaterial?: number,  // mover's material change (pawns) after the played move + best reply line
+ *   bestMaterial?: number,    // mover's material change along the engine's best line
  * }>} plies
  * @returns {Array<{label:string, loss:number, gap:number}>}
  */
@@ -49,12 +51,23 @@ export function classifyPlies(plies) {
       if (!recapture && epBest < GREAT.alreadyWonEp && (onlyMove || punish)) label = 'great';
     }
 
-    // Miss: a mistake or blunder that failed to punish the opponent's error,
-    // or that missed a forced mate.
-    if (label === 'mistake' || label === 'blunder') {
+    // Blunder must be concrete: it loses material or allows a forced mate (chess.com's rule).
+    const playedMaterial = p.playedMaterial ?? 0;
+    const allowsMate = !isTop && 'mate' in p.played && p.played.mate < 0;
+    const losesMaterial = playedMaterial <= -MATERIAL.blunderLoss;
+    const concrete = allowsMate || losesMaterial;
+
+    // Miss: a mistake-sized loss that comes from a missed chance rather than a concrete
+    // loss: failing to punish the opponent's error, missing a forced mate, or missing a
+    // material win.
+    if ((label === 'mistake' || label === 'blunder') && !(label === 'blunder' && concrete)) {
       const missedMate = 'mate' in p.best.score && p.best.score.mate > 0
         && !('mate' in p.played && p.played.mate > 0);
-      if (ERRORS.has(prevLabel) || missedMate) label = 'miss';
+      const bestMaterial = p.bestMaterial ?? 0;
+      const missedGain = bestMaterial >= MATERIAL.missedGain
+        && bestMaterial - playedMaterial >= MATERIAL.missedGain;
+      if (ERRORS.has(prevLabel) || missedMate || missedGain) label = 'miss';
+      else if (label === 'blunder') label = 'mistake';
     }
 
     out.push({ label, loss, gap });
