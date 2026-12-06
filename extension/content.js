@@ -3,10 +3,14 @@
 // with lichess's API that the game is finished and yours before any analysis runs.
 (() => {
   const GAME_PATH = /^\/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4})?(?:\/(?:white|black))?\/?$/;
+  const log = (...a) => console.info('[lichess-game-review]', ...a);
   const match = location.pathname.match(GAME_PATH);
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
-  if (!match || !user) return;
+  if (!match) return; // not a game page
+  if (!user) return log('not logged in (no body[data-user]); doing nothing');
   const gameId = match[1];
+  log('game page', gameId, 'user', user, 'playing:', document.body.classList.contains('playing'),
+    'finished at load:', Boolean(document.querySelector('.result-wrap')));
 
   const LABELS = {
     brilliant: { name: 'Brilliant', glyph: '!!', color: '#1fb5a8' },
@@ -43,13 +47,17 @@
 
   if (resultShown()) {
     // Already finished when the page loaded: offer the summary on demand.
-    if (document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`)) showPill();
+    const mine = document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`);
+    log('finished game; your name on the page:', Boolean(mine));
+    if (mine) showPill();
   } else {
     if (playing()) connect().postMessage({ type: 'warm' }); // loads the engine; sends no position
     const observer = new MutationObserver(() => {
       if (!resultShown()) return;
       observer.disconnect();
-      if (playing() || document.querySelector('.rcontrols, .follow-up')) startReview(true);
+      const ownControls = playing() || Boolean(document.querySelector('.rcontrols, .follow-up'));
+      log('game ended; player controls present:', ownControls);
+      if (ownControls) startReview(true);
     });
     observer.observe(document.body, { childList: true, subtree: true });
   }
@@ -71,6 +79,7 @@
     const card = createCard();
     const p = connect();
     const onMessage = (msg) => {
+      log('message', msg.type, msg.type === 'progress' ? `${msg.done}/${msg.total}` : (msg.reason ?? msg.detail ?? ''));
       if (msg.type === 'ineligible') { card.remove(); if (!justEnded) showPill(); }
       else if (msg.type === 'meta') card.setMeta(msg.meta);
       else if (msg.type === 'progress') card.setProgress(msg.done, msg.total);
@@ -78,6 +87,7 @@
       else if (msg.type === 'error') { card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected); p.onMessage.removeListener(onMessage); }
     };
     p.onMessage.addListener(onMessage);
+    log('requesting review', { gameId, justEnded });
     p.postMessage({ type: 'review', gameId, user, justEnded });
   }
 

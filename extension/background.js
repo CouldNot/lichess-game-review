@@ -3,6 +3,7 @@
 import { FINISHED_STATUSES, CONFIG_VERSION } from './core/config.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
+const log = (...a) => console.info('[lichess-game-review]', ...a);
 const jobs = new Map(); // jobId -> port
 let creatingOffscreen = null;
 
@@ -55,6 +56,7 @@ async function handleReview(port, { gameId, user, justEnded }) {
     if (attempt) await sleep(1000);
     game = await fetchGame(gameId);
     el = eligibility(game, user);
+    log('game', gameId, 'status', game.status, 'players', game.players?.white?.user?.id, game.players?.black?.user?.id, '->', el);
     if (el.ok || el.reason !== 'in-progress') break;
   }
   if (!el.ok) return port.postMessage({ type: 'ineligible', reason: el.reason });
@@ -82,6 +84,7 @@ chrome.runtime.onConnect.addListener((port) => {
         await handleReview(port, msg);
       }
     } catch (e) {
+      log('error handling', msg.type, e);
       try { port.postMessage({ type: 'error', reason: e instanceof ReviewError ? e.message : 'unexpected', detail: String(e) }); } catch {}
     }
   });
@@ -91,6 +94,7 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg.target !== 'background' || sender.url !== chrome.runtime.getURL(OFFSCREEN_URL)) return;
   const job = jobs.get(msg.jobId);
+  if (msg.type !== 'progress') log('offscreen ->', msg.type, msg.reason ?? '', msg.detail ?? '');
   if (!job) return;
   if (msg.type === 'result') {
     chrome.storage.local.set({ [job.key]: msg.review });
