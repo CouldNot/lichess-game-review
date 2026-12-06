@@ -60,6 +60,7 @@ export function classifyPlies(plies, P = CLASSIFY) {
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.
     const brilliant = loss <= BRILLIANT.maxLoss
+      && (isTop || gap >= (BRILLIANT.nonTopMinGap ?? 0))
       && !(BRILLIANT.noKingMoves && /^K/.test(p.san ?? ''))  // castling still counts
       && (p.sacrifice ?? 0) >= BRILLIANT.minSacrifice
       && epPlayed >= BRILLIANT.minEpAfter

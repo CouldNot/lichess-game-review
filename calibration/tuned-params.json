@@ -16,6 +16,7 @@
     "maxLoss": 0.03,
     "minEpAfter": 0.4,
     "maxEpWithout": 0.975,
+    "nonTopMinGap": 0.01,
     "noKingMoves": true
   },
   "great": {
