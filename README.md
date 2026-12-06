@@ -47,6 +47,10 @@ npm run e2e                   # extension in real Chromium vs a stand-in lichess
 
 `npm run build:book` regenerates `extension/data/book.json` from [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0).
 
+## Before publishing
+
+The extension icon (`extension/icons/icon.svg` and the PNGs made from it) appears to be chess.com's "Best move" artwork. It's fine for personal use, but replace it with original art before publishing to the Chrome Web Store. The earlier original icon is kept as `extension/icons/icon-bars.svg`.
+
 ## License
 
 GPL-3.0-or-later. Stockfish is GPL-3.0. chess.js is BSD-2-Clause.

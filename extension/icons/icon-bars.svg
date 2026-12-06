@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Three rising bars for the three counters, on a dark rounded square. -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#262421"/>
+  <rect x="22" y="62" width="22" height="42" rx="5" fill="#4b8fd6"/>
+  <rect x="53" y="44" width="22" height="60" rx="5" fill="#5fae3e"/>
+  <rect x="84" y="24" width="22" height="80" rx="5" fill="#86b84a"/>
+</svg>
