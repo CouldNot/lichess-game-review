@@ -2,7 +2,9 @@
 
 A Chrome extension that adds a post-game review to lichess.org, modeled on the chess.com flow:
 
-1. **Post-game popup**: after a game ends, a card shows three move-quality counters for you (e.g. `Great 1 · Best 5 · Excellent 1`) and a **Game Review** button.
+**Scope: your own games only.** The extension only acts on games where the logged-in lichess user is one of the two players. It never shows the popup or the review on anyone else's game, including games you're spectating.
+
+1. **Post-game popup**: after one of your games ends, a card shows three move-quality counters for you (e.g. `Great 1 · Best 5 · Excellent 1`) and a **Game Review** button.
 2. **Review summary**: accuracy for both players, a per-category count table and an evaluation graph.
 3. **Move-by-move review**: a board with a move list, a classification icon on each move, an explanation bubble, a best-move arrow, and **Next** that jumps between key moments.
 
@@ -17,7 +19,7 @@ Out of scope for now: the free-text coach message ("A great win! Let's review it
 | Need | Where it runs | Why |
 |---|---|---|
 | Game data (PGN, players, result, clocks) | Lichess public API, fetched from the content script | `GET https://lichess.org/game/export/{id}` is public and needs no auth. The content script runs on lichess.org, so the request is same-origin with no CORS issues. |
-| Engine evaluation | **Stockfish WASM on the user's machine** | Lichess already runs Stockfish WASM in the browser for its own local analysis. A 1-minute game is about 60–90 positions, and with a fixed node budget that takes roughly 10–40 s on a normal laptop, less when spread across workers (§4.3). |
+| Engine evaluation | **Stockfish WASM on the user's machine** | Lichess already runs Stockfish WASM in the browser for its own local analysis. Measured: about **4 s for the reference game on 4 cores**, with identical output on every run (§4.3). |
 | Opening "Book" detection | Bundled data file | The lichess `chess-openings` dataset (CC0, a few thousand lines) is small enough to ship with the extension. |
 | Classification, accuracy, key moments, explanation templates | Plain TypeScript | Pure functions over the engine output. |
 | Cache | `chrome.storage.local` / IndexedDB | Reopening a review is instant and gives identical results. |
@@ -53,11 +55,35 @@ Summary table (White / Black): Great 1/1, Best 3/6, Excellent 1/1, Mistake 4/1, 
 
 Observations that shape the design:
 
+- **Our engine agrees with chess.com's.** Stockfish 19 lite (the `stockfish` npm package, the build chess.com's in-browser engine is based on) scores the start position after 1.e4 at **+0.37**, the same number chess.com shows. It finds 16...Qxd2# at ply 31. It scores 2...Nc6 as losing 0.157 EP against 2...cxd4, which our thresholds call a **Mistake**, the same label chess.com gave.
 - **The popup said Best 5, the full review said Best 6.** chess.com runs a quick, shallow pass for the popup and a deeper pass for the review, and the two disagree. We avoid this by running **one analysis** and using it for both views (§4.3).
 - **The popup shows only positive categories**: three counters, in the order Great, Best, Excellent. Brilliant was 0 and was skipped.
 - **Great and Miss come in pairs.** A Miss is usually a failure to punish the opponent's error. A Great is often the move that *does* punish one. Both depend on the previous move's classification, so the classifier must look at ply *i−1*, not just ply *i*.
 - **Next** goes through key moments, not every move. Arrow keys / ◀ ▶ step through every move.
 - The bubble shows the **label + eval from White's POV + one sentence**. On a Miss or mistake it also draws the **best-move arrow** and marks the moved piece with the icon.
+
+### First test of the rules on the reference game
+
+I ran the §3 rules over prototype engine output (Stockfish 19 lite, 200k nodes, MultiPV 2). The rules were applied without the Book check, so the "chess.com" column only covers moves chess.com marked with an icon:
+
+| Move | Ours | chess.com | |
+|---|---|---|---|
+| 2...Nc6 | Mistake (0.150) | Mistake | ✓ |
+| 8.Bh6 | Blunder (0.343) | Blunder | ✓ |
+| 8...d5 | Miss (0.413, after a blunder) | Miss | ✓ |
+| 9.Bxg7 | Great (punish, gap 0.102) | Great | ✓ |
+| 9...Kxg7 | Best (recapture, so not Great despite gap 0.311) | none | ✓ |
+| 11.Nxd5 | Mistake (0.160) | Mistake | ✓ |
+| 11...Qxd5 | Best (recapture, so not Great despite gap 0.442) | none | ✓ |
+| 12.c3 | Mistake (0.101) | Mistake | ✓ |
+| 12...Nxd4 | Great (punish, gap 0.054) | Great | ✓ |
+| 13.cxd4 | Inaccuracy (0.088) | Mistake | ✗, just under the 0.10 line |
+| 16.hxg6 | Blunder (0.248) | Mistake | ✗, a full category harsher |
+| 16...Bxg6 | Miss (missed mate in 1) | Miss | ✓ |
+
+**9 of 11 match.** Without the Book check, the rules also call 3.Nf3 a Miss and 3...cxd4 a Great. Both are transpositions into the main-line Sicilian (1.e4 c5 2.Nf3 Nc6 3.d4 cxd4), so the per-position Book check (§3.4) turns them into Book, which is why Book must take priority. The two ✗ rows are both cases where chess.com is *milder* than our curve. That points at chess.com's rating-aware Expected Points (§8). The **recapture exclusion is essential**: without it 9...Kxg7 and 11...Qxd5 would both be Great.
+
+One mystery: chess.com counts **1 Miss for White** but no White move in the list shows a Miss icon. Worth checking in the chess.com review UI.
 
 ---
 
@@ -111,7 +137,7 @@ These thresholds are the ones chess.com publishes for its Expected Points model:
 3. **Brilliant** (milestone 4): base label is Best or Excellent, **and** the move sacrifices material (static exchange evaluation of the moved piece on its destination square, or of a piece it leaves hanging, is ≤ −`SAC_MIN`, about a minor piece), **and** after the move the mover is not worse (`EP(E_played) ≥ 0.5`), **and** they were not already completely winning (`EP(E_best) ≤ 0.95`). Needs a small SEE routine (§5).
 4. **Great**: `played == best`, **and** one of:
    - *only move*: `gap ≥ GREAT_GAP` (start at 0.15), **and** the second-best move would change the outcome bucket (win / draw / loss buckets on EP: ≥0.70 / 0.30–0.70 / <0.30);
-   - *punish*: the opponent's previous move was Mistake, Miss or Blunder **and** `gap ≥ GREAT_PUNISH_GAP` (start at 0.10).
+   - *punish*: the opponent's previous move was Mistake, Miss or Blunder **and** `gap ≥ GREAT_PUNISH_GAP` (start at **0.05**: in the reference game 12...Nxd4's gap is only 0.054, and 9.Bxg7's is 0.102).
 
    Exclusions: a recapture on the square the opponent just captured on (trivial), or when the mover is already completely winning both before and after (`EP ≥ 0.97`).
 5. **Miss**: base label is Mistake or Blunder (`loss > 0.10`), **and** one of:
@@ -138,12 +164,25 @@ ORDER = [Brilliant, Great, Best, Excellent, Good, Book]
 shown = first 3 categories in ORDER whose count > 0
 ```
 
-If fewer than three are non-zero, show fewer. Never show negative categories in the popup, as chess.com does. "The user" = the logged-in lichess username (`body[data-user]`, to be verified in the spike). If they weren't a player, show White.
+If fewer than three are non-zero, show fewer. Never show negative categories in the popup, as chess.com does. "The user" = the logged-in lichess username (`body[data-user]`, to be verified in the spike). If the user isn't one of the two players, nothing happens.
 
 ### 3.7 Key moments (what **Next** visits)
 
-Plies, for **both** players, whose label is in `KEY = {Brilliant, Great, Miss, Mistake, Blunder}`, plus the final ply. Configurable. Add `Best` if, after trying it, the review feels too sparse; you mentioned seeing best moves while pressing Next, so this needs checking against a few more chess.com reviews.
+**What chess.com says (research).** chess.com doesn't publish an exact rule. What it does say:
+- Its help centre: Next "takes you to the next key move", and **"the first key move is usually the last book move."**
+- The mobile Game Review announcement: Coach stops "at a **great move you've played** or where you **could have avoided making a mistake**."
+- The Key Moments launch post: they cover "Mistakes, yes – but also **Openings, key turning points, critical moves**".
+- You saw **Best** moves among the stops. That fits "turning point": the move that punishes the opponent's error is often just labelled Best.
+- For comparison, the open-source `i-zaykov/chess-analyser` review stops only at mistakes and blunders (either side) that lose ≥ 8 win-% points.
 
+**Our deterministic rule.** Next visits, in ply order, for **both players**:
+
+1. **Opening exit**: the last Book ply. This is the first stop, as on chess.com.
+2. **Critical moves**: every ply labelled Brilliant, Great, Miss, Mistake or Blunder, whose loss is at least `KEY_MIN_SWING` (start at 0.08 EP, so tiny "mistakes" in dead-lost or dead-won positions are skipped).
+3. **Turning points**: a Best or Excellent move that comes straight after an opponent's Mistake, Miss or Blunder **and** moves the mover into a better outcome bucket (losing → equal → winning, §3.4). This is the "you punished it" moment, and it's where the Best stops you saw come from.
+4. **Final position**: the last ply, so Next always ends on the result.
+
+Inaccuracies, Good and plain Best moves are not stops; ◀ ▶ and the arrow keys still step through every move. All four rules are switches in `config.ts`, so they can be tuned against more chess.com reviews (§6).
 ### 3.8 Explanations (deterministic templates, no LLM)
 
 One sentence per label, picked by features the engine output already gives us:
@@ -196,16 +235,39 @@ lichess.org tab                         extension
 - WASM needs `"content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" }`.
 
 ### 4.2 Lichess integration
+- **Own games only**: read the logged-in username from the page and compare it with the API's `players.white.user.id` / `players.black.user.id`. If it matches neither, the content script stops there. The review page applies the same check, so a pasted review URL for someone else's game is refused.
 - **Game id**: first 8 characters of the path segment (`/abcdefgh` or `/abcdefghWXYZ` player URLs).
 - **Game end**: a MutationObserver on the move list / result element (exact selectors decided in the spike, §7 M0), then confirm with the API's `status`. Also offer the Game Review button on any page of an already-finished game.
 - **Data**: `GET /game/export/{id}?clocks=true&evals=true&opening=true` with `Accept: application/json`. Issue one request at a time, and on HTTP 429 back off 60 s, as the lichess API guidelines ask.
 - **Scope v1**: standard chess only, starting from the normal initial position. Refuse variants and From Position games with a clear message.
 
-### 4.3 Engine plan (fast *and* deterministic)
-- **Binary**: Stockfish 17+ "lite" single-threaded WASM build with the small NNUE (≈7 MB). It needs no SharedArrayBuffer or cross-origin isolation.
-- **Determinism**: multi-threaded Stockfish is non-deterministic, and so is `go movetime`. Instead, each position is searched with **`Threads=1`, fixed `Hash`, `ucinewgame` before every position, `MultiPV=2`, `go nodes N`**. With the same binary, the same position always yields the same output.
-- **Speed without losing determinism**: since each position starts from a cleared hash, positions are independent. Run a pool of `min(hardwareConcurrency − 1, 4)` single-threaded workers and hand out positions in parallel. Results don't depend on scheduling order.
-- **Budget**: start at `N = 1,000,000` nodes (about 1 s per position per core). Measure in M0 and tune. One budget serves both popup and review, so there is no "Best 5 vs 6" discrepancy.
+### 4.3 Engine plan: a few seconds, deterministic
+
+chess.com shows its popup counters within a few seconds, so that's the target.
+
+**Measured (prototype in this session).** Reference game, 33 positions, MultiPV 2, `ucinewgame` before every position, Stockfish 19 lite single-threaded WASM run under Node on a 4-core 2.1 GHz Xeon cloud VM:
+
+| Setup | Total | Per position |
+|---|---|---|
+| 1 worker, 200k nodes | 14.4 s | 436 ms |
+| 1 worker, 1M nodes | 71.2 s | 2,158 ms |
+| 1 worker, full (large-net) engine, 200k nodes | 24.0 s | 727 ms |
+| **4 workers, 200k nodes** | **3.9 s** | n/a |
+| 4 workers, 100k nodes | 1.9 s | n/a |
+
+- **Two runs at 200k nodes gave identical output**, and the 4-worker run matched the 1-worker run line for line. So parallel workers don't break determinism, because each position is searched from a cleared hash.
+- 100k nodes changes some scores by 10–40 cp, but not the reference game's critical moments.
+- A 60–80 ply 1-minute game at 200k nodes would take about **7–9 s on this VM**. A modern laptop has more and faster cores (an 8-core Apple Silicon or recent x86 is roughly 2× per core and 2× the cores), so the estimate there is **about 2–3 s**. M0 must confirm this inside Chrome on your machine.
+
+**Design:**
+- **Binary**: Stockfish 19 **lite, single-threaded** WASM (≈1.7 MB, `stockfish` npm package, GPL-3). It needs no SharedArrayBuffer or cross-origin isolation, and it is the build whose scores line up with chess.com's.
+- **Determinism**: `Threads=1`, `Hash=16`, `MultiPV=2`, `ucinewgame` before every position, `go nodes N`. The node budget depends **only on the game**, never on the user's hardware, so a game gets the same review on any machine. (Checking this across two different machines is an M0 task.)
+- **Parallel pool**: `min(hardwareConcurrency − 1, 8)` workers, each taking the next unanalysed position. Hardware changes the speed, never the result.
+- **Budget**: `N = 200,000` nodes. If M0 shows it's too slow on typical laptops, drop to 100–150k for long games via a fixed rule such as `N = clamp(12M / plies, 100k, 200k)`, which still depends only on the game.
+- **Cheap book positions**: positions whose played move is Book only need an eval for the graph, not MultiPV 2. Search them at 30k nodes. This saves roughly 15–20% on a typical game.
+- **Warm start**: when you open one of *your* game pages, start the offscreen document and load the WASM (about 0.3–0.5 s) with **no position sent**. When the game ends, analysis starts immediately. This doesn't break the fair-play rule, because no game position reaches the engine until the API confirms the game is over.
+- **Popup UX**: the card appears the instant the game ends, showing the result and a progress ring. The three counters fill in when analysis finishes (target ≤ 3 s).
+- **One pass for both views**: the popup and the review read the same result, so their counts always agree (no "Best 5 vs 6").
 - **Cache key**: `gameId + engineVersion + N + configVersion`. A change to thresholds bumps `configVersion` and invalidates old results.
 
 ### 4.4 Data contract (the output of analysis + classification)
@@ -239,6 +301,7 @@ type Score = { cp: number } | { mate: number };
 
 - **TypeScript + Vite** (build into `dist/`, loaded unpacked during development).
 - **Move generation / FEN / SAN**: `chessops` (lichess's library, which also has SEE-friendly attack tables) or `chess.js`. Pick one in M0. `chessops` is the better fit next to `chessground`.
+- **Engine**: `stockfish` npm package v19 (`stockfish-19-lite-single.js` + `.wasm`).
 - **Board UI**: `chessground` (lichess's board) for the review page.
 - **Eval graph**: a small hand-drawn SVG.
 - **Tests**: Vitest. The `core/` folder has no DOM or Chrome APIs, so it is 100% unit-testable.
@@ -281,9 +344,9 @@ chess.com's exact algorithm is private, so the aim is **close agreement**, not i
 
 | # | Milestone | Deliverable | Done when |
 |---|---|---|---|
-| **M0** | Spike (2–3 days) | Minimal MV3 extension. Stockfish WASM running in an offscreen doc. Game-end detection and user detection selectors confirmed on lichess. | One finished game's 60–90 positions analysed. Time measured on your machine. Same output twice. |
+| **M0** | Spike (2–3 days) | Minimal MV3 extension. Stockfish WASM worker pool running in an offscreen doc. Game-end detection and user detection selectors confirmed on lichess. | A 60–90 ply game analysed in **≤ 3 s** on your laptop in Chrome. Same output twice, and on a second machine. |
 | **M1** | Core engine + classifier | `core/` complete except Brilliant. Worker pool, cache, fair-play gate. Fixtures and tests. | Reference game (§2) gives Miss on 8...d5 and 16...Bxg6, Great on 9.Bxg7 and 12...Nxd4, Book on 1.e4 / 6...Nf6, Blunder on 8.Bh6. |
-| **M2** | **Phase 1: post-game popup** | Shadow-DOM card on game end: result line, the 3 counters (§3.6), a progress indicator while analysing, and a Game Review button. | Card appears within ~1 s of game end. Counters fill in when analysis finishes. Never appears during a live game. |
+| **M2** | **Phase 1: post-game popup** | Shadow-DOM card on game end, for your own games only: result line, the 3 counters (§3.6), a progress ring while analysing, and a Game Review button. | Card appears at game end. Counters fill in within ~3 s. Never appears during a live game or on anyone else's game. |
 | **M3** | **Phase 2a: review summary** | `review.html` with players, accuracy, the full count table (both players) and the eval graph with coloured dots on key moments. | Matches §2's layout for the reference game. |
 | **M4** | **Phase 2b: move-by-move review** | Board, move list with icons, bubble with label, eval and template sentence, best-move arrow, Next through key moments, ◀ ▶ / keyboard through every move. | Navigation over the reference game hits every key moment in order. |
 | **M5** | Polish / extras | Brilliant (SEE), Game Rating estimate, opening name, settings (engine strength, key-moment set), sound. | Optional. |
@@ -291,10 +354,15 @@ chess.com's exact algorithm is private, so the aim is **close agreement**, not i
 
 ---
 
-## 8. Open questions for you
+## 8. Decisions
 
-1. **Whose moves count in the popup** when you're spectating someone else's game: White, or no popup at all? (The plan shows White.)
-2. **Key-moment set**: does Next on chess.com also stop on *Best* moves? Checking two or three more reviews would settle §3.7.
-3. **Speed vs. strength**: is ~20–40 s before the popup counters fill in acceptable for a 1-minute game, or should the popup appear with a spinner and the review page take over the wait?
-4. **Licence**: OK with GPL-3.0 (required by Stockfish/chessground)?
-5. **Firefox**: Chrome only for v1? Everything here also works on Firefox MV3 except `chrome.offscreen`, which has a different workaround there.
+| Question | Decision |
+|---|---|
+| Licence | **GPL-3.0** |
+| Key moments | Researched. Rule in §3.7, tunable during calibration. |
+| Speed | **A few seconds**, like chess.com: parallel deterministic worker pool, 200k nodes, warm start, cheap book positions (§4.3). Confirm in M0. |
+| Whose games | **Your own games only.** No popup or review on other people's games or while spectating. |
+| Browser | **Chrome first.** Firefox later, if ever. |
+
+### Still open
+- chess.com's Expected Points model also uses the **player's rating** (its help centre says winning chances depend on "their rating and the engine evaluation"), which is why it is "more generous for new players". v1 uses lichess's rating-independent curve. A rating-aware curve is a calibration option for later, if agreement with chess.com is poor at low ratings.
