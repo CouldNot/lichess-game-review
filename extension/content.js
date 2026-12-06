@@ -2,7 +2,9 @@
 // summary card. It never sends anything to the engine itself: the service worker checks
 // with lichess's API that the game is finished and yours before any analysis runs.
 (() => {
-  const GAME_PATH = /^\/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4})?(?:\/(?:white|black))?\/?$/;
+  // lichess game URLs (conf/routes): /game/{gameId}, /game/{gameId}/{white|black}, /game/{fullId}
+  // where fullId = 8-char game id + 4-char player id (your own link while playing).
+  const GAME_PATH = /^\/game\/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4}|\/(?:white|black))?\/?$/;
   const log = (...a) => console.info('[lichess-game-review]', ...a);
   const match = location.pathname.match(GAME_PATH);
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in

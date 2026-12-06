@@ -84,7 +84,7 @@ const tileText = () => tab.locator('#lgr-card-host .tile').allInnerTexts();
 
 await scenario('your game ends -> card with counters', async () => {
   pageMode = { user: 'woozywazit', endsAfterMs: 1000 };
-  await tab.goto('https://lichess.org/refgame1abcd');
+  await tab.goto('https://lichess.org/game/refgame1abcd');
   await tab.locator('#lgr-card-host .title').waitFor({ timeout: 10000 });
   const ended = Date.now();
   await tab.locator('#lgr-card-host .tile').first().waitFor({ timeout: 60000 });
@@ -100,7 +100,7 @@ await scenario('your game ends -> card with counters', async () => {
 
 await scenario('finished game reopened -> pill -> cached result', async () => {
   pageMode = { user: 'woozywazit', finished: true };
-  await tab.goto('https://lichess.org/refgame1');
+  await tab.goto('https://lichess.org/game/refgame1/black');
   await tab.getByRole('button', { name: /Game summary/ }).click();
   await tab.locator('#lgr-card-host .tile').first().waitFor({ timeout: 3000 });
   assert.equal((await tileText()).length, 3);
@@ -109,7 +109,7 @@ await scenario('finished game reopened -> pill -> cached result', async () => {
 await scenario("someone else's game -> nothing", async () => {
   pageMode = { user: 'woozywazit', endsAfterMs: 500 };
   const before = apiCalls.length;
-  await tab.goto('https://lichess.org/othergm1');
+  await tab.goto('https://lichess.org/game/othergm1');
   await tab.waitForTimeout(3000);
   assert.equal(await tab.locator('#lgr-card-host .card:not([hidden])').count(), 0);
   assert.ok(apiCalls.length - before <= 1, 'at most one API check');
@@ -117,7 +117,7 @@ await scenario("someone else's game -> nothing", async () => {
 
 await scenario('API still reports "started" -> engine never runs', async () => {
   pageMode = { user: 'woozywazit', endsAfterMs: 500 };
-  await tab.goto('https://lichess.org/livegam1');
+  await tab.goto('https://lichess.org/game/livegam1abcd');
   await tab.waitForTimeout(7000);
   assert.equal(await tab.locator('#lgr-card-host .card:not([hidden])').count(), 0);
   const calls = apiCalls.filter((c) => c === 'livegam1').length;
