@@ -91,10 +91,8 @@
   }
 
   function readLichessPieceImages() {
-    const wrap = document.querySelector('.cg-wrap');
-    if (!wrap) return {};
-    const probe = document.createElement('div');
-    probe.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;visibility:hidden;';
+    const board = document.querySelector('cg-board');
+    if (!board) return {};
     const map = {};
     const roles = [['k', 'king'], ['q', 'queen'], ['r', 'rook'], ['b', 'bishop'], ['n', 'knight'], ['p', 'pawn']];
     const els = [];
@@ -102,16 +100,16 @@
       for (const [ch, role] of roles) {
         const el = document.createElement('piece');
         el.className = `${color} ${role}`;
-        probe.append(el);
+        el.style.cssText = 'visibility:hidden;pointer-events:none;width:1px;height:1px;';
+        board.append(el);
         els.push({ key: color === 'white' ? ch.toUpperCase() : ch, el });
       }
     }
-    wrap.append(probe);
     for (const { key, el } of els) {
       const bg = getComputedStyle(el).backgroundImage;
       if (bg && bg !== 'none') map[key] = bg;
+      el.remove();
     }
-    probe.remove();
     return map;
   }
 
@@ -218,6 +216,10 @@
         background-color: var(--lgr-move-tint, rgba(155, 199, 0, 0.41)) !important;
       }
       html:not(.lgr-in-variation) .cg-wrap svg.cg-shapes {
+        opacity: 0 !important;
+      }
+      html.lgr-show-line cg-board piece,
+      html.lgr-show-line cg-board square {
         opacity: 0 !important;
       }
       .lgr-summary-mode > :not(#lgr-review-bar-host) {
@@ -617,21 +619,23 @@
       const wrap = board.closest('.cg-wrap');
       const flipped = Boolean(wrap?.classList.contains('orientation-black'));
 
-      // Step-through overlay board for "Show line" mode (uses Lichess's own board + piece images)
+      // Step-through overlay board for "Show line" mode (transparent over Lichess's native board,
+      // hiding only live pieces/squares via html.lgr-show-line and rendering Lichess's own piece set)
       if (lineSession) {
         const lp = lineSession.ply > 0 ? plies[lineSession.ply - 1] : null;
         const step = lp?.lineMoves?.[lineSession.step];
         if (step && step.board) {
-          if (!pieceImages) pieceImages = readLichessPieceImages();
-          const boardBg = getComputedStyle(board).backgroundImage;
-          demoBoardEl.style.backgroundImage = boardBg && boardBg !== 'none' ? boardBg : '';
-          demoBoardEl.style.backgroundColor = boardBg && boardBg !== 'none' ? '' : '#b58863';
+          if (!pieceImages || !Object.keys(pieceImages).length) pieceImages = readLichessPieceImages();
           const fSq = squareToCoords(step.from, flipped);
           const tSq = squareToCoords(step.to, flipped);
-          const parts = [
-            `<div class="demo-sq" style="left:${fSq.col * 12.5}%;top:${fSq.row * 12.5}%"></div>`,
-            `<div class="demo-sq" style="left:${tSq.col * 12.5}%;top:${tSq.row * 12.5}%"></div>`,
-          ];
+          const frag = document.createDocumentFragment();
+          for (const sq of [fSq, tSq]) {
+            const hl = document.createElement('div');
+            hl.className = 'demo-sq';
+            hl.style.left = `${sq.col * 12.5}%`;
+            hl.style.top = `${sq.row * 12.5}%`;
+            frag.append(hl);
+          }
           const ranks = step.board.split('/');
           for (let rIdx = 0; rIdx < 8; rIdx++) {
             let file = 0;
@@ -641,12 +645,17 @@
               const row = flipped ? 7 - rIdx : rIdx;
               const bg = pieceImages[ch];
               if (bg) {
-                parts.push(`<div class="demo-piece" style="left:${col * 12.5}%;top:${row * 12.5}%;background-image:${bg}"></div>`);
+                const pc = document.createElement('div');
+                pc.className = 'demo-piece';
+                pc.style.left = `${col * 12.5}%`;
+                pc.style.top = `${row * 12.5}%`;
+                pc.style.backgroundImage = bg;
+                frag.append(pc);
               }
               file++;
             }
           }
-          demoBoardEl.innerHTML = parts.join('');
+          demoBoardEl.replaceChildren(frag);
           demoBoardEl.hidden = false;
           badgeEl.hidden = true;
           // Show an arrow for the NEXT move in the line (if any) so the user sees what comes next
@@ -721,7 +730,8 @@
     }
 
     function renderState() {
-      document.documentElement.classList.toggle('lgr-in-variation', inVariation || Boolean(lineSession));
+      document.documentElement.classList.toggle('lgr-in-variation', inVariation && !lineSession);
+      document.documentElement.classList.toggle('lgr-show-line', Boolean(lineSession));
       const showingPly = lineSession ? lineSession.ply : currentPly;
       const p = (!inVariation || lineSession) && showingPly > 0 ? plies[showingPly - 1] : null;
       const coachIcon = $('.coach-icon');
@@ -1002,6 +1012,7 @@
       clearLichessMoves();
       if (sidebar) sidebar.classList.remove('lgr-summary-mode');
       document.documentElement.classList.remove('lgr-in-variation');
+      document.documentElement.classList.remove('lgr-show-line');
       document.documentElement.style.removeProperty('--lgr-move-tint');
       inlineStyle.remove();
       boardHost.remove();
