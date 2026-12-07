@@ -70,12 +70,14 @@
   const playing = () => document.body.classList.contains('playing');
 
   function offerSummary() {
-    // Finished game: offer the summary on demand. Test mode (chrome.storage.local.testMode)
-    // offers it on any finished game.
+    // Finished game: on the Analysis Board, show the docked sidebar button;
+    // on a finished non-analysis game page, open the summary popup by default.
     const mine = document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`);
     chrome.storage.local.get('testMode').then(({ testMode }) => {
       log('finished game; your name on the page:', Boolean(mine), 'test mode:', Boolean(testMode));
-      if (mine || testMode) showPill();
+      if (!(mine || testMode)) return;
+      if (isAnalysisPage()) showPill();
+      else startReview(false);
     });
   }
 
@@ -265,8 +267,9 @@
     let lastReview = null;
 
     const remove = () => { host.remove(); document.removeEventListener('keydown', onKey); };
-    const onKey = (e) => { if (e.key === 'Escape') remove(); };
-    $('.close').addEventListener('click', remove);
+    const dismiss = () => { remove(); if (!isAnalysisPage()) showPill(); };
+    const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
+    $('.close').addEventListener('click', dismiss);
     $('.review').addEventListener('click', () => {
       if (!lastReview || typeof window.__lgrOpenReview !== 'function') return;
       remove();
