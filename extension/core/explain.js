@@ -668,6 +668,63 @@ function pvNetMaterialChange(fenStart, pv, forColor, { targetSq, sliderSq, fenBe
   } catch { return null; }
 }
 
+/** Find a gain from a discovered check or a forcing check that sets up a fork. */
+function winningCheckContinuation(fen, uci, pv) {
+  if (!fen || !uci || pv?.[0] !== uci || pv.length < 2) return null;
+  try {
+    const chess = new Chess(fen);
+    const first = chess.move(toMoveObj(uci));
+    if (!chess.inCheck()) return null;
+    let discovery = first;
+    let index = 0;
+    let kind = 'discovered check';
+    if (detectedDiscovery(fen, uci)?.kind !== 'check') {
+      if (pv[2]?.slice(0, 2) !== first.to) return null;
+      chess.move(toMoveObj(pv[1]));
+      const setupFen = chess.fen();
+      discovery = chess.move(toMoveObj(pv[2]));
+      if (!chess.inCheck() || detectedDiscovery(setupFen, pv[2])?.kind !== 'check') {
+        if (!detectFork(setupFen, pv[2])) return null;
+        kind = 'fork';
+      }
+      index = 2;
+    }
+    const color = discovery.color;
+    const from = discovery.to;
+    const targets = new Set(chess.board().flat().filter((piece) =>
+      piece && piece.color !== color && piece.type !== 'k' && chess.attackers(piece.square, color).includes(from))
+      .map((piece) => piece.square));
+    let gain = VAL[discovery.captured] ?? 0;
+    let wonPiece;
+    const continuation = pv.slice(index + 1, MATERIAL.plies);
+    for (const [i, move] of continuation.entries()) {
+      const followUp = chess.move(toMoveObj(move));
+      if (followUp.to === from) {
+        if (followUp.captured) gain -= VAL[followUp.captured];
+        break;
+      }
+      if (followUp.from === from) {
+        if (followUp.captured && targets.has(followUp.to)) {
+          const next = continuation[i + 1];
+          const recapture = next?.slice(2, 4) === followUp.to;
+          const settled = next || !chess.moves({ verbose: true }).some((m) => m.to === followUp.to && m.captured);
+          if (settled) {
+            gain += VAL[followUp.captured] - (recapture ? VAL[followUp.piece] : 0);
+            if (!recapture) wonPiece = followUp.captured;
+          }
+        }
+        break;
+      }
+      // The intended victim can move or be captured before the discovered piece strikes.
+      targets.delete(followUp.from);
+      targets.delete(followUp.to);
+    }
+    if (gain <= 0) return null;
+    const settledGain = Math.min(gain, pvNetMaterialChange(fen, pv, color)?.netDelta ?? 0);
+    return settledGain > 0 ? { kind, gain: settledGain, piece: settledGain >= VAL[wonPiece] ? NAMES[wonPiece] : null } : null;
+  } catch { return null; }
+}
+
 /** Find a settled gain from a capture, including a recapture delayed by an in-between move. */
 function winningCaptureSequence(fen, uci, pv) {
   if (!fen || !uci || pv?.[0] !== uci || pv.length < 3) return null;
@@ -1544,6 +1601,14 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
   if (!bestUci) return '';
   const trade = bestUci !== uci ? winningCaptureSequence(fenBefore, bestUci, bestPv) : null;
   if (trade) return `This misses an opportunity to capture a ${trade} and win material after the follow-up trades.`;
+  const check = bestUci !== uci ? winningCheckContinuation(fenBefore, bestUci, bestPv) : null;
+  if (check) {
+    const playedLine = replyUci && replyPv?.[0] === replyUci ? [uci, ...replyPv] : null;
+    if ((winningCheckContinuation(fenBefore, uci, playedLine)?.gain ?? 0) < check.gain) {
+      const gain = check.kind === 'fork' && check.piece ? `a ${check.piece}` : 'material';
+      return `This misses an opportunity to win ${gain} through a ${check.kind}.`;
+    }
+  }
   const fork = detectFork(fenBefore, bestUci);
   if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
   const ps = detectPinOrSkewer(fenBefore, bestUci);
@@ -1786,6 +1851,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
         ? capture + ' This makes a passed pawn.'
         : capture;
     }
+    const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
+    if (check) return `This will win material through a ${check.kind}.`;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `This forks ${formatForkTargets(fork.pieces)}.`;
     const ps = detectPinOrSkewer(fenBefore, uci);
@@ -1964,6 +2031,8 @@ export function explainMove({
     }
     const trade = replyPv?.length ? winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]) : null;
     if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
+    const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
+    if (check) return `This will win material through a ${check.kind}.`;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
     const ps = detectPinOrSkewer(fenBefore, uci, replyUci);
@@ -2024,6 +2093,8 @@ export function explainMove({
       if (trade && !isEqualOrBetterRecapture(fenBefore, uci, replyUci)) {
         return explainAlso(`This allows the opponent to capture a ${trade} and win material after the follow-up trades.`);
       }
+      const check = winningCheckContinuation(fenAfter, replyUci, replyPv);
+      if (check) return explainAlso(`This permits the opponent to win material through a ${check.kind}.`);
       const fork = detectFork(fenAfter, replyUci);
       if (fork) return explainAlso(`This allows a fork on ${formatForkTargets(fork.pieces)}.`);
       const ps = detectPinOrSkewer(fenAfter, replyUci);

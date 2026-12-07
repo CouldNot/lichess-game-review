@@ -790,3 +790,32 @@ test('a material gain survives a delayed recapture only after the trades settle'
   assert.doesNotMatch(explainMove({ ...move, fenBefore: fenBefore.replace('2n1p3/1pN1P2P/1P4PB',
     '2n1p1P1/1pN1P2P/1P5B') }), /follow-up trades/);
 });
+
+test('a direct check can set up a material-winning discovered check', () => {
+  const fenBefore = '2kr3r/1p1b1ppp/pqn1pn2/1N1p4/8/P2B1NQ1/1PP3PP/R4R1K w - - 0 16';
+  const replyPv = ['c8b8', 'd6f7', 'b8a7', 'f7h8', 'd8h8'];
+  const move = { label: 'great', san: 'Nd6+', uci: 'b5d6', color: 'white', fenBefore, replyPv };
+  assert.equal(explainMove(move), 'This will win material through a discovered check.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv: replyPv.slice(0, 1) }), /through a discovered check/);
+  assert.equal(explainMove({ ...move,
+    fenBefore: fenBefore.replace('/8/P2B1NQ1/1PP3PP', '/5P2/P2B1NQ1/1P4PP') }),
+    'This will win material through a fork.');
+  const error = { label: 'blunder', san: 'a6', uci: 'a7a6', color: 'black',
+    fenAfter: fenBefore, replyUci: move.uci, replyPv: [move.uci, ...replyPv] };
+  assert.equal(explainMove(error), 'This permits the opponent to win material through a discovered check.');
+});
+
+test('only one of two discovered checks may win material', () => {
+  const fenBefore = '1k1r3r/1p1b1ppp/pqnNpn2/3p4/8/P2B1NQ1/1PP3PP/R4R1K w - - 2 17';
+  const bestPv = ['d6f7', 'b8a8', 'g3g7', 'b6b2', 'f7h8', 'd8g8'];
+  const miss = { label: 'miss', san: 'Nc4+', uci: 'd6c4', color: 'white', fenBefore,
+    bestUci: 'd6f7', bestPv, replyUci: 'b6c7', replyPv: ['b6c7', 'c4e5'] };
+  assert.equal(explainMove(miss), 'This misses an opportunity to win material through a discovered check.');
+});
+
+test('a missed checking continuation identifies the rook won by the follow-up fork', () => {
+  const fenBefore = '4Q3/pkpB2bp/1p1p2P1/2qP4/6p1/nP6/P4P2/3K3R b - - 2 34';
+  const bestPv = ['c5d5', 'd1e2', 'd5f3', 'e2f1', 'f3h1', 'f1e2'];
+  assert.equal(explainMove({ label: 'mistake', san: 'Qc2+', uci: 'c5c2', color: 'black',
+    fenBefore, bestUci: 'c5d5', bestPv }), 'This misses an opportunity to win a rook through a fork.');
+});
