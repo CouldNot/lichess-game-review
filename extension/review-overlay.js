@@ -295,11 +295,14 @@
       const bc = bCounts[cat] || 0;
       const iconHtml = info.svg || info.glyph;
       const wide = !info.svg && info.glyph.length > 1 ? ' wide' : '';
+      const cell = (color, count) => count > 0
+        ? `<button class="tval clickable" type="button" data-color="${color}" data-cat="${cat}" title="Jump to first ${info.name} move" style="color:${info.color}">${count}</button>`
+        : `<span class="tval" style="color:${info.color}">${count}</span>`;
       return `<div class="trow">
         <span class="tlabel">${info.name}</span>
-        <span class="tval" style="color:${info.color}">${wc}</span>
+        ${cell('white', wc)}
         <span class="ticon${wide}" style="background:${info.color}">${iconHtml}</span>
-        <span class="tval" style="color:${info.color}">${bc}</span>
+        ${cell('black', bc)}
       </div>`;
     }).join('');
 
@@ -761,6 +764,14 @@
       setTab('review');
       goToPly(plies.length ? 1 : 0, true);
     });
+    root.querySelectorAll('.tval.clickable').forEach((btn) => btn.addEventListener('click', () => {
+      const { color, cat } = btn.dataset;
+      const idx = plies.findIndex((p) => p.color === color && p.label === cat);
+      if (idx >= 0) {
+        setTab('review');
+        goToPly(idx + 1, true);
+      }
+    }));
     $('.review-view .key-next').addEventListener('click', nextKeyMoment);
     $('.review-view .key-prev').addEventListener('click', prevKeyMoment);
     $('.coach-action').addEventListener('click', (e) => {
@@ -886,6 +897,10 @@
     .trow { display: grid; grid-template-columns: 96px 1fr 32px 1fr; align-items: center; padding: 3px 0; }
     .tlabel { font-size: 14px; font-weight: 500; color: #d7d5d1; }
     .tval { text-align: center; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .tval.clickable { border: 0; background: transparent; font-family: inherit; cursor: pointer;
+      padding: 2px 8px; margin: 0 auto; border-radius: 4px; transition: background .12s; }
+    .tval.clickable:hover { background: rgba(255,255,255,.08); }
+    .bar.light .tval.clickable:hover { background: rgba(0,0,0,.06); }
     .ticon { width: 24px; height: 24px; margin: 0 auto; border-radius: 50%; color: #fff;
       font: 900 16px/1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: -0.04em;
       display: inline-flex; align-items: center; justify-content: center; }
