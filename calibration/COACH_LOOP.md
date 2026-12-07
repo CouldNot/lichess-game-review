@@ -21,14 +21,14 @@ Iterate in cycles of **5 games** until ALL of the following hold on the **frozen
 
 ## Team Roles (Per 5-Game Cycle)
 1. **Browser Collector Subagent (single-threaded, 1 tab):**
-   - Takes the next 5 uncollected URLs from the Queue below.
-   - Opens Chess.com Game Review and collects **Key Moments only** (~15–25 moves/game where a coach bubble appears).
+   - Picks 5 **brand-new** Chess.com games (or fresh Lichess games pasted into Chess.com Game Review) across diverse ratings, openings, endgames, and tactical fights — OR uses any uncollected URLs from the optional pre-cached queue below.
+   - Opens Chess.com Game Review and collects **Key Moments only** (~15–25 moves/game where a coach bubble appears) PLUS the full game's `sans` (or `pgn`) so local Stockfish can evaluate any brand-new game automatically.
    - Appends 1 compact JSON object per game to `calibration/chesscom-coach-extra.jsonl`:
      ```json
-     {"url":"https://www.chess.com/game/live/...","engine":"chesscom-review","keyMoments":[{"ply":15,"san":"Qa4","label":"blunder","eval":"-2.71","coachTitle":"Blunder","coachText":"This leads to losing a knight.","bestMove":"Qd2"}]}
+     {"url":"https://www.chess.com/game/live/...","engine":"chesscom-review","sans":["e4","e5","Nf3","..."],"keyMoments":[{"ply":15,"san":"Qa4","label":"blunder","eval":"-2.71","coachTitle":"Blunder","coachText":"This leads to losing a knight.","bestMove":"Qd2"}]}
      ```
-2. **Export & Parallel Nuance Grader Subagents:**
-   - Run `npm run bench:coach -- --export-judge` to export all high-signal overlapping plies into `calibration/judge-batches/`.
+2. **Auto-Cache Stockfish, Export & Parallel Nuance Grader Subagents:**
+   - Run `npm run bench:coach -- --cache-missing --save-baseline --export-judge` — this automatically evaluates any brand-new games' uncached FENs with local Stockfish 19 (4 workers, ~5–10s/game) into `calibration/cache/evals-extra.jsonl` and exports all high-signal overlapping plies into `calibration/judge-batches/`.
    - Fan out parallel grader subagents (`Model: flash`) over the batches. Each grader compares `(fenBefore, san, bestSan, replySan, bestPv, replyPv, ours, theirs)` and writes JSONL lines with:
      - `verdict`: `"ours_better"` | `"tie"` | `"cc_better"` | `"ours_wrong"`
      - `root_cause`: `null` (if `ours_better`/`tie`) or one of `quiet_forcing_pv`, `generic_fallback`, `missed_2move_tactic`, `missed_defender_removal`, `wrong_motif_claim`, `missed_pawn_or_material`, `missed_king_safety`, `missed_positional_nuance`, `wrong_priority`, `other`

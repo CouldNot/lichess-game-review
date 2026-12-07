@@ -5,17 +5,20 @@
 //   npm run bench:coach -- --diff           # Show every changed ply side-by-side with Chess.com
 //   npm run bench:coach -- --html           # Generate filterable calibration/coach-report.html
 //   npm run bench:coach -- --export-judge   # Export error/tactical batches for LLM nuance grading
+//   npm run bench:coach -- --cache-missing  # Auto-evaluate any uncached brand-new games with local Stockfish
 //   npm run bench:coach -- --score-judge    # Summarize calibration/judge-log.jsonl by version & split
 import fs from 'node:fs';
 import { Chess } from '../extension/vendor/chess.js';
-import { preparePlies, classificationInput, labelPlies } from '../extension/core/analyze.js';
+import { preparePlies, positionsToSearch, classificationInput, labelPlies } from '../extension/core/analyze.js';
 import { CONFIG_VERSION } from '../extension/core/config.js';
+import { createNodePool } from '../test/node-engine.mjs';
 
 const args = new Set(process.argv.slice(2));
 const SAVE_BASELINE = args.has('--save-baseline');
 const SHOW_DIFF = args.has('--diff');
 const WRITE_HTML = args.has('--html');
 const EXPORT_JUDGE = args.has('--export-judge');
+const CACHE_MISSING = args.has('--cache-missing');
 const SCORE_JUDGE = args.has('--score-judge');
 
 const BASELINE_PATH = 'calibration/coach-baseline.json';
@@ -23,6 +26,7 @@ const HTML_PATH = 'calibration/coach-report.html';
 const JUDGE_LOG_PATH = 'calibration/judge-log.jsonl';
 const JUDGE_BATCH_DIR = 'calibration/judge-batches';
 const EXTRA_PATH = 'calibration/chesscom-coach-extra.jsonl';
+const EXTRA_CACHE_PATH = 'calibration/cache/evals-extra.jsonl';
 
 function loadJsonl(path) {
   if (!fs.existsSync(path)) return [];
@@ -74,7 +78,7 @@ if (SCORE_JUDGE) {
 
 const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
 const evals = new Map();
-for (const p of ['calibration/cache/evals-sf30.jsonl', 'calibration/cache/evals-bril120.jsonl']) {
+for (const p of ['calibration/cache/evals-sf30.jsonl', 'calibration/cache/evals-bril120.jsonl', EXTRA_CACHE_PATH]) {
   for (const r of loadJsonl(p)) {
     if (r.fen && r.lines && !evals.has(r.fen)) evals.set(r.fen, r.lines);
   }
@@ -156,14 +160,48 @@ const allGames = [
   ...ccGames.map((g, gi) => ({ ...g, _split: gi < 20 ? 'dev' : 'held-out' })),
   ...extraGames.map((g) => ({ ...g, _split: 'extra' })),
 ];
+
+function extractSans(cc) {
+  if (cc.sans?.length) return cc.sans;
+  if (cc.pgn) {
+    try { const ch = new Chess(); ch.loadPgn(cc.pgn); const h = ch.history(); if (h.length) return h; } catch {}
+  }
+  if (cc.moves?.length) return cc.moves.map((m) => m.san);
+  return sansByUrl.get(cc.url) || null;
+}
+
+if (CACHE_MISSING) {
+  const missingSet = new Set();
+  for (const cc of allGames) {
+    const fullSans = extractSans(cc);
+    if (!fullSans?.length) continue;
+    for (const fen of positionsToSearch(preparePlies(fullSans, book))) {
+      if (!evals.has(fen)) missingSet.add(fen);
+    }
+  }
+  const missing = [...missingSet];
+  if (missing.length) {
+    console.log(`Evaluating ${missing.length} uncached positions with local Stockfish (4 workers)...`);
+    const pool = await createNodePool(4);
+    const fresh = await pool.evaluate(missing);
+    pool.terminate();
+    const linesOut = [];
+    for (const [fen, lines] of fresh) {
+      evals.set(fen, lines);
+      linesOut.push(JSON.stringify({ fen, lines }));
+    }
+    fs.mkdirSync('calibration/cache', { recursive: true });
+    fs.appendFileSync(EXTRA_CACHE_PATH, linesOut.join('\n') + '\n');
+    console.log(`Cached ${linesOut.length} new FEN evaluations to ${EXTRA_CACHE_PATH}`);
+  }
+}
+
 let gamesProcessed = 0;
 
 for (const cc of allGames) {
   const gid = (cc.url || 'unknown').split('/').pop();
   const split = cc._split;
-  const fullSans = cc.sans
-    || (cc.moves?.length ? cc.moves.map((m) => m.san) : null)
-    || sansByUrl.get(cc.url);
+  const fullSans = extractSans(cc);
   if (!fullSans?.length) continue;
 
   const prep = preparePlies(fullSans, book);
