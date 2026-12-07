@@ -1010,23 +1010,6 @@ function doublesOpponentPawnsOnRecapture(chessAfter, sq, oppColor) {
   return false;
 }
 
-function isPawnBreak(chessAfter, m) {
-  if (m.piece !== 'p') return false;
-  const rank = Number(m.to[1]);
-  if (m.color === 'w' ? (rank < 3 || rank > 6) : (rank < 3 || rank > 6)) return false;
-  const f = m.to.charCodeAt(0) - 97;
-  const targetRankIdx = m.color === 'w' ? (8 - (rank + 1)) : (8 - (rank - 1));
-  if (targetRankIdx < 0 || targetRankIdx > 7) return false;
-  const board = chessAfter.board();
-  for (const df of [-1, 1]) {
-    const tf = f + df;
-    if (tf < 0 || tf > 7) continue;
-    const sq = board[targetRankIdx][tf];
-    if (sq && sq.type === 'p' && sq.color !== m.color) return true;
-  }
-  return false;
-}
-
 function isKingLuft(board, m) {
   if (m.piece !== 'p') return false;
   const startRank = m.color === 'w' ? '2' : '7';
@@ -1317,10 +1300,15 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (preparesCastling(fenBefore, c.fen(), me) && !preparesCastling(fenBefore, fenAfter, me)) {
       return 'Preparing to castle was better.';
     }
+    const pawnChallenge = classifyPawnChallenge(board, m);
+    if (!m.captured && pawnChallenge === 'chain'
+      && !(played?.piece === 'p' && classifyPawnChallenge(cPlayed.board(), played) === 'chain')) {
+      return 'The better move was to attack a pawn chain.';
+    }
     if (ply <= 24 && m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1])) {
       return 'Fighting for the center was better.';
     }
-    if (isPawnBreak(c, m)) {
+    if (pawnChallenge) {
       return 'Pushing a pawn break was better.';
     }
     if (supportsCentralPawn(board, m)) {

@@ -626,3 +626,13 @@ test('a bishop recaptured after taking a rook wins the exchange', () => {
   const move = { label: 'best', san: 'Bxf1', uci: 'a6f1', color: 'black', fenBefore, replyUci: 'f2f1', replyPv: ['f2f1'] };
   assert.equal(explainMove(move), 'This wins the exchange.');
 });
+
+test('a pawn break can attack a connected pawn rather than an isolated pawn', () => {
+  const move = { ply: 82, label: 'mistake', san: 'Nf4', uci: 'g6f4', bestUci: 'c5c4', color: 'black' };
+  const connected = '8/1p6/5kn1/p1pPp1p1/P3P1Pp/1P2K2P/8/5B2 b - - 9 41';
+  const isolated = '8/1p6/5kn1/p1pPp1p1/4P1Pp/PP2K2P/8/5B2 b - - 9 41';
+
+  assert.equal(explainMove({ ...move, fenBefore: connected }),
+    'The better move was to attack a pawn chain.');
+  assert.equal(explainMove({ ...move, fenBefore: isolated }), 'Pushing a pawn break was better.');
+});
