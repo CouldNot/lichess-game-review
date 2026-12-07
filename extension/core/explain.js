@@ -181,7 +181,10 @@ export function detectFork(fen, uci) {
         return VAL[x.captured] > VAL[m.piece] || isUndefendedCapture(probe, x);
       })
       .map((x) => x.captured);
-    if (chess.inCheck()) nonPawns.push('k');
+    if (chess.inCheck()) {
+      const king = chess.findPiece({ type: 'k', color: chess.turn() })[0];
+      if (chess.attackers(king, m.color).includes(m.to)) nonPawns.push('k');
+    }
     if (nonPawns.length >= 2) {
       nonPawns.sort((a, b) => VAL[b] - VAL[a]);
       return { pieces: [NAMES[nonPawns[0]], NAMES[nonPawns[1]]] };
@@ -538,8 +541,9 @@ const matScore = (c) => c.q * 9 + c.r * 5 + c.b * 3 + c.n * 3 + c.p;
 
 function describeMaterialSwing(beforeLoser, afterLoser, beforeWinner, afterWinner, netSwing) {
   const netLost = (t) => (beforeLoser[t] - afterLoser[t]) - (beforeWinner[t] - afterWinner[t]);
-  if (netLost('r') > 0 && (netLost('b') + netLost('n')) < 0 && netSwing <= 2) {
-    return 'the exchange';
+  if (netLost('r') === 1 && netLost('q') === 0 && netLost('b') + netLost('n') === -1) {
+    if (netLost('p') === 1) return 'the exchange and a pawn';
+    if (netSwing <= 2) return 'the exchange';
   }
   const minNetFor = { q: 7, r: 4, b: 1, n: 1, p: 1 };
   const lostMinor = netLost('b') + netLost('n') > 0;
@@ -1229,6 +1233,11 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       return 'A better way to get out of check was available.';
     }
 
+    // The same piece can be active on either square while only one square is safe.
+    if (played?.from === m.from && !played.captured && safe && replyUci?.slice(2, 4) === played.to
+      && detectFreeCapture(fenAfter || cPlayed.fen(), replyUci, { allowTrade: false }) === NAMES[m.piece]) {
+      return `Moving the ${NAMES[m.piece]} to a safer square was better.`;
+    }
     // Tier 2: Concrete piece actions
     if (m.promotion) return 'Promoting the pawn was better.';
     if (m.flags.includes('k') || m.flags.includes('q')) {
@@ -1413,9 +1422,10 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
 }
 
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
-function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, replyUci, replyPv, me }) {
-  if (bestScore && 'mate' in bestScore && bestScore.mate > 0) {
-    return 'This misses forced checkmate.';
+function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me }) {
+  if (bestScore?.mate > 0) {
+    if (!(playedScore?.mate > 0)) return 'This misses forced checkmate.';
+    return bestScore.mate < playedScore.mate ? 'A faster checkmate was available.' : '';
   }
   if (!bestUci) return '';
   const fork = detectFork(fenBefore, bestUci);
@@ -1883,7 +1893,7 @@ export function explainMove({
         }
       } catch {}
     }
-    const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, replyUci, replyPv, me });
+    const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
     const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured);
     if (action) return action;

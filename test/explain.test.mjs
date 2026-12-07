@@ -569,3 +569,17 @@ test('a quiet reply can win a pawn when its threat is present before the defense
   assert.equal(explainMove(move), 'This leads to losing a pawn.');
   assert.doesNotMatch(explainMove({ ...move, replyPv: move.replyPv.slice(0, 2) }), /leads to losing a pawn/);
 });
+
+test('the safer rook square matters more than activation when the played rook is lost', () => {
+  const move = { label: 'inaccuracy', san: 'Re3', uci: 'e1e3', bestUci: 'e1e4', replyUci: 'g5e3', color: 'white' };
+  assert.equal(explainMove({ ...move, fenBefore: 'r5k1/pp3ppp/2p5/6b1/8/P1PP1P2/1P4PP/4R1K1 w - - 0 1' }),
+    'Moving the rook to a safer square was better.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: 'r5k1/pp3ppp/2p5/6b1/8/P1P2P2/1P1P2PP/4R1K1 w - - 0 1' }),
+    /safer square/);
+});
+
+test('a discovered check is not part of a fork by the moved piece', () => {
+  const fen = '4k3/8/8/3r4/4N3/8/8/4R1K1 w - - 0 1';
+  assert.equal(detectFork(fen, 'e4c3'), null);
+  assert.deepEqual(detectDiscoveredAttack(fen, 'e4c3'), { kind: 'check' });
+});
