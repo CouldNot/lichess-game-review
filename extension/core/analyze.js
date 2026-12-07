@@ -57,6 +57,26 @@ function deepQuietBalance(fen, pv, color) {
 }
 
 /**
+ * True if the opponent's best reply creates a fork (the moved piece simultaneously attacks
+ * >= 2 non-pawn pieces, or gives check while attacking a non-pawn piece). Catches tactical
+ * refutations like 27.b3 -> 27...Bf5 even when Stockfish's PV is truncated by a hash hit.
+ */
+function isForkReply(fenAfter, replyUci) {
+  if (!fenAfter || !replyUci) return false;
+  try {
+    const chess = new Chess(fenAfter);
+    const m = chess.move({ from: replyUci.slice(0, 2), to: replyUci.slice(2, 4), promotion: replyUci[4] });
+    if (!m) return false;
+    const f = chess.fen().split(' ');
+    f[1] = m.color;
+    f[3] = '-';
+    const probe = new Chess(f.join(' '));
+    const targets = probe.moves({ square: m.to, verbose: true }).filter((x) => x.captured && x.captured !== 'p');
+    return targets.length + (chess.inCheck() ? 1 : 0) >= 2;
+  } catch { return false; }
+}
+
+/**
  * Static exchange: what the side to move gains by capturing on `square`, if it captures
  * with its least valuable piece each time and either side may stop. Uses legal moves, so
  * pins and x-rays are handled by replaying the exchange.
@@ -169,6 +189,7 @@ export function classificationInput(prepared, evals) {
       second: before?.[1],
       reply: after?.[0]?.uci ?? null,
       allowsMate: Boolean(after?.[0]?.score && 'mate' in after[0].score && after[0].score.mate > 0),
+      allowsFork: isForkReply(p.fenAfter, after?.[0]?.uci ?? null),
       // material the mover ends up with vs. before the move, after the opponent's best reply line
       playedMaterial: after ? settledBalance(p.fenAfter, after[0].pv, me) - base
         : materialBalance(p.fenAfter, me) - base,
@@ -204,7 +225,7 @@ export function labelPlies(input, params) {
     const bestUci = p.best ? p.best.uci : null;
     const replyUci = p.reply ?? null;
     const tacticalError = labels[i].label === 'blunder'
-      || (labels[i].label === 'mistake' && ((p.deepMaterial ?? p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate)));
+      || (labels[i].label === 'mistake' && ((p.deepMaterial ?? p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate) || Boolean(p.allowsFork)));
     return {
       ply: p.ply, color: p.color, san: p.san, uci: p.uci,
       from: p.uci.slice(0, 2), to: p.to,
