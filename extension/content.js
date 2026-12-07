@@ -130,12 +130,14 @@
 
   function showPill() {
     if (document.getElementById('lgr-entry-host')) return;
-    const sidebar = document.querySelector('.analyse__tools, .round__app__table');
+    // Only dock inside Lichess's sidebar on the Analysis Board (.analyse__tools is a flex column;
+    // .round__app__table on a finished game page is a CSS grid where prepending overlaps player names).
+    const analysisSidebar = document.querySelector('.analyse__tools');
     const isLight = detectLightTheme();
     const host = document.createElement('div');
     host.id = 'lgr-entry-host';
     const root = host.attachShadow({ mode: 'open' });
-    if (sidebar) {
+    if (analysisSidebar) {
       root.innerHTML = `<style>
         :host { all: initial; display: block; width: 100%; flex: 0 0 auto; box-sizing: border-box;
           padding: 8px 10px; background: ${isLight ? '#f0eeec' : '#1f1d1a'};
@@ -149,20 +151,30 @@
         button:hover { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
         button:active { transform: translateY(1px); }
       </style><button type="button"><span>★</span><span>Game Review</span></button>`;
-      sidebar.prepend(host);
+      analysisSidebar.prepend(host);
     } else {
       root.innerHTML = `<style>
-        button { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; border: 0; border-radius: 6px;
-          padding: 10px 16px; font: 700 13px/1 "Noto Sans", system-ui, sans-serif; color: #fff;
-          background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
-          box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: pointer; }
-        button:hover { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
-      </style><button type="button">★ Game Review</button>`;
+        :host { all: initial; }
+        button { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000;
+          display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px;
+          border-radius: 6px; cursor: pointer; outline: none;
+          font: 600 13.5px/1 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          color: ${isLight ? '#2e2b28' : '#e8e6e3'};
+          background: ${isLight ? 'linear-gradient(to bottom, #ffffff 0%, #f0eeec 100%)' : 'linear-gradient(to bottom, #33302c 0%, #262421 100%)'};
+          border: 1px solid ${isLight ? '#d4d1cd' : '#43403b'};
+          box-shadow: 0 6px 20px rgba(0,0,0,${isLight ? '.18' : '.48'}), inset 0 1px 0 rgba(255,255,255,${isLight ? '.9' : '.08'});
+          transition: background .12s, transform .06s, box-shadow .12s; }
+        button:hover {
+          background: ${isLight ? 'linear-gradient(to bottom, #ffffff 0%, #e7e4e0 100%)' : 'linear-gradient(to bottom, #3d3935 0%, #2e2b28 100%)'};
+          box-shadow: 0 8px 24px rgba(0,0,0,${isLight ? '.22' : '.55'}); }
+        button:active { transform: translateY(1px); }
+        .star { width: 20px; height: 20px; border-radius: 50%; background: #4b8f33; color: #fff;
+          display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
+      </style><button type="button"><span class="star">★</span><span>Game Review</span></button>`;
       document.body.append(host);
     }
     root.querySelector('button').addEventListener('click', () => {
       host.remove();
-      // On the Analysis Board, open Game Review directly (with Summary tab) instead of an intermediate popup.
       startReview(false, { autoOpenReview: isAnalysisPage() });
     });
   }
@@ -176,19 +188,23 @@
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>
       :host { all: initial; display: block; width: 100%; flex: 0 0 auto; box-sizing: border-box;
-        padding: 10px 12px; background: ${isLight ? '#f0eeec' : '#1f1d1a'};
-        border-bottom: 1px solid ${isLight ? '#dcd9d5' : '#35322e'};
-        color: ${isLight ? '#474440' : '#c7c5c1'}; font: 700 12px/1.3 "Noto Sans", system-ui, sans-serif; }
-      .row { display: flex; justify-content: space-between; margin-bottom: 6px; }
-      .bar { height: 5px; border-radius: 3px; background: ${isLight ? '#dcd9d5' : '#3a3835'}; overflow: hidden; }
-      .fill { height: 100%; width: 0; background: #5fae3e; transition: width .15s linear; }
-    </style><div class="row"><span>★ Reviewing game…</span><span class="pct"></span></div><div class="bar"><div class="fill"></div></div>`;
+        padding: 8px 10px; background: ${isLight ? '#f0eeec' : '#1f1d1a'};
+        border-bottom: 1px solid ${isLight ? '#dcd9d5' : '#35322e'}; }
+      .bar { position: relative; width: 100%; height: 36px; border-radius: 5px; overflow: hidden;
+        background: ${isLight ? '#e2dfdb' : '#2e2b28'};
+        box-shadow: inset 0 1px 3px rgba(0,0,0,${isLight ? '.12' : '.35'}); }
+      .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%;
+        background: ${isLight ? '#2e2b28' : '#ffffff'}; transition: width .15s linear; }
+      .pct { position: relative; z-index: 1; height: 100%; display: flex; align-items: center; justify-content: center;
+        font: 700 13px/1 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-variant-numeric: tabular-nums; color: #ffffff; mix-blend-mode: difference; }
+    </style><div class="bar"><div class="fill"></div><div class="pct">0%</div></div>`;
     sidebar.prepend(host);
     return {
       setProgress(done, total) {
         const pct = total ? Math.round((100 * done) / total) : 0;
         root.querySelector('.fill').style.width = `${pct}%`;
-        root.querySelector('.pct').textContent = total ? `${pct}%` : '';
+        root.querySelector('.pct').textContent = `${pct}%`;
       },
       remove() { host.remove(); },
     };
@@ -238,7 +254,7 @@
         <p class="subtitle"></p>
         <div class="rating" hidden><span class="value"></span><span class="diff"></span><span class="label">Rating</span></div>
         <div class="tiles"></div>
-        <div class="progress" hidden><div class="bar"><div class="fill"></div></div><p class="ptext">Reviewing your game…</p></div>
+        <div class="progress" hidden><div class="bar"><div class="fill"></div><div class="pct">0%</div></div></div>
         <p class="error" hidden></p>
         <button class="review" type="button" disabled>Game Review</button>
       </div>`;
@@ -300,8 +316,9 @@
       },
       setProgress(done, total) {
         $('.progress').hidden = false;
-        $('.fill').style.width = `${total ? Math.round((100 * done) / total) : 0}%`;
-        $('.ptext').textContent = `Reviewing your game… ${done}/${total}`;
+        const pct = total ? Math.round((100 * done) / total) : 0;
+        $('.fill').style.width = `${pct}%`;
+        $('.pct').textContent = `${pct}%`;
       },
       setResult(review) {
         lastReview = review;
@@ -338,46 +355,54 @@
   const CSS_TEXT = `
     :host { all: initial; }
     .card { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 2147483000;
-      width: 340px; box-sizing: border-box; padding: 22px 20px 18px; border-radius: 14px;
-      background: #262421; color: #e8e6e3; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+      width: 340px; box-sizing: border-box; padding: 20px 18px 16px; border-radius: 8px;
+      background: #262421; color: #e8e6e3; border: 1px solid #3c3935;
+      font: 400 14px/1.4 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       box-shadow: 0 18px 50px rgba(0,0,0,.55); text-align: center; }
     .card[hidden] { display: none; }
     .close { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: #9a9894;
-      font-size: 24px; line-height: 1; cursor: pointer; padding: 4px 6px; }
+      font-size: 22px; line-height: 1; cursor: pointer; padding: 4px 6px; }
     .close:hover { color: #fff; }
-    .title { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -.01em; }
-    .subtitle { margin: 2px 0 14px; color: #a7a5a1; font-weight: 600; }
+    .title { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
+    .subtitle { margin: 3px 0 14px; color: #a7a5a1; font-size: 13px; font-weight: 500; }
     .subtitle:empty { display: none; }
     .rating { display: grid; grid-template-columns: auto auto; justify-content: center; column-gap: 6px;
-      align-items: baseline; margin-bottom: 16px; }
+      align-items: baseline; margin-bottom: 14px; }
     .rating[hidden] { display: none; }
-    .rating .value { font-size: 30px; font-weight: 800; }
-    .rating .diff { font-weight: 700; color: #7fb94a; }
+    .rating .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .rating .diff { font-weight: 600; color: #7fb94a; font-variant-numeric: tabular-nums; }
     .rating .diff.neg { color: #d9534f; }
-    .rating .label { grid-column: 1 / -1; color: #a7a5a1; font-weight: 600; }
+    .rating .label { grid-column: 1 / -1; color: #a7a5a1; font-size: 12px; font-weight: 500; }
     .tiles { display: flex; gap: 8px; justify-content: center; min-height: 0; }
-    .tile { flex: 1; max-width: 100px; padding: 10px 6px 8px; border-radius: 10px; background: #33312e; }
+    .tile { flex: 1; max-width: 100px; padding: 10px 6px 8px; border-radius: 6px; background: #312e2b; }
     .tile .top { display: flex; align-items: center; justify-content: center; gap: 6px; }
     .icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
-      border-radius: 50%; color: #fff; font-weight: 900; font-size: 13px; }
-    .count { font-size: 22px; font-weight: 800; }
-    .name { display: block; margin-top: 2px; font-weight: 700; font-size: 13px; }
-    .empty { margin: 4px 0; color: #a7a5a1; }
+      border-radius: 50%; color: #fff; font: 900 13px/1 system-ui, sans-serif; }
+    .count { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .name { display: block; margin-top: 3px; font-weight: 600; font-size: 12.5px; }
+    .empty { margin: 4px 0; color: #a7a5a1; font-size: 13px; }
     .progress[hidden], .error[hidden] { display: none; }
-    .bar { height: 6px; border-radius: 3px; background: #3a3835; overflow: hidden; }
-    .fill { height: 100%; width: 0; background: #5fae3e; transition: width .15s linear; }
-    .ptext { margin: 8px 0 0; color: #a7a5a1; font-size: 13px; }
-    .error { margin: 8px 0 0; color: #e0807c; }
-    .review { margin-top: 16px; width: 100%; padding: 11px; border: 0; border-radius: 10px;
-      background: #3f7a2b; color: #fff; font: 700 16px/1.2 inherit; font-family: inherit; cursor: pointer; }
-    .review:hover:not(:disabled) { background: #4c9134; }
-    .review:disabled { opacity: .55; cursor: not-allowed; }
+    .bar { position: relative; height: 32px; border-radius: 5px; background: #1e1c1a; overflow: hidden;
+      box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
+    .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: #ffffff; transition: width .15s linear; }
+    .pct { position: relative; z-index: 1; height: 100%; display: flex; align-items: center; justify-content: center;
+      font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: #ffffff; mix-blend-mode: difference; }
+    .error { margin: 8px 0 0; color: #e0807c; font-size: 13px; }
+    .review { margin-top: 14px; width: 100%; height: 42px; border: 0; outline: none; border-radius: 5px;
+      background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
+      box-shadow: 0 2px 6px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.16), inset 0 -2px 0 rgba(0,0,0,.24);
+      color: #fff; font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1; cursor: pointer;
+      transition: background .12s, transform .06s; }
+    .review:hover:not(:disabled) { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
+    .review:active:not(:disabled) { transform: translateY(1px); }
+    .review:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
     /* Lichess Light theme */
-    .card.light { background: #ffffff; color: #33302d; box-shadow: 0 16px 44px rgba(0,0,0,.22); border: 1px solid #dcd9d5; }
+    .card.light { background: #ffffff; color: #2e2b28; box-shadow: 0 16px 44px rgba(0,0,0,.22); border: 1px solid #d4d1cd; }
     .card.light .close { color: #78746e; }
     .card.light .close:hover { color: #1f1d1a; }
-    .card.light .subtitle, .card.light .rating .label, .card.light .empty, .card.light .ptext { color: #6e6a64; }
+    .card.light .subtitle, .card.light .rating .label, .card.light .empty { color: #6e6a64; }
     .card.light .tile { background: #f2f0ee; }
-    .card.light .bar { background: #e3e0dc; }
+    .card.light .bar { background: #e2dfdb; box-shadow: inset 0 1px 3px rgba(0,0,0,.12); }
+    .card.light .fill { background: #2e2b28; }
   `;
 })();
