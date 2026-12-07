@@ -682,10 +682,14 @@
       $('.review-view .key-prev').disabled = isAnimating || prevKey == null;
       $('.review-view .key-next').disabled = isAnimating || nextKey == null;
 
+      const controlsEl = $('.review-view .controls');
       const hintBtn = $('.review-view .hint-btn');
-      const hasBest = Boolean(p && p.best && p.best !== p.uci);
+      const isError = Boolean(p && (p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder'));
+      const hasBest = Boolean(isError && p.best && p.best !== p.uci);
       const defaultArrow = p ? arrowForPly(p, myColor) : null;
       const showingBest = hasBest && (bestArrowOverride === true || (bestArrowOverride === null && defaultArrow?.color === 'green'));
+      hintBtn.hidden = !hasBest;
+      controlsEl.classList.toggle('has-hint', hasBest);
       hintBtn.disabled = isAnimating || !hasBest;
       hintBtn.classList.toggle('active', showingBest);
       hintBtn.title = showingBest ? 'Hide best move (H)' : 'Show best move (H)';
@@ -778,7 +782,8 @@
     function toggleBestArrow() {
       if (isAnimating || inVariation) return;
       const p = currentPly > 0 ? plies[currentPly - 1] : null;
-      if (!p || !p.best || p.best === p.uci) return;
+      const isError = Boolean(p && (p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder'));
+      if (!isError || !p.best || p.best === p.uci) return;
       const defaultIsGreen = arrowForPly(p, myColor)?.color === 'green';
       const currentlyShowingBest = bestArrowOverride === true || (bestArrowOverride === null && defaultIsGreen);
       bestArrowOverride = currentlyShowingBest ? (defaultIsGreen ? false : null) : true;
@@ -932,7 +937,9 @@
       font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
     .eval-pill[hidden] { display: none; }
-    .controls { display: grid; grid-template-columns: 48px 48px 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
+    .controls { display: grid; grid-template-columns: 56px 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
+    .controls.has-hint { grid-template-columns: 48px 48px 1fr; }
+    .hint-btn[hidden] { display: none; }
     .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px;
       font-family: inherit; font-size: 14px; font-weight: 600; border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
       background: linear-gradient(to bottom, #3d3a36 0%, #302d2a 100%);
