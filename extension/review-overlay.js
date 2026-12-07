@@ -706,7 +706,7 @@
     root.querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => setTab(btn.dataset.tab)));
     $('.start-review').addEventListener('click', () => {
       setTab('review');
-      goToPly(0, true);
+      goToPly(plies.length ? 1 : 0, true);
     });
     $('.review-view .key-next').addEventListener('click', nextKeyMoment);
     $('.review-view .key-prev').addEventListener('click', prevKeyMoment);
