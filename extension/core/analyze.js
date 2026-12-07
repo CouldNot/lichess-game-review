@@ -38,6 +38,25 @@ export function settledBalance(fen, pv, color) {
 }
 
 /**
+ * Follow an engine line up to MATERIAL.plies half-moves and return `color`'s material balance
+ * at the *last* quiet point (where the next move is not a capture). Unlike settledBalance,
+ * this sees 2-move tactical forks/pins where the capture happens after a quiet reply.
+ */
+function deepQuietBalance(fen, pv, color) {
+  const chess = new Chess(fen);
+  const moves = (pv || []).slice(0, MATERIAL.plies);
+  let lastQuiet = materialBalance(fen, color);
+  for (let k = 0; k < moves.length; k++) {
+    try { chess.move({ from: moves[k].slice(0, 2), to: moves[k].slice(2, 4), promotion: moves[k][4] }); }
+    catch { break; }
+    const next = moves[k + 1];
+    const nextIsCapture = Boolean(next && chess.get(next.slice(2, 4)));
+    if (!nextIsCapture) lastQuiet = materialBalance(chess.fen(), color);
+  }
+  return lastQuiet;
+}
+
+/**
  * Static exchange: what the side to move gains by capturing on `square`, if it captures
  * with its least valuable piece each time and either side may stop. Uses legal moves, so
  * pins and x-rays are handled by replaying the exchange.
@@ -153,6 +172,8 @@ export function classificationInput(prepared, evals) {
       // material the mover ends up with vs. before the move, after the opponent's best reply line
       playedMaterial: after ? settledBalance(p.fenAfter, after[0].pv, me) - base
         : materialBalance(p.fenAfter, me) - base,
+      deepMaterial: after ? deepQuietBalance(p.fenAfter, after[0].pv, me) - base
+        : materialBalance(p.fenAfter, me) - base,
       played: p.terminal === 'mate' ? { mate: 1 }
         : p.terminal === 'draw' ? { cp: 0 }
         : after ? negate(after[0].score) : undefined,
@@ -183,7 +204,7 @@ export function labelPlies(input, params) {
     const bestUci = p.best ? p.best.uci : null;
     const replyUci = p.reply ?? null;
     const tacticalError = labels[i].label === 'blunder'
-      || (labels[i].label === 'mistake' && ((p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate)));
+      || (labels[i].label === 'mistake' && ((p.deepMaterial ?? p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate)));
     return {
       ply: p.ply, color: p.color, san: p.san, uci: p.uci,
       from: p.uci.slice(0, 2), to: p.to,

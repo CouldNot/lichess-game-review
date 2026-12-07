@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '11';
+export const CONFIG_VERSION = '12';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
