@@ -12,6 +12,10 @@ test('detectFork identifies safe piece forks and piece+undefended-pawn forks', (
   // White knight c3 -> d5 forks Black bishop on e7 and undefended pawn on c7
   const pawnForkFen = '4k3/2p1b3/8/8/8/2N5/8/4K3 w - - 0 1';
   assert.deepEqual(detectFork(pawnForkFen, 'c3d5'), { pieces: ['bishop', 'pawn'] });
+
+  // 22...Qc6? -> 23.Qd5! attacks Qc6 (queen trade) + pawn-defended Be5: must NOT be called a fork!
+  const qd5Fen = '5rk1/r3pp1p/2qp2p1/2p1b3/8/1Q1RBP1P/PPP2P2/1K5R w - - 2 23';
+  assert.equal(detectFork(qd5Fen, 'b3d5'), null);
 });
 
 test('detectPinOrSkewer distinguishes valid new pins and skewers and rejects pawn pins / trades', () => {
