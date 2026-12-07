@@ -362,8 +362,12 @@
             <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
             </button>
-            <button class="btn hint-btn" type="button" title="Show best move (H)" aria-label="Show best move">
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.5 1 1.3 1 2.3h6c0-1 .3-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>
+            <button class="btn hint-btn" type="button" title="Show best move (H)" aria-label="Show best move" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path class="bulb-rays" d="M12 1.6v1.7M4.6 5.2l1.2 1.1M19.4 5.2l-1.2 1.1M2.6 10.4h1.7M19.7 10.4h1.7"/>
+                <path class="bulb-body" d="M12 5.2a5.1 5.1 0 0 0-3.05 9.2c.58.44.85 1.02.85 1.8h4.4c0-.78.27-1.36.85-1.8A5.1 5.1 0 0 0 12 5.2z"/>
+                <path d="M9.6 18.8h4.8M10.6 21.6h2.8"/>
+              </svg>
             </button>
             <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
               <span>Next Moment</span>
@@ -704,6 +708,7 @@
       controlsEl.classList.toggle('has-hint', hasBest);
       hintBtn.disabled = isAnimating || !hasBest;
       hintBtn.classList.toggle('active', showingBest);
+      hintBtn.setAttribute('aria-pressed', String(showingBest));
       hintBtn.title = showingBest ? 'Hide best move (H)' : 'Show best move (H)';
 
       decorateLichessMoves();
@@ -961,9 +966,13 @@
     .btn:hover:not(:disabled) { background: linear-gradient(to bottom, #494540 0%, #383531 100%); color: #fff; }
     .btn:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 2px rgba(0,0,0,.25); }
     .btn:disabled { opacity: .35; cursor: not-allowed; box-shadow: none; }
-    .hint-btn.active { color: #f5c842; background: linear-gradient(to bottom, #47412f 0%, #363123 100%);
-      box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 0 0 1px rgba(245,200,66,.45); }
-    .hint-btn.active:hover:not(:disabled) { color: #ffd966; background: linear-gradient(to bottom, #524a34 0%, #3f3928 100%); }
+    .hint-btn .bulb-body { fill: transparent; transition: fill .12s; }
+    .hint-btn .bulb-rays { opacity: 0; transition: opacity .12s; }
+    .hint-btn.active { color: #6cc24a; background: linear-gradient(to bottom, #2f3f2a 0%, #243120 100%);
+      box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 0 0 1px rgba(108,194,74,.5); }
+    .hint-btn.active .bulb-body { fill: currentColor; }
+    .hint-btn.active .bulb-rays { opacity: 1; }
+    .hint-btn.active:hover:not(:disabled) { color: #80d45d; background: linear-gradient(to bottom, #374a31 0%, #2b3a26 100%); }
     .key-next { color: #fff;
       background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
       box-shadow: 0 2px 6px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.14), inset 0 -2px 0 rgba(0,0,0,.26); }
@@ -994,9 +1003,9 @@
       background: linear-gradient(to bottom, #ffffff 0%, #e7e4e0 100%);
       box-shadow: 0 1px 3px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(0,0,0,.12); }
     .bar.light .btn:not(.key-next):hover:not(:disabled) { background: linear-gradient(to bottom, #ffffff 0%, #dcd8d3 100%); color: #1f1d1a; }
-    .bar.light .hint-btn.active { color: #b57c00; background: linear-gradient(to bottom, #fff9e6 0%, #f5e6b3 100%);
-      box-shadow: 0 1px 3px rgba(0,0,0,.14), inset 0 0 0 1px rgba(181,124,0,.4); }
-    .bar.light .hint-btn.active:hover:not(:disabled) { color: #966500; background: linear-gradient(to bottom, #fff5d6 0%, #eedb99 100%); }
+    .bar.light .hint-btn.active { color: #3d8b28; background: linear-gradient(to bottom, #eef8ea 0%, #d8eed0 100%);
+      box-shadow: 0 1px 3px rgba(0,0,0,.14), inset 0 0 0 1px rgba(61,139,40,.45); }
+    .bar.light .hint-btn.active:hover:not(:disabled) { color: #2f731d; background: linear-gradient(to bottom, #e5f5df 0%, #cbe8c1 100%); }
   `;
 
   window.__lgrOpenReview = openReview;
