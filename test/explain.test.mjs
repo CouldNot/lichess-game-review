@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectFork, detectPinOrSkewer, detectFreeCapture, explainMove } from '../extension/core/explain.js';
+import { detectFork, detectPinOrSkewer, detectFreeCapture, explainMove, personalizeExplanation } from '../extension/core/explain.js';
 import { pvToSanLine, pvToLineMoves } from '../extension/core/analyze.js';
 
 test('detectFork identifies piece forks and royal forks', () => {
@@ -95,4 +95,31 @@ test('pvToSanLine and pvToLineMoves format numbered SAN continuation lines', () 
     ],
   );
   assert.equal(pvToSanLine(afterF4, ['f8b4'], 5), null);
+});
+
+test('personalizeExplanation addresses the user as You and opponent as They', () => {
+  assert.equal(
+    personalizeExplanation('Loses a knight after Na5.', 'black', 'white', false),
+    'They lose a knight after Na5.',
+  );
+  assert.equal(
+    personalizeExplanation('Loses a knight after Na5.', 'white', 'white', false),
+    'You lose a knight after Na5.',
+  );
+  assert.equal(
+    personalizeExplanation('Leaves the bishop hanging to Rxc4.', 'white', 'white', false),
+    'You leave your bishop hanging to Rxc4.',
+  );
+  assert.equal(
+    personalizeExplanation('Allows Ng6, forking the queen and rook.', 'black', 'white', false),
+    'They allow Ng6, forking their queen and rook.',
+  );
+  assert.equal(
+    personalizeExplanation('Great fork on the queen and rook!', 'white', 'white', false),
+    'Great fork on their queen and rook!',
+  );
+  assert.equal(
+    personalizeExplanation('Loses a knight after Na5.', 'black', 'white', true),
+    'Black loses a knight after Na5.',
+  );
 });
