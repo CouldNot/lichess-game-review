@@ -154,6 +154,7 @@
     plies.forEach((p, idx) => { if (p.keyMoment) keyIndices.push(idx + 1); });
     let currentPly = 0;
     let inVariation = false;
+    let bestArrowOverride = null; // null = default arrow, true = force green best arrow, false = hide default green arrow
 
     const isLight = (() => {
       if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
@@ -348,6 +349,9 @@
           <div class="controls">
             <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+            </button>
+            <button class="btn hint-btn" type="button" title="Show best move (H)" aria-label="Show best move">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.5 1 1.3 1 2.3h6c0-1 .3-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>
             </button>
             <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
               <span>Next Moment</span>
@@ -601,7 +605,12 @@
       badgeEl.style.left = `${(col + 1) * 12.5}%`;
       badgeEl.style.top = `${row * 12.5}%`;
 
-      const arrow = arrowForPly(p, myColor);
+      let arrow = arrowForPly(p, myColor);
+      if (bestArrowOverride === true && p.best && p.best !== p.uci) {
+        arrow = { from: p.best.slice(0, 2), to: p.best.slice(2, 4), color: 'green' };
+      } else if (bestArrowOverride === false && arrow?.color === 'green') {
+        arrow = null;
+      }
       if (arrow) {
         const from = squareToCoords(arrow.from, flipped);
         const to = squareToCoords(arrow.to, flipped);
@@ -673,6 +682,14 @@
       $('.review-view .key-prev').disabled = isAnimating || prevKey == null;
       $('.review-view .key-next').disabled = isAnimating || nextKey == null;
 
+      const hintBtn = $('.review-view .hint-btn');
+      const hasBest = Boolean(p && p.best && p.best !== p.uci);
+      const defaultArrow = p ? arrowForPly(p, myColor) : null;
+      const showingBest = hasBest && (bestArrowOverride === true || (bestArrowOverride === null && defaultArrow?.color === 'green'));
+      hintBtn.disabled = isAnimating || !hasBest;
+      hintBtn.classList.toggle('active', showingBest);
+      hintBtn.title = showingBest ? 'Hide best move (H)' : 'Show best move (H)';
+
       decorateLichessMoves();
       syncBoardOverlay();
       syncGraph();
@@ -697,6 +714,7 @@
       const clamped = Math.max(0, Math.min(plies.length, ply));
       currentPly = clamped;
       inVariation = false;
+      bestArrowOverride = null;
       renderState();
       if (driveLichess) {
         suppressObserver = true;
@@ -757,8 +775,19 @@
         goToPly(idx + 1, true);
       }
     }));
+    function toggleBestArrow() {
+      if (isAnimating || inVariation) return;
+      const p = currentPly > 0 ? plies[currentPly - 1] : null;
+      if (!p || !p.best || p.best === p.uci) return;
+      const defaultIsGreen = arrowForPly(p, myColor)?.color === 'green';
+      const currentlyShowingBest = bestArrowOverride === true || (bestArrowOverride === null && defaultIsGreen);
+      bestArrowOverride = currentlyShowingBest ? (defaultIsGreen ? false : null) : true;
+      renderState();
+    }
+
     $('.review-view .key-next').addEventListener('click', nextKeyMoment);
     $('.review-view .key-prev').addEventListener('click', prevKeyMoment);
+    $('.review-view .hint-btn').addEventListener('click', toggleBestArrow);
     $('.coach-action').addEventListener('click', () => goToPly(currentPly, true));
 
     const onKeyDown = (e) => {
@@ -766,6 +795,7 @@
       if (e.key === 'Escape') { e.preventDefault(); destroy(); }
       else if (e.key === ' ' || e.key === 'n' || e.key === 'N') { e.preventDefault(); nextKeyMoment(); }
       else if (e.key === 'p' || e.key === 'P') { e.preventDefault(); prevKeyMoment(); }
+      else if (e.key === 'h' || e.key === 'H') { e.preventDefault(); toggleBestArrow(); }
     };
     document.addEventListener('keydown', onKeyDown);
 
@@ -786,6 +816,7 @@
       } else if (inVariation || (pos.ply !== currentPly && pos.ply <= plies.length)) {
         inVariation = false;
         currentPly = pos.ply;
+        bestArrowOverride = null;
         renderState();
       } else {
         syncBoardOverlay();
@@ -901,16 +932,19 @@
       font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
     .eval-pill[hidden] { display: none; }
-    .controls { display: grid; grid-template-columns: 56px 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
+    .controls { display: grid; grid-template-columns: 48px 48px 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
     .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px;
       font-family: inherit; font-size: 14px; font-weight: 600; border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
       background: linear-gradient(to bottom, #3d3a36 0%, #302d2a 100%);
       box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.08), inset 0 -2px 0 rgba(0,0,0,.28);
-      transition: background .12s, transform .06s, box-shadow .12s; }
+      transition: background .12s, transform .06s, box-shadow .12s, color .12s; }
     .btn:focus-visible { box-shadow: 0 0 0 2px rgba(95,174,62,.7); }
     .btn:hover:not(:disabled) { background: linear-gradient(to bottom, #494540 0%, #383531 100%); color: #fff; }
     .btn:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 2px rgba(0,0,0,.25); }
     .btn:disabled { opacity: .35; cursor: not-allowed; box-shadow: none; }
+    .hint-btn.active { color: #f5c842; background: linear-gradient(to bottom, #47412f 0%, #363123 100%);
+      box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 0 0 1px rgba(245,200,66,.45); }
+    .hint-btn.active:hover:not(:disabled) { color: #ffd966; background: linear-gradient(to bottom, #524a34 0%, #3f3928 100%); }
     .key-next { color: #fff;
       background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
       box-shadow: 0 2px 6px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.14), inset 0 -2px 0 rgba(0,0,0,.26); }
@@ -941,6 +975,9 @@
       background: linear-gradient(to bottom, #ffffff 0%, #e7e4e0 100%);
       box-shadow: 0 1px 3px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(0,0,0,.12); }
     .bar.light .btn:not(.key-next):hover:not(:disabled) { background: linear-gradient(to bottom, #ffffff 0%, #dcd8d3 100%); color: #1f1d1a; }
+    .bar.light .hint-btn.active { color: #b57c00; background: linear-gradient(to bottom, #fff9e6 0%, #f5e6b3 100%);
+      box-shadow: 0 1px 3px rgba(0,0,0,.14), inset 0 0 0 1px rgba(181,124,0,.4); }
+    .bar.light .hint-btn.active:hover:not(:disabled) { color: #966500; background: linear-gradient(to bottom, #fff5d6 0%, #eedb99 100%); }
   `;
 
   window.__lgrOpenReview = openReview;
