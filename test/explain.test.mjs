@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectFork, detectPinOrSkewer, detectFreeCapture, explainMove } from '../extension/core/explain.js';
-import { pvToSanLine } from '../extension/core/analyze.js';
+import { pvToSanLine, pvToLineMoves } from '../extension/core/analyze.js';
 
 test('detectFork identifies piece forks and royal forks', () => {
   // White knight e5 -> g6 forks Black queen on e7 and rook on f8
@@ -81,11 +81,18 @@ test('explainMove does not report equal piece trades as losing a piece', () => {
   );
 });
 
-test('pvToSanLine formats numbered SAN continuation lines from White or Black POV', () => {
+test('pvToSanLine and pvToLineMoves format numbered SAN continuation lines', () => {
   const afterF4 = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 4';
   assert.equal(
     pvToSanLine(afterF4, ['f8b4', 'c1d2', 'b4d2', 'd1d2'], 5),
     '4... Bb4+ 5. Bd2 Bxd2+ 6. Qxd2',
+  );
+  assert.deepEqual(
+    pvToLineMoves(afterF4, ['f8b4', 'c1d2'], 5),
+    [
+      { uci: 'f8b4', san: 'Bb4+', num: '4...' },
+      { uci: 'c1d2', san: 'Bd2', num: '5.' },
+    ],
   );
   assert.equal(pvToSanLine(afterF4, ['f8b4'], 5), null);
 });

@@ -220,26 +220,30 @@ function uciToSan(fen, uci) {
   } catch { return null; }
 }
 
-/** Format up to `maxMoves` plies of a UCI PV into numbered SAN notation (e.g. "19. Bxd5 Qxd5 20. Qa4+"). */
-export function pvToSanLine(fen, pv, maxMoves = 5) {
+/** Convert up to `maxMoves` plies of a UCI PV into structured `{ uci, san, num }` steps. */
+export function pvToLineMoves(fen, pv, maxMoves = 5) {
   if (!fen || !pv || pv.length < 2) return null;
   try {
     const c = new Chess(fen);
     let moveNum = Number(fen.split(' ')[5]) || 1;
-    const parts = [];
+    const steps = [];
     for (let k = 0; k < Math.min(pv.length, maxMoves); k++) {
       const turn = c.turn();
       const uci = pv[k];
       const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
       if (!m) break;
-      if (turn === 'w') parts.push(`${moveNum}. ${m.san}`);
-      else {
-        parts.push(k === 0 ? `${moveNum}... ${m.san}` : m.san);
-        moveNum++;
-      }
+      const num = turn === 'w' ? `${moveNum}.` : (k === 0 ? `${moveNum}...` : '');
+      if (turn === 'b') moveNum++;
+      steps.push({ uci, san: m.san, num });
     }
-    return parts.length >= 2 ? parts.join(' ') : null;
+    return steps.length >= 2 ? steps : null;
   } catch { return null; }
+}
+
+/** Format up to `maxMoves` plies of a UCI PV into numbered SAN notation (e.g. "19. Bxd5 Qxd5 20. Qa4+"). */
+export function pvToSanLine(fen, pv, maxMoves = 5) {
+  const steps = pvToLineMoves(fen, pv, maxMoves);
+  return steps ? steps.map((s) => (s.num ? `${s.num} ${s.san}` : s.san)).join(' ') : null;
 }
 
 export function labelPlies(input, params, { openingName = null } = {}) {
@@ -268,15 +272,19 @@ export function labelPlies(input, params, { openingName = null } = {}) {
   });
   const keys = markKeyMoments(plies, params);
   return plies.map((p, i) => {
-    const line = p.tacticalError
-      ? pvToSanLine(input[i].fenAfter, input[i].replyPv, 5)
-      : (p.label === 'miss' || p.label === 'mistake')
-        ? pvToSanLine(input[i].fenBefore, input[i].best?.pv, 5)
+    const lineFromBefore = !p.tacticalError && (p.label === 'miss' || p.label === 'mistake');
+    const lineMoves = p.tacticalError
+      ? pvToLineMoves(input[i].fenAfter, input[i].replyPv, 5)
+      : lineFromBefore
+        ? pvToLineMoves(input[i].fenBefore, input[i].best?.pv, 5)
         : null;
+    const line = lineMoves ? lineMoves.map((s) => (s.num ? `${s.num} ${s.san}` : s.san)).join(' ') : null;
     return {
       ...p,
       keyMoment: keys[i],
       line,
+      lineMoves,
+      lineFromBefore: Boolean(lineMoves && lineFromBefore),
       explanation: explainMove({
         label: p.label, san: p.san, uci: p.uci, color: p.color,
         keyMoment: keys[i], tacticalError: p.tacticalError,

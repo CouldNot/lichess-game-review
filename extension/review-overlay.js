@@ -90,6 +90,34 @@
     return [];
   }
 
+  function playMoveOnBoard(uci) {
+    if (!uci || uci.length < 4) return false;
+    const board = document.querySelector('cg-board');
+    if (!board) return false;
+    const r = board.getBoundingClientRect();
+    if (r.width < 100) return false;
+    const flipped = Boolean(board.closest('.cg-wrap')?.classList.contains('orientation-black'));
+    const from = squareToCoords(uci.slice(0, 2), flipped);
+    const to = squareToCoords(uci.slice(2, 4), flipped);
+    const x1 = r.left + (from.col + 0.5) * (r.width / 8);
+    const y1 = r.top + (from.row + 0.5) * (r.height / 8);
+    const x2 = r.left + (to.col + 0.5) * (r.width / 8);
+    const y2 = r.top + (to.row + 0.5) * (r.height / 8);
+    const base = { bubbles: true, cancelable: true, view: window, button: 0 };
+    board.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1, clientX: x1, clientY: y1 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { ...base, buttons: 1, clientX: x2, clientY: y2 }));
+    document.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0, clientX: x2, clientY: y2 }));
+    if (uci.length === 5) {
+      const promoMap = { q: 'queen', r: 'rook', b: 'bishop', n: 'knight' };
+      const role = promoMap[uci[4]];
+      setTimeout(() => {
+        const piece = role && document.querySelector(`#promotion-choice piece.${role}`);
+        if (piece) dispatchPress(piece.closest('square') || piece);
+      }, 40);
+    }
+    return true;
+  }
+
   function readLichessPosition() {
     const moves = getLichessMoves();
     const idx = moves.findIndex((el) => el.classList.contains('a1t') || el.classList.contains('active'));
@@ -154,7 +182,7 @@
     plies.forEach((p, idx) => { if (p.keyMoment) keyIndices.push(idx + 1); });
     let currentPly = 0;
     let inVariation = false;
-    let lineExpanded = false;
+    let lineSession = null; // { ply, step, playing, timer } when demonstrating a PV line on the board
 
     const isLight = (() => {
       if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
@@ -343,7 +371,10 @@
             </div>
             <div class="coach-note" hidden></div>
             <div class="coach-extra" hidden>
-              <button class="coach-action" type="button"></button>
+              <div class="coach-actions">
+                <button class="coach-action primary" type="button"></button>
+                <button class="coach-action secondary" type="button" hidden></button>
+              </div>
               <div class="coach-line" hidden></div>
             </div>
           </div>
@@ -575,7 +606,7 @@
       overlayEl.style.width = `${r.width}px`;
       overlayEl.style.height = `${r.height}px`;
 
-      const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
+      const p = !inVariation && !lineSession && currentPly > 0 ? plies[currentPly - 1] : null;
       if (!p || !p.to) {
         document.documentElement.style.removeProperty('--lgr-move-tint');
         badgeEl.hidden = true;
@@ -625,17 +656,19 @@
     }
 
     function renderState() {
-      document.documentElement.classList.toggle('lgr-in-variation', inVariation);
-      const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
+      document.documentElement.classList.toggle('lgr-in-variation', inVariation || Boolean(lineSession));
+      const showingPly = lineSession ? lineSession.ply : currentPly;
+      const p = (!inVariation || lineSession) && showingPly > 0 ? plies[showingPly - 1] : null;
       const coachIcon = $('.coach-icon');
       const coachMove = $('.coach-move');
       const evalPill = $('.eval-pill');
       const coachNote = $('.coach-note');
       const coachExtra = $('.coach-extra');
-      const coachAction = $('.coach-action');
+      const primaryAct = $('.coach-action.primary');
+      const secondaryAct = $('.coach-action.secondary');
       const coachLine = $('.coach-line');
 
-      if (inVariation) {
+      if (inVariation && !lineSession) {
         coachIcon.classList.remove('wide');
         coachIcon.textContent = '↳';
         coachIcon.style.background = '#6e6a64';
@@ -644,8 +677,9 @@
         evalPill.hidden = true;
         coachNote.hidden = true;
         coachExtra.hidden = false;
-        coachAction.textContent = 'Return to game';
-        coachAction.dataset.mode = 'return';
+        primaryAct.textContent = 'Return to game';
+        primaryAct.dataset.mode = 'return';
+        secondaryAct.hidden = true;
         coachLine.hidden = true;
       } else if (!p) {
         coachIcon.classList.remove('wide');
@@ -671,12 +705,26 @@
         const note = p.explanation || '';
         coachNote.hidden = !note;
         if (note) coachNote.textContent = note;
-        if (p.line) {
+        if (p.lineMoves && p.lineMoves.length) {
           coachExtra.hidden = false;
-          coachAction.textContent = lineExpanded ? 'Hide line' : 'Show line';
-          coachAction.dataset.mode = 'line';
-          coachLine.hidden = !lineExpanded;
-          coachLine.textContent = p.line;
+          if (lineSession && lineSession.ply === p.ply) {
+            primaryAct.textContent = lineSession.playing ? 'Playing…' : '↻ Replay';
+            primaryAct.dataset.mode = 'play';
+            secondaryAct.hidden = false;
+            secondaryAct.textContent = 'Back to game';
+            secondaryAct.dataset.mode = 'return';
+            coachLine.hidden = false;
+            coachLine.innerHTML = p.lineMoves.map((m, idx) => {
+              const cls = idx === lineSession.step ? 'lm active' : (idx < lineSession.step ? 'lm played' : 'lm');
+              const txt = m.num ? `${m.num} ${m.san}` : m.san;
+              return `<span class="${cls}">${txt}</span>`;
+            }).join(' ');
+          } else {
+            primaryAct.textContent = '▶ Show';
+            primaryAct.dataset.mode = 'play';
+            secondaryAct.hidden = true;
+            coachLine.hidden = true;
+          }
         } else {
           coachExtra.hidden = true;
         }
@@ -707,11 +755,48 @@
       }
     }
 
+    function stopLineSession() {
+      if (lineSession?.timer != null) clearTimeout(lineSession.timer);
+      lineSession = null;
+    }
+
+    function playLineForPly(ply) {
+      const p = ply > 0 ? plies[ply - 1] : null;
+      if (!p?.lineMoves?.length) return;
+      stopAnimation();
+      stopLineSession();
+      const startPly = p.lineFromBefore ? Math.max(0, ply - 1) : ply;
+      lineSession = { ply, step: -1, playing: true, timer: null };
+      inVariation = true;
+      renderState();
+
+      // Navigate to the starting position of the continuation, then step through each move on cg-board
+      suppressObserver = true;
+      navigateLichessToPly(startPly);
+      let idx = 0;
+      const stepNext = () => {
+        if (!activeInstance || !lineSession || lineSession.ply !== ply) return;
+        if (idx >= p.lineMoves.length) {
+          lineSession.playing = false;
+          lineSession.timer = null;
+          setTimeout(() => { suppressObserver = false; }, 140);
+          renderState();
+          return;
+        }
+        playMoveOnBoard(p.lineMoves[idx].uci);
+        lineSession.step = idx;
+        renderState();
+        idx++;
+        lineSession.timer = setTimeout(stepNext, 650);
+      };
+      lineSession.timer = setTimeout(stepNext, 260);
+    }
+
     function goToPly(ply, driveLichess) {
+      stopLineSession();
       const clamped = Math.max(0, Math.min(plies.length, ply));
       currentPly = clamped;
       inVariation = false;
-      lineExpanded = false;
       renderState();
       if (driveLichess) {
         suppressObserver = true;
@@ -774,14 +859,13 @@
     }));
     $('.review-view .key-next').addEventListener('click', nextKeyMoment);
     $('.review-view .key-prev').addEventListener('click', prevKeyMoment);
-    $('.coach-action').addEventListener('click', (e) => {
-      if (e.currentTarget.dataset.mode === 'return') {
+    root.querySelectorAll('.coach-action').forEach((btn) => btn.addEventListener('click', () => {
+      if (btn.dataset.mode === 'return') {
         goToPly(currentPly, true);
-      } else {
-        lineExpanded = !lineExpanded;
-        renderState();
+      } else if (btn.dataset.mode === 'play') {
+        playLineForPly(lineSession ? lineSession.ply : currentPly);
       }
-    });
+    }));
 
     const onKeyDown = (e) => {
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -803,13 +887,12 @@
       if (pos.inVariation) {
         if (!inVariation) {
           inVariation = true;
-          lineExpanded = false;
           renderState();
         }
-      } else if (inVariation || (pos.ply !== currentPly && pos.ply <= plies.length)) {
+      } else if (inVariation || lineSession || (pos.ply !== currentPly && pos.ply <= plies.length)) {
+        stopLineSession();
         inVariation = false;
         currentPly = pos.ply;
-        lineExpanded = false;
         renderState();
       } else {
         syncBoardOverlay();
@@ -833,6 +916,7 @@
 
     function destroy() {
       stopAnimation();
+      stopLineSession();
       moveObserver.disconnect();
       orientObserver?.disconnect();
       resizeObserver?.disconnect();
@@ -916,14 +1000,21 @@
     .coach-move { flex: 1; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
     .coach-note { font-size: 14px; font-weight: 400; color: #dedcd8; line-height: 1.4; padding-left: 40px; }
     .coach-note[hidden] { display: none; }
-    .coach-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-left: 40px; }
+    .coach-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-left: 40px; }
     .coach-extra[hidden] { display: none; }
+    .coach-actions { display: flex; align-items: center; gap: 12px; }
     .coach-action { border: 0; background: none; padding: 0; cursor: pointer; font-family: inherit;
-      font-size: 12.5px; font-weight: 600; color: #7db4f0; text-decoration: none; }
+      font-size: 13px; font-weight: 600; color: #7db4f0; text-decoration: none; }
     .coach-action:hover { text-decoration: underline; color: #9fc8f5; }
-    .coach-line { font-size: 13px; font-weight: 500; color: #b8b5b0; font-variant-numeric: tabular-nums;
-      background: #23211e; padding: 4px 8px; border-radius: 4px; border: 1px solid #3a3733; }
+    .coach-action.secondary { color: #a7a5a1; font-weight: 500; }
+    .coach-action.secondary:hover { color: #e8e6e3; }
+    .coach-action[hidden] { display: none; }
+    .coach-line { display: flex; flex-wrap: wrap; gap: 5px; font-size: 13px; font-weight: 500; color: #9a9894;
+      font-variant-numeric: tabular-nums; background: #23211e; padding: 5px 8px; border-radius: 5px;
+      border: 1px solid #3a3733; }
     .coach-line[hidden] { display: none; }
+    .lm.played { color: #d7d5d1; }
+    .lm.active { color: #ffffff; background: #3f7a2b; padding: 0 4px; border-radius: 3px; font-weight: 700; }
     .eval-pill { padding: 3px 7px; border-radius: 5px; background: #1e1c1a; color: #e8e6e3;
       font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
@@ -962,7 +1053,11 @@
     .bar.light .coach-note { color: #423f3b; }
     .bar.light .coach-action { color: #2b6cb0; }
     .bar.light .coach-action:hover { color: #1d4f85; }
-    .bar.light .coach-line { background: #f4f2f0; color: #423f3b; border-color: #dcd9d5; }
+    .bar.light .coach-action.secondary { color: #6e6a64; }
+    .bar.light .coach-action.secondary:hover { color: #1f1d1a; }
+    .bar.light .coach-line { background: #f4f2f0; color: #78746e; border-color: #dcd9d5; }
+    .bar.light .lm.played { color: #33302d; }
+    .bar.light .lm.active { color: #ffffff; background: #44852b; }
     .bar.light .eval-pill { background: #edebe9; color: #33302d; }
     .bar.light .controls { background: #f5f3f1; }
     .bar.light .btn:not(.key-next) { color: #3d3a36;
