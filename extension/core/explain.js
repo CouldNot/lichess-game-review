@@ -784,7 +784,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (target) return `Attacking the ${target} was better.`;
     if (c.inCheck() && safe) return 'Giving check was better.';
     if (m.captured === 'p') return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
-    if (m.captured && m.captured !== 'p' && safe) {
+    if (m.captured && m.captured !== 'p' && (safe || VAL[m.captured] >= VAL[m.piece])) {
       return `Trading the ${NAMES[m.captured]} was better.`;
     }
     const pawnDef = detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me);
@@ -887,7 +887,7 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
 }
 
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
-function explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me) {
+function explainMissedTactic(fenBefore, uci, bestUci, bestScore, bestPv, me) {
   if (bestScore && 'mate' in bestScore && bestScore.mate > 0) {
     return 'This misses forced checkmate.';
   }
@@ -904,7 +904,16 @@ function explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me) {
   if (trapped) return `This misses a chance to trap the ${trapped}.`;
   if (detectMateThreat(fenBefore, bestUci)) return 'This misses a checkmate threat.';
   const won = detectWonMaterialInPv(fenBefore, bestPv, me);
-  if (won) return `This misses a chance to win ${won}.`;
+  if (won) {
+    // Don't say "misses a chance to win a pawn" if the played move itself already captured a pawn (e.g. 12.Nxb5? vs 12.Bxf6)
+    if (won === 'a pawn' && fenBefore && uci) {
+      try {
+        const pm = new Chess(fenBefore).move(toMoveObj(uci));
+        if (pm?.captured === 'p') return '';
+      } catch {}
+    }
+    return `This misses a chance to win ${won}.`;
+  }
   return '';
 }
 
@@ -1063,7 +1072,7 @@ export function explainMove({
         }
       } catch {}
     }
-    const tactic = explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me);
+    const tactic = explainMissedTactic(fenBefore, uci, bestUci, bestScore, bestPv, me);
     if (tactic) return tactic;
     const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me);
     if (action) return action;

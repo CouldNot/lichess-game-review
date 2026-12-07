@@ -171,4 +171,15 @@ test('explainMove detects back-rank mate, trapped pieces, and abandoned defender
     }),
     'This allows checkmate in 1.',
   );
+
+  // 12.Nxb5? (captures pawn) vs 12.Bxf6 Bxf6 13.Nxb5 must NOT say "misses a chance to win a pawn"
+  const nxb5Before = 'r2q1rk1/p1pbppbp/3p1np1/1p4B1/3PP3/2NQ1N1P/PPP2PP1/1K1R3R w - - 0 12';
+  assert.equal(
+    explainMove({
+      ply: 23, label: 'mistake', san: 'Nxb5', uci: 'c3b5', color: 'white',
+      fenBefore: nxb5Before, bestUci: 'g5f6',
+      bestPv: ['g5f6', 'g7f6', 'c3b5'],
+    }),
+    'Trading the knight was better.',
+  );
 });
