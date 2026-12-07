@@ -220,6 +220,28 @@ function uciToSan(fen, uci) {
   } catch { return null; }
 }
 
+/** Format up to `maxMoves` plies of a UCI PV into numbered SAN notation (e.g. "19. Bxd5 Qxd5 20. Qa4+"). */
+export function pvToSanLine(fen, pv, maxMoves = 5) {
+  if (!fen || !pv || pv.length < 2) return null;
+  try {
+    const c = new Chess(fen);
+    let moveNum = Number(fen.split(' ')[5]) || 1;
+    const parts = [];
+    for (let k = 0; k < Math.min(pv.length, maxMoves); k++) {
+      const turn = c.turn();
+      const uci = pv[k];
+      const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+      if (!m) break;
+      if (turn === 'w') parts.push(`${moveNum}. ${m.san}`);
+      else {
+        parts.push(k === 0 ? `${moveNum}... ${m.san}` : m.san);
+        moveNum++;
+      }
+    }
+    return parts.length >= 2 ? parts.join(' ') : null;
+  } catch { return null; }
+}
+
 export function labelPlies(input, params, { openingName = null } = {}) {
   const labels = classifyPlies(input, params);
   const plies = input.map((p, i) => {
@@ -245,20 +267,28 @@ export function labelPlies(input, params, { openingName = null } = {}) {
     };
   });
   const keys = markKeyMoments(plies, params);
-  return plies.map((p, i) => ({
-    ...p,
-    keyMoment: keys[i],
-    explanation: explainMove({
-      label: p.label, san: p.san, uci: p.uci, color: p.color,
-      keyMoment: keys[i], tacticalError: p.tacticalError,
-      fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
-      bestUci: p.best, bestSan: p.bestSan, bestScore: input[i].best?.score ?? null,
-      replyUci: p.reply, replySan: p.replySan, replyScore: input[i].replyScore ?? null,
-      replyPv: input[i].replyPv ?? null,
-      prevLabel: i > 0 ? plies[i - 1].label : null,
-      openingName,
-    }),
-  }));
+  return plies.map((p, i) => {
+    const line = p.tacticalError
+      ? pvToSanLine(input[i].fenAfter, input[i].replyPv, 5)
+      : (p.label === 'miss' || p.label === 'mistake')
+        ? pvToSanLine(input[i].fenBefore, input[i].best?.pv, 5)
+        : null;
+    return {
+      ...p,
+      keyMoment: keys[i],
+      line,
+      explanation: explainMove({
+        label: p.label, san: p.san, uci: p.uci, color: p.color,
+        keyMoment: keys[i], tacticalError: p.tacticalError,
+        fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
+        bestUci: p.best, bestSan: p.bestSan, bestScore: input[i].best?.score ?? null,
+        replyUci: p.reply, replySan: p.replySan, replyScore: input[i].replyScore ?? null,
+        replyPv: input[i].replyPv ?? null,
+        prevLabel: i > 0 ? plies[i - 1].label : null,
+        openingName,
+      }),
+    };
+  });
 }
 
 function round(x) { return Math.round(x * 1e4) / 1e4; }

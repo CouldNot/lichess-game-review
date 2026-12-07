@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { detectFork, detectPinOrSkewer, detectFreeCapture, explainMove } from '../extension/core/explain.js';
+import { pvToSanLine } from '../extension/core/analyze.js';
 
 test('detectFork identifies piece forks and royal forks', () => {
   // White knight e5 -> g6 forks Black queen on e7 and rook on f8
@@ -58,9 +59,9 @@ test('explainMove produces insightful motif-specific coach messages', () => {
 });
 
 test('explainMove does not report equal piece trades as losing a piece', () => {
-  // 1.d4 d5 2.e3 Nf6 3.f4? -> 3...Bb4+ 4.Bd2 Bxd2+ 5.Qxd2 (equal bishop trade, net material = 0)
-  const fenBefore = 'rnbqkb1r/ppp1pppp/5n2/3p4/3P4/4P3/PPP2PPP/RNBQKBNR w KQkq - 1 3';
-  const fenAfter = 'rnbqkb1r/ppp1pppp/5n2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 3';
+  // Equal bishop trade: Bb4+ Bd2 Bxd2+ Qxd2 (net material = 0)
+  const fenBefore = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P4/4P3/PPP2PPP/RNBQKBNR w KQkq - 0 4';
+  const fenAfter = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 4';
   assert.equal(
     explainMove({
       label: 'mistake', san: 'f4', uci: 'f2f4', color: 'white', tacticalError: true,
@@ -78,4 +79,13 @@ test('explainMove does not report equal piece trades as losing a piece', () => {
     }),
     'Allows Bb4+.',
   );
+});
+
+test('pvToSanLine formats numbered SAN continuation lines from White or Black POV', () => {
+  const afterF4 = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 4';
+  assert.equal(
+    pvToSanLine(afterF4, ['f8b4', 'c1d2', 'b4d2', 'd1d2'], 5),
+    '4... Bb4+ 5. Bd2 Bxd2+ 6. Qxd2',
+  );
+  assert.equal(pvToSanLine(afterF4, ['f8b4'], 5), null);
 });

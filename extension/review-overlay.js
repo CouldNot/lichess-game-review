@@ -90,14 +90,23 @@
     return [];
   }
 
-  function readLichessActivePly() {
+  function readLichessPosition() {
     const moves = getLichessMoves();
     const idx = moves.findIndex((el) => el.classList.contains('a1t') || el.classList.contains('active'));
-    if (idx >= 0) return idx + 1;
-    if (moves.length) return 0;
+    if (idx >= 0) return { ply: idx + 1, inVariation: false };
+    const tview = document.querySelector('.tview2, rm6');
+    if (tview && tview.querySelector('move.active, move.a1t, kwdb.active, kwdb.a1t')) {
+      return { ply: null, inVariation: true };
+    }
+    if (moves.length) return { ply: 0, inVariation: false };
     const h = /^#(\d+)$/.exec(location.hash);
-    if (h) return Number(h[1]);
+    if (h) return { ply: Number(h[1]), inVariation: false };
     return null;
+  }
+
+  function readLichessActivePly() {
+    const pos = readLichessPosition();
+    return pos && !pos.inVariation ? pos.ply : null;
   }
 
   function navigateLichessToPly(ply) {
@@ -144,6 +153,8 @@
     const keyIndices = [];
     plies.forEach((p, idx) => { if (p.keyMoment) keyIndices.push(idx + 1); });
     let currentPly = 0;
+    let inVariation = false;
+    let lineExpanded = false;
 
     const isLight = (() => {
       if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
@@ -180,7 +191,7 @@
       cg-board square.last-move {
         background-color: var(--lgr-move-tint, rgba(155, 199, 0, 0.41)) !important;
       }
-      .cg-wrap svg.cg-shapes {
+      html:not(.lgr-in-variation) .cg-wrap svg.cg-shapes {
         opacity: 0 !important;
       }
       .lgr-summary-mode > :not(#lgr-review-bar-host) {
@@ -328,6 +339,10 @@
               <span class="eval-pill">0.00</span>
             </div>
             <div class="coach-note" hidden></div>
+            <div class="coach-extra" hidden>
+              <button class="coach-action" type="button"></button>
+              <div class="coach-line" hidden></div>
+            </div>
           </div>
           <div class="controls">
             <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
@@ -557,7 +572,7 @@
       overlayEl.style.width = `${r.width}px`;
       overlayEl.style.height = `${r.height}px`;
 
-      const p = currentPly > 0 ? plies[currentPly - 1] : null;
+      const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
       if (!p || !p.to) {
         document.documentElement.style.removeProperty('--lgr-move-tint');
         badgeEl.hidden = true;
@@ -607,13 +622,30 @@
     }
 
     function renderState() {
-      const p = currentPly > 0 ? plies[currentPly - 1] : null;
+      document.documentElement.classList.toggle('lgr-in-variation', inVariation);
+      const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
       const coachIcon = $('.coach-icon');
       const coachMove = $('.coach-move');
       const evalPill = $('.eval-pill');
       const coachNote = $('.coach-note');
+      const coachExtra = $('.coach-extra');
+      const coachAction = $('.coach-action');
+      const coachLine = $('.coach-line');
 
-      if (!p) {
+      if (inVariation) {
+        coachIcon.classList.remove('wide');
+        coachIcon.textContent = '↳';
+        coachIcon.style.background = '#6e6a64';
+        coachMove.textContent = 'Variation';
+        coachMove.style.color = isLight ? '#5c5853' : '#c7c5c1';
+        evalPill.hidden = true;
+        coachNote.hidden = false;
+        coachNote.textContent = 'Exploring sideline. Lichess engine arrows are active.';
+        coachExtra.hidden = false;
+        coachAction.textContent = 'Return to game';
+        coachAction.dataset.mode = 'return';
+        coachLine.hidden = true;
+      } else if (!p) {
         coachIcon.classList.remove('wide');
         coachIcon.textContent = '★';
         coachIcon.style.background = '#3f7a2b';
@@ -622,6 +654,7 @@
         evalPill.hidden = false;
         evalPill.textContent = '+0.2';
         coachNote.hidden = true;
+        coachExtra.hidden = true;
       } else {
         const info = META_LABELS[p.label] || META_LABELS.best;
         coachIcon.classList.toggle('wide', !info.svg && info.glyph.length > 1);
@@ -636,6 +669,15 @@
         const note = p.explanation || '';
         coachNote.hidden = !note;
         if (note) coachNote.textContent = note;
+        if (p.line) {
+          coachExtra.hidden = false;
+          coachAction.textContent = lineExpanded ? 'Hide line' : 'Show line';
+          coachAction.dataset.mode = 'line';
+          coachLine.hidden = !lineExpanded;
+          coachLine.textContent = p.line;
+        } else {
+          coachExtra.hidden = true;
+        }
       }
 
       const nextKey = keyIndices.find((k) => k > currentPly);
@@ -666,6 +708,8 @@
     function goToPly(ply, driveLichess) {
       const clamped = Math.max(0, Math.min(plies.length, ply));
       currentPly = clamped;
+      inVariation = false;
+      lineExpanded = false;
       renderState();
       if (driveLichess) {
         suppressObserver = true;
@@ -720,6 +764,14 @@
     });
     $('.review-view .key-next').addEventListener('click', nextKeyMoment);
     $('.review-view .key-prev').addEventListener('click', prevKeyMoment);
+    $('.coach-action').addEventListener('click', (e) => {
+      if (e.currentTarget.dataset.mode === 'return') {
+        goToPly(currentPly, true);
+      } else {
+        lineExpanded = !lineExpanded;
+        renderState();
+      }
+    });
 
     const onKeyDown = (e) => {
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -733,9 +785,21 @@
     const syncFromLichess = () => {
       decorateLichessMoves();
       if (suppressObserver || animTimer != null) return;
-      const p = readLichessActivePly();
-      if (p != null && p !== currentPly && p <= plies.length) {
-        currentPly = p;
+      const pos = readLichessPosition();
+      if (!pos) {
+        syncBoardOverlay();
+        return;
+      }
+      if (pos.inVariation) {
+        if (!inVariation) {
+          inVariation = true;
+          lineExpanded = false;
+          renderState();
+        }
+      } else if (inVariation || (pos.ply !== currentPly && pos.ply <= plies.length)) {
+        inVariation = false;
+        currentPly = pos.ply;
+        lineExpanded = false;
         renderState();
       } else {
         syncBoardOverlay();
@@ -768,6 +832,7 @@
       window.removeEventListener('hashchange', syncFromLichess);
       clearLichessMoves();
       if (sidebar) sidebar.classList.remove('lgr-summary-mode');
+      document.documentElement.classList.remove('lgr-in-variation');
       document.documentElement.style.removeProperty('--lgr-move-tint');
       inlineStyle.remove();
       boardHost.remove();
@@ -837,6 +902,14 @@
     .coach-move { flex: 1; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
     .coach-note { font-size: 14px; font-weight: 400; color: #dedcd8; line-height: 1.4; padding-left: 40px; }
     .coach-note[hidden] { display: none; }
+    .coach-extra { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-left: 40px; }
+    .coach-extra[hidden] { display: none; }
+    .coach-action { border: 0; background: none; padding: 0; cursor: pointer; font-family: inherit;
+      font-size: 12.5px; font-weight: 600; color: #7db4f0; text-decoration: none; }
+    .coach-action:hover { text-decoration: underline; color: #9fc8f5; }
+    .coach-line { font-size: 13px; font-weight: 500; color: #b8b5b0; font-variant-numeric: tabular-nums;
+      background: #23211e; padding: 4px 8px; border-radius: 4px; border: 1px solid #3a3733; }
+    .coach-line[hidden] { display: none; }
     .eval-pill { padding: 3px 7px; border-radius: 5px; background: #1e1c1a; color: #e8e6e3;
       font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
@@ -873,6 +946,9 @@
     .bar.light .close:hover { color: #1f1d1a; }
     .bar.light .coach { background: #ffffff; }
     .bar.light .coach-note { color: #423f3b; }
+    .bar.light .coach-action { color: #2b6cb0; }
+    .bar.light .coach-action:hover { color: #1d4f85; }
+    .bar.light .coach-line { background: #f4f2f0; color: #423f3b; border-color: #dcd9d5; }
     .bar.light .eval-pill { background: #edebe9; color: #33302d; }
     .bar.light .controls { background: #f5f3f1; }
     .bar.light .btn:not(.key-next) { color: #3d3a36;
