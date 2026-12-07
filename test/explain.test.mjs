@@ -636,3 +636,36 @@ test('a pawn break can attack a connected pawn rather than an isolated pawn', ()
     'The better move was to attack a pawn chain.');
   assert.equal(explainMove({ ...move, fenBefore: isolated }), 'Pushing a pawn break was better.');
 });
+
+test('the better pawn push creates a chain when it joins a developed unlinked pawn', () => {
+  const move = { ply: 32, label: 'mistake', san: 'f6', uci: 'f7f6', bestUci: 'g6g5', color: 'black' };
+  const unlinked = 'r1bq4/1p2npk1/1n1p2pr/p1pPp3/P3P1Pp/2N1N2P/1PPQ1PB1/R4RK1 b - - 1 16';
+  const noLink = 'r1bq4/1p2npkp/1n1p2pr/p1pPp3/P3P1P1/2N1N2P/1PPQ1PB1/R4RK1 b - - 1 16';
+  const existingChain = 'r1bq4/1p2npk1/1n1p2pr/p2Pp3/P3P1Pp/2N1N1pP/1PPQ1PB1/R4RK1 b - - 1 16';
+
+  assert.equal(explainMove({ ...move, fenBefore: unlinked }), 'The best option was to create a pawn chain.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: noLink }), /pawn chain/);
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: existingChain }), /pawn chain/);
+});
+
+test('a positive pawn push identifies the new chain that supports the center', () => {
+  const move = { ply: 11, label: 'excellent', san: 'c3', uci: 'c2c3', color: 'white' };
+  const unlinked = 'rnbqk1nr/pp2ppbp/6p1/3p4/3P4/5N2/PPP1BPPP/RNBQK2R w KQkq - 0 6';
+  const existingChain = 'rnbqk1nr/pp2ppbp/6p1/3p4/3P4/4PN2/PPP1B1PP/RNBQK2R w KQkq - 0 6';
+
+  assert.equal(explainMove({ ...move, fenBefore: unlinked }),
+    'This creates a pawn chain, linked pawns that form a strong structure.');
+  assert.equal(explainMove({ ...move, fenBefore: existingChain }), 'This supports the center.');
+});
+
+test('rescuing an attacked pawn can take priority over creating a chain', () => {
+  const fenBefore = '8/5p2/1k2p1p1/1p2P2p/1K3PPP/8/P7/8 w - - 0 33';
+  assert.equal(explainMove({ ply: 65, label: 'great', san: 'g5', uci: 'g4g5', color: 'white', fenBefore }),
+    'This moves the pawn out of danger.');
+});
+
+test('opening a back-rank bishop takes priority on a recommended chain-creating push', () => {
+  const fenBefore = 'rnbqk1nr/pp1p3p/6p1/2pPp3/2P1p3/2P2P2/P1Q3PP/R1B1KBNR b KQkq - 1 8';
+  assert.equal(explainMove({ ply: 16, label: 'mistake', san: 'exf3', uci: 'e4f3', bestUci: 'd7d6',
+    color: 'black', fenBefore }), 'The better move was to prepare a bishop for development.');
+});

@@ -1305,6 +1305,12 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       && !(played?.piece === 'p' && classifyPawnChallenge(cPlayed.board(), played) === 'chain')) {
       return 'The better move was to attack a pawn chain.';
     }
+    if (safe && createsPawnChain(board, m) && !(played?.piece === 'p' && createsPawnChain(cPlayed.board(), played))) {
+      if (opensBackRankBishop(board, m) && !(played && opensBackRankBishop(cPlayed.board(), played))) {
+        return 'The better move was to prepare a bishop for development.';
+      }
+      return 'The best option was to create a pawn chain.';
+    }
     if (ply <= 24 && m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1])) {
       return 'Fighting for the center was better.';
     }
@@ -1487,6 +1493,48 @@ function outcomeFallback(label, isPunish, bestScore, playedScore) {
   return 'A slightly more accurate move was available.';
 }
 
+function isPawnAt(board, rank, file, color) {
+  const piece = board[rank]?.[file];
+  return piece?.type === 'p' && piece.color === color;
+}
+
+function hasPawnChainLink(board, rank, file, color) {
+  return DIAG.some(([df, dr]) => isPawnAt(board, rank + dr, file + df, color));
+}
+
+function createsPawnChain(board, move) {
+  if (move.piece !== 'p' || move.captured || move.promotion) return false;
+  const rank = 8 - Number(move.to[1]);
+  const file = move.to.charCodeAt(0) - 97;
+  const homeRank = move.color === 'w' ? 6 : 1;
+  let before;
+  for (const [df, dr] of DIAG) {
+    const neighborRank = rank + dr;
+    const neighborFile = file + df;
+    if (neighborRank === homeRank || !isPawnAt(board, neighborRank, neighborFile, move.color)) continue;
+    before ??= new Chess(move.before).board();
+    if (!hasPawnChainLink(before, neighborRank, neighborFile, move.color)) return true;
+  }
+  return false;
+}
+
+function pawnChainExplanation(board, move) {
+  if (!createsPawnChain(board, move)) return '';
+  if (detectSavesPiece(move.before, move.lan, { includePawns: true })) return 'This moves the pawn out of danger.';
+  return 'This creates a pawn chain, linked pawns that form a strong structure.';
+}
+
+function opensBackRankBishop(board, move) {
+  const rank = move.color === 'w' ? 6 : 1;
+  const step = move.color === 'w' ? -1 : 1;
+  if (move.piece !== 'p' || move.captured || 8 - Number(move.from[1]) !== rank) return false;
+  const file = move.from.charCodeAt(0) - 97;
+  return [-1, 1].some((df) => {
+    const bishop = board[rank - step][file - df];
+    return bishop?.type === 'b' && bishop.color === move.color;
+  });
+}
+
 /** Classify what a pawn push challenges: 'chain' (enemy pawn supported by/supporting another pawn), 'center' (d/e pawn), or 'pawn'. */
 function classifyPawnChallenge(board, m) {
   if (m.piece !== 'p') return null;
@@ -1500,21 +1548,9 @@ function classifyPawnChallenge(board, m) {
   for (const df of [-1, 1]) {
     const tf = f + df;
     if (tf < 0 || tf > 7) continue;
-    const sq = board[targetRankIdx][tf];
-    if (sq && sq.type === 'p' && sq.color === opp) {
-      // Check if this enemy pawn is part of a pawn chain (diagonally linked to another enemy pawn)
-      for (const dr of [-1, 1]) {
-        const cr = targetRankIdx + dr;
-        if (cr < 0 || cr > 7) continue;
-        for (const cdf of [-1, 1]) {
-          const cf = tf + cdf;
-          if (cf < 0 || cf > 7) continue;
-          const adj = board[cr][cf];
-          if (adj && adj.type === 'p' && adj.color === opp) return 'chain';
-        }
-      }
-      foundFile = tf;
-    }
+    if (!isPawnAt(board, targetRankIdx, tf, opp)) continue;
+    if (hasPawnChainLink(board, targetRankIdx, tf, opp)) return 'chain';
+    foundFile = tf;
   }
   if (foundFile < 0) return null;
   return (foundFile === 3 || foundFile === 4) ? 'center' : 'pawn';
@@ -1552,6 +1588,7 @@ function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prev
     } else if (m.piece === 'p') {
       const target = detectPieceAttack(fenBefore, uci);
       if (target) lead = `Challenges the ${target}`;
+      else if (createsPawnChain(board, m)) lead = 'Creates a pawn chain';
       else if ('cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Fights for the center';
       else if (supportsCentralPawn(board, m)) lead = 'Supports the center';
       else if (preparesFianchetto(board, m)) lead = 'Prepares to fianchetto the bishop';
@@ -1678,6 +1715,10 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
         ? `This develops the ${NAMES[m.piece]} toward the center.`
         : `This develops the ${NAMES[m.piece]}.`;
     }
+    if (safe) {
+      const chain = pawnChainExplanation(board, m);
+      if (chain) return chain;
+    }
     if (ply <= 20 && m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1]) && safe) {
       return 'This fights for the center.';
     }
@@ -1709,6 +1750,10 @@ function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, reply
         && !isHangingAfter(chess, move.to)) return 'This pushes the passed pawn.';
       if (move.piece === 'r' && move.from[0] !== move.to[0] && isCompletelyOpenFile(chess.board(), move.to.charCodeAt(0) - 97)
         && !isHangingAfter(chess, move.to)) return 'This brings the rook to an open file.';
+      if (move.piece === 'p' && !isHangingAfter(chess, move.to)) {
+        const chain = pawnChainExplanation(chess.board(), move);
+        if (chain) return chain;
+      }
       const pressure = detectAddsAttacker(fenBefore, uci);
       return pressure ? `This adds an attacker on the ${pressure}.` : '';
     }
