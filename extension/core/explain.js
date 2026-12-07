@@ -234,6 +234,178 @@ export function detectFreeCapture(fen, uci, { includePawns = false } = {}) {
   } catch { return null; }
 }
 
+/** Detect if a forced mate (<= 3 moves) is a back-rank checkmate (king boxed behind own pawns). */
+function isBackRankMate(fenAfter, replyUci, replyScore, moverColor) {
+  if (!fenAfter || !replyScore || !('mate' in replyScore) || replyScore.mate <= 0 || replyScore.mate > 3) return false;
+  try {
+    const c = new Chess(fenAfter);
+    const board = c.board();
+    const backR = moverColor === 'w' ? 7 : 0;
+    const frontR = moverColor === 'w' ? 6 : 1;
+    let kf = -1;
+    for (let f = 0; f < 8; f++) {
+      const sq = board[backR][f];
+      if (sq && sq.type === 'k' && sq.color === moverColor) { kf = f; break; }
+    }
+    if (kf < 0) return false;
+    // King must have no empty escape square directly in front of it, with >= 2 friendly pawns blocking
+    let pawns = 0;
+    for (let df = -1; df <= 1; df++) {
+      const f = kf + df;
+      if (f < 0 || f > 7) continue;
+      const sq = board[frontR][f];
+      if (!sq) return false;
+      if (sq.type === 'p' && sq.color === moverColor) pawns++;
+    }
+    if (pawns < 2) return false;
+    if (replyUci) {
+      const m = c.move(toMoveObj(replyUci));
+      if (m && (m.piece === 'r' || m.piece === 'q') && Number(m.to[1]) === (moverColor === 'w' ? 1 : 8)) {
+        return true;
+      }
+    }
+    return replyScore.mate === 1;
+  } catch { return false; }
+}
+
+/** Detect if playing `uci` on `fen` traps an attacked enemy non-pawn piece (zero safe escapes). */
+export function detectTrappedPiece(fen, uci) {
+  if (!fen || !uci) return null;
+  try {
+    const chess = new Chess(fen);
+    const m = chess.move(toMoveObj(uci));
+    if (!m || isHangingAfter(chess, m.to)) return null;
+    // Find enemy non-pawn pieces directly attacked by the moved piece on `m.to`
+    const f = chess.fen().split(' ');
+    f[1] = m.color;
+    f[3] = '-';
+    const probe = new Chess(f.join(' '));
+    const attacked = probe.moves({ square: m.to, verbose: true })
+      .filter((x) => x.captured && x.captured !== 'p' && x.captured !== 'k');
+    if (!attacked.length) return null;
+    const oppColor = m.color === 'w' ? 'b' : 'w';
+    for (const att of attacked) {
+      const targetSq = att.to;
+      const targetType = att.captured;
+      // Only consider pieces threatened profitably (attacker < target) or undefended
+      if (VAL[m.piece] >= VAL[targetType] && isDefendedBySide(chess.fen(), targetSq, oppColor)) continue;
+      const escapes = chess.moves({ square: targetSq, verbose: true });
+      const hasSafeEscape = escapes.some((esc) => {
+        // Capturing an equal/higher-value piece counts as escaping
+        if (esc.captured && VAL[esc.captured] >= VAL[targetType]) return true;
+        const c2 = new Chess(chess.fen());
+        const em = c2.move({ from: esc.from, to: esc.to, promotion: esc.promotion });
+        return em && !isHangingAfter(c2, em.to);
+      });
+      if (!hasSafeEscape && escapes.length <= 4) return NAMES[targetType];
+    }
+    return null;
+  } catch { return null; }
+}
+
+/** True if moving `uci` abandoned the sole defense of the piece captured by `replyUci`. */
+function detectAbandonedDefender(fenBefore, uci, replyUci, me) {
+  if (!fenBefore || !uci || !replyUci) return null;
+  try {
+    const movedFrom = uci.slice(0, 2);
+    const targetSq = replyUci.slice(2, 4);
+    if (movedFrom === targetSq) return null;
+    const before = new Chess(fenBefore);
+    const movedPiece = before.get(movedFrom);
+    if (!movedPiece || movedPiece.color !== me || movedPiece.type === 'k') return null;
+    // Check that `targetSq` was defended before `uci`
+    const c = new Chess(fenBefore);
+    const opp = me === 'w' ? 'b' : 'w';
+    const f = fenBefore.split(' ');
+    f[1] = opp;
+    f[3] = '-';
+    const probe = new Chess(f.join(' '));
+    const cap = probe.moves({ verbose: true }).find((x) => x.to === targetSq && x.captured);
+    if (cap) {
+      probe.move({ from: cap.from, to: cap.to, promotion: cap.promotion });
+      if (probe.moves({ verbose: true }).some((x) => x.to === targetSq && x.captured)) {
+        return NAMES[movedPiece.type];
+      }
+    }
+    // Or `movedFrom` was guarding `targetSq` against a newly opened capture
+    const b2 = new Chess(fenBefore);
+    const friendly = b2.moves({ square: movedFrom, verbose: true });
+    if (friendly.length >= 0 && isDefendedBySide(fenBefore, targetSq, me)) {
+      // Confirm `movedFrom` actually had line-of-sight/control of `targetSq` by checking if removing it undefends `targetSq`
+      const targetPiece = before.get(targetSq);
+      if (targetPiece && targetPiece.color === me) {
+        const test = new Chess(fenBefore);
+        test.remove(movedFrom);
+        if (!isDefendedBySide(test.fen(), targetSq, me)) return NAMES[movedPiece.type];
+      }
+    }
+    return null;
+  } catch { return null; }
+}
+
+/** True if a knight lands on an outpost (ranks 4-6, c-f files, pawn-defended, no enemy pawns can attack it). */
+function isKnightOutpost(board, m) {
+  if (m.piece !== 'n') return false;
+  const rank = Number(m.to[1]);
+  if (m.color === 'w' ? (rank < 4 || rank > 6) : (rank < 3 || rank > 5)) return false;
+  if (!'cdef'.includes(m.to[0])) return false;
+  if (!isDefendedByPawn(board, m.to, m.color)) return false;
+  const f = m.to.charCodeAt(0) - 97;
+  const rIdx = 8 - rank;
+  const step = m.color === 'w' ? -1 : 1;
+  for (let r = rIdx + step; r >= 0 && r < 8; r += step) {
+    for (const df of [-1, 1]) {
+      const af = f + df;
+      if (af < 0 || af > 7) continue;
+      const sq = board[r][af];
+      if (sq && sq.type === 'p' && sq.color !== m.color) return false;
+    }
+  }
+  return true;
+}
+
+/** Detect if `bestUci` prevented a concrete threat that `replyUci` creates after the played move. */
+function detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci) {
+  if (!fenBefore || !fenAfter || !bestUci || !replyUci) return '';
+  try {
+    const cBest = new Chess(fenBefore);
+    if (!cBest.move(toMoveObj(bestUci))) return '';
+    const fenBest = cBest.fen();
+    const replyStillLegal = (fen) => {
+      try {
+        const c = new Chess(fen);
+        return Boolean(c.move(toMoveObj(replyUci)));
+      } catch { return false; }
+    };
+    const stillWorks = replyStillLegal(fenBest);
+
+    if (detectFork(fenAfter, replyUci) && (!stillWorks || !detectFork(fenBest, replyUci))) {
+      return 'Preventing the fork was better.';
+    }
+    const ps = detectPinOrSkewer(fenAfter, replyUci);
+    if (ps && (!stillWorks || !detectPinOrSkewer(fenBest, replyUci))) {
+      return `Preventing the ${ps.kind} was better.`;
+    }
+    if (detectMateThreat(fenAfter, replyUci) && (!stillWorks || !detectMateThreat(fenBest, replyUci))) {
+      return 'Preventing the checkmate threat was better.';
+    }
+    const target = detectPieceAttack(fenAfter, replyUci);
+    if (target && (!stillWorks || detectPieceAttack(fenBest, replyUci) !== target)) {
+      return `Preventing the attack on the ${target} was better.`;
+    }
+    const cRep = new Chess(fenAfter);
+    const rm = cRep.move(toMoveObj(replyUci));
+    if (rm && cRep.inCheck() && !isHangingAfter(cRep, rm.to)) {
+      const cRepBest = new Chess(fenBest);
+      const rm2 = stillWorks ? cRepBest.move(toMoveObj(replyUci)) : null;
+      if (!rm2 || !cRepBest.inCheck() || isHangingAfter(cRepBest, rm2.to)) {
+        return 'Preventing the check was better.';
+      }
+    }
+    return '';
+  } catch { return ''; }
+}
+
 /** Detect if playing `uci` on `fen` newly creates a direct mate-in-1 threat. */
 function detectMateThreat(fen, uci) {
   if (!fen || !uci) return false;
@@ -562,6 +734,9 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     if (m.piece === 'r' && m.from[1] !== m.to[1] && '3456'.includes(m.to[1])) {
       return 'Activating the rook was better.';
     }
+    if (isKnightOutpost(board, m)) {
+      return 'Placing the knight on an outpost was better.';
+    }
     if (m.piece === 'k') {
       return endgame ? 'Activating the king was better.' : 'Moving the king to safety was better.';
     }
@@ -614,6 +789,8 @@ function explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me) {
   if (disc) return disc.kind === 'check' ? 'This misses a discovered check.' : `This misses a discovered attack on the ${disc.target}.`;
   const free = detectFreeCapture(fenBefore, bestUci, { includePawns: true });
   if (free) return `This misses a free ${free}.`;
+  const trapped = detectTrappedPiece(fenBefore, bestUci);
+  if (trapped) return `This misses a chance to trap the ${trapped}.`;
   if (detectMateThreat(fenBefore, bestUci)) return 'This misses a checkmate threat.';
   const won = detectWonMaterialInPv(fenBefore, bestPv, me);
   if (won) return `This misses a chance to win ${won}.`;
@@ -683,6 +860,7 @@ export function explainMove({
   const isPunish = label === 'blunder' || (label === 'mistake' && tacticalError);
   if (isPunish) {
     if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
+      if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return 'This allows a back-rank checkmate.';
       return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
     }
     if (replyUci) {
@@ -693,7 +871,12 @@ export function explainMove({
       const disc = detectDiscoveredAttack(fenAfter, replyUci);
       if (disc) return disc.kind === 'check' ? 'This allows a discovered check.' : `This allows a discovered attack on the ${disc.target}.`;
       const free = detectFreeCapture(fenAfter, replyUci);
-      if (free) return `This leaves a ${free} hanging.`;
+      if (free) {
+        const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
+        return abandoned ? `Moving the ${abandoned} leaves the ${free} undefended.` : `This leaves a ${free} hanging.`;
+      }
+      const trapped = detectTrappedPiece(fenAfter, replyUci);
+      if (trapped) return `This allows the ${trapped} to be trapped.`;
       if (detectMateThreat(fenAfter, replyUci)) return 'This allows a checkmate threat.';
       const lost = detectLostPieceInPv(fenBefore, fenAfter, replyPv, me);
       if (lost) return `This gives away ${lost}.`;
@@ -707,12 +890,15 @@ export function explainMove({
   // Green arrow: Miss, non-tactical Mistake, Inaccuracy -> explain `bestUci`
   if (label === 'miss' || label === 'mistake' || label === 'inaccuracy') {
     if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
+      if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return 'This allows a back-rank checkmate.';
       return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
     }
     const tactic = explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me);
     if (tactic) return tactic;
     const action = explainBetterMoveAction(fenBefore, bestUci, bestScore, ply);
     if (action) return action;
+    const proph = detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci);
+    if (proph) return proph;
     return outcomeFallback(label, false, bestScore, playedScore);
   }
 

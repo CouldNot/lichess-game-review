@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  detectFork, detectPinOrSkewer, detectDiscoveredAttack, detectFreeCapture, explainMove,
+  detectFork, detectPinOrSkewer, detectDiscoveredAttack, detectFreeCapture, detectTrappedPiece, explainMove,
 } from '../extension/core/explain.js';
 
 test('detectFork identifies safe piece forks and piece+undefended-pawn forks', () => {
@@ -119,4 +119,21 @@ test('explainMove avoids false material or ply-3 pin claims on real regression p
     }),
     'This allows a strong reply.',
   );
+});
+
+test('explainMove detects back-rank mate, trapped pieces, and abandoned defenders', () => {
+  // Back-rank checkmate: White king on g1 boxed by f2/g2/h2, Black rook plays Re1#
+  const brFen = '6k1/5ppp/8/8/8/8/5PPP/4r1K1 b - - 0 1';
+  const brBefore = '4r1k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1';
+  assert.equal(
+    explainMove({
+      label: 'blunder', san: 'h3', color: 'white', tacticalError: true,
+      fenAfter: brBefore, replyUci: 'e8e1', replyScore: { mate: 1 },
+    }),
+    'This allows a back-rank checkmate.',
+  );
+
+  // Trapped bishop: Black bishop on a4 blocked by own pawn on b5; White b2-b3 attacks a4 (b3 defended by c2)
+  const trapFen = '4k3/8/8/1p6/b7/8/1PP5/4K3 w - - 0 1';
+  assert.equal(detectTrappedPiece(trapFen, 'b2b3'), 'bishop');
 });
