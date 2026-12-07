@@ -705,3 +705,33 @@ test('an error can give the opponent a pawn win by uncovering a relative pin', (
   assert.equal(explainMove({ label: 'blunder', san: 'Qc2', uci: 'b3c2', color: 'white',
     fenBefore, fenAfter, replyUci: 'c6d4' }), 'This allows the opponent to win material because the pawn is pinned.');
 });
+
+test('added pressure on a pinned piece can win material in the continuation', () => {
+  const fenBefore = 'r1bqkb1r/pp3ppp/2n2p2/1Bp5/3P4/2P5/PP3PPP/R1BQK1NR w KQkq - 2 8';
+  const replyPv = ['a7a6', 'b5a4', 'b7b5', 'd5c6', 'b5a4', 'd1a4'];
+  const move = { ply: 15, label: 'best', san: 'd5', uci: 'd4d5', color: 'white', fenBefore };
+  assert.equal(explainMove({ ...move, replyPv }), 'Threatening that pinned piece is going to win material.');
+  assert.equal(explainMove({ ...move, replyPv: replyPv.slice(0, 3) }),
+    'This adds pressure to the pinned knight.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv,
+    fenBefore: 'r1bq1b1r/ppk2ppp/2n2p2/1Bp5/3P4/2P5/PP3PPP/R1BQK1NR w KQ - 2 8' }), /pinned/);
+
+  const error = {
+    ply: 14, label: 'mistake', san: 'Nc6', uci: 'b8c6', color: 'black', bestUci: 'c8d7', replyUci: 'd4d5',
+    fenBefore: 'rnbqkb1r/pp3ppp/5p2/1Bp5/3P4/2P5/PP3PPP/R1BQK1NR b KQkq - 1 7',
+    fenAfter: fenBefore, replyPv: ['d4d5', ...replyPv],
+  };
+  assert.equal(explainMove(error),
+    'Blocking the check a different way was better. This permits the opponent to win material by adding pressure to a pinned piece.');
+  assert.doesNotMatch(explainMove({ ...error, replyPv: error.replyPv.slice(0, 4) }), /win material/);
+});
+
+test('a recommended move can pressure a pinned pawn without forcing a material win', () => {
+  const pinned = 'r1b2kr1/ppp1qp2/2np3p/2bBp1p1/4P3/P2P2BP/1PP2PPN/R2Q1RK1 b - - 4 14';
+  const unpinned = pinned.replace('R2Q1RK1', 'R2Q1R1K');
+  const move = { ply: 28, label: 'best', san: 'Qf6', uci: 'e7f6', color: 'black', replyPv: ['g1h1'] };
+  assert.equal(explainMove({ ...move, fenBefore: pinned }), 'The pawn comes under even more pressure now.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: unpinned }), /pinned|even more pressure/);
+  assert.equal(explainMove({ ...move, fenBefore: pinned, label: 'inaccuracy', san: 'Be6', uci: 'c8e6',
+    bestUci: 'e7f6' }), 'The better move was to add pressure to a pinned pawn.');
+});

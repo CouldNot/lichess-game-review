@@ -767,63 +767,18 @@ function isCompletelyOpenFile(board, file) {
   return true;
 }
 
-/** Count how many pieces of `sideColor` geometrically attack `sq` on `board`. */
-function countAttackers(board, sq, sideColor) {
-  const f0 = sq.charCodeAt(0) - 97;
-  const r0 = 8 - Number(sq[1]);
-  let count = 0;
-  const pr = sideColor === 'w' ? r0 + 1 : r0 - 1;
-  if (pr >= 0 && pr <= 7) {
-    for (const df of [-1, 1]) {
-      const pf = f0 + df;
-      if (pf >= 0 && pf <= 7) {
-        const p = board[pr][pf];
-        if (p && p.color === sideColor && p.type === 'p') count++;
-      }
-    }
-  }
-  for (const [df, dr] of [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]]) {
-    const f = f0 + df, r = r0 + dr;
-    if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
-      const p = board[r][f];
-      if (p && p.color === sideColor && p.type === 'n') count++;
-    }
-  }
-  for (let df = -1; df <= 1; df++) {
-    for (let dr = -1; dr <= 1; dr++) {
-      if (df === 0 && dr === 0) continue;
-      const f = f0 + df, r = r0 + dr;
-      if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
-        const p = board[r][f];
-        if (p && p.color === sideColor && p.type === 'k') count++;
-      }
-    }
-  }
-  for (const [df, dr] of DIAG) {
-    for (let step = 1; step < 8; step++) {
-      const f = f0 + df * step, r = r0 + dr * step;
-      if (f < 0 || f > 7 || r < 0 || r > 7) break;
-      const p = board[r][f];
-      if (!p) continue;
-      if (p.color === sideColor && (p.type === 'b' || p.type === 'q')) count++;
-      break;
-    }
-  }
-  for (const [df, dr] of ORTH) {
-    for (let step = 1; step < 8; step++) {
-      const f = f0 + df * step, r = r0 + dr * step;
-      if (f < 0 || f > 7 || r < 0 || r > 7) break;
-      const p = board[r][f];
-      if (!p) continue;
-      if (p.color === sideColor && (p.type === 'r' || p.type === 'q')) count++;
-      break;
-    }
-  }
-  return count;
+function isPinnedToKing(board, targetSq, pinnerSq, color) {
+  const file = targetSq.charCodeAt(0) - 97;
+  const rank = 8 - Number(targetSq[1]);
+  const pinnerFile = pinnerSq.charCodeAt(0) - 97;
+  const pinnerRank = 8 - Number(pinnerSq[1]);
+  if (!RAYS[board[pinnerRank][pinnerFile].type]) return false;
+  const rear = firstPieceAlongRay(board, file, rank, Math.sign(file - pinnerFile), Math.sign(rank - pinnerRank));
+  return rear?.piece.type === 'k' && rear.piece.color !== color;
 }
 
-/** Detect if a safe non-capture move adds a 2nd+ attacker onto an already-attacked enemy target. */
-function detectAddsAttacker(fenBefore, uci) {
+/** Find a safe move that adds an attacker, preferring pressure on an already pinned target. */
+function detectAddedPressure(fenBefore, uci) {
   if (!fenBefore || !uci) return null;
   try {
     const before = new Chess(fenBefore);
@@ -839,14 +794,56 @@ function detectAddsAttacker(fenBefore, uci) {
     const caps = probe.moves({ square: m.to, verbose: true })
       .filter((x) => x.captured && x.captured !== 'k');
     caps.sort((a, b) => VAL[b.captured] - VAL[a.captured]);
+    let first;
     for (const c of caps) {
-      const attBefore = countAttackers(beforeBoard, c.to, m.color);
-      if (attBefore < 1) continue;
-      const attAfter = countAttackers(afterBoard, c.to, m.color);
-      if (attAfter > attBefore) return NAMES[c.captured];
+      const attBefore = before.attackers(c.to, m.color);
+      const attAfter = after.attackers(c.to, m.color);
+      if (!attBefore.length || attAfter.length <= attBefore.length) continue;
+      const pressure = { piece: NAMES[c.captured], targetSq: c.to, attackerSq: m.to, color: m.color, fenAfter: after.fen() };
+      if (!attBefore.includes(m.from) && attBefore.some((sq) =>
+        isPinnedToKing(beforeBoard, c.to, sq, m.color)
+        && attAfter.includes(sq) && isPinnedToKing(afterBoard, c.to, sq, m.color))) {
+        return { ...pressure, pinned: true };
+      }
+      first ??= pressure;
     }
-    return null;
+    return first ?? null;
   } catch { return null; }
+}
+
+function addsPressureToPinnedTarget(fen, uci, targetSq) {
+  const pressure = detectAddedPressure(fen, uci);
+  return Boolean(pressure?.pinned && pressure.targetSq === targetSq);
+}
+
+function pinnedPressureWinsMaterial(pressure, continuation) {
+  if (!pressure?.pinned || !continuation?.length) return false;
+  const line = pvNetMaterialChange(pressure.fenAfter, continuation, pressure.color, {
+    targetSq: pressure.targetSq, sliderSq: pressure.attackerSq,
+  });
+  return Boolean(line?.settledTargetCapture && line.netDelta > 0);
+}
+
+function explainPinnedPressure(pressure, continuation) {
+  if (pinnedPressureWinsMaterial(pressure, continuation)) return 'Threatening that pinned piece is going to win material.';
+  return pressure.piece === 'pawn'
+    ? 'The pawn comes under even more pressure now.'
+    : `This adds pressure to the pinned ${pressure.piece}.`;
+}
+
+function moveOnBoard(fen, uci) {
+  try {
+    return new Chess(fen).move(toMoveObj(uci));
+  } catch { return null; }
+}
+
+function replyWinningPinnedPressure(fenAfter, replyUci, replyPv) {
+  if (!replyUci || replyPv?.[0] !== replyUci) return null;
+  const attackerSq = replyUci.slice(2, 4);
+  const continuation = replyPv.slice(1, MATERIAL.plies + 1);
+  if (!continuation.some((move) => move.startsWith(attackerSq))) return null;
+  const pressure = detectAddedPressure(fenAfter, replyUci);
+  return pinnedPressureWinsMaterial(pressure, continuation) ? pressure : null;
 }
 
 /** Detect an in-between move (zwischenzug) or counterthreat instead of retreating/recapturing. */
@@ -1340,12 +1337,16 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (m.captured && m.captured !== 'p' && VAL[m.captured] >= VAL[m.piece] && bestCp != null && bestCp >= 200) {
       return 'Simplifying the position was better.';
     }
+    const pressure = detectAddedPressure(fenBefore, bestUci);
+    if (pressure?.pinned && !addsPressureToPinnedTarget(fenBefore, uci, pressure.targetSq)) {
+      const target = pressure.piece === 'pawn' ? 'pawn' : 'piece';
+      return `The better move was to add pressure to a pinned ${target}.`;
+    }
     const target = detectPieceAttack(fenBefore, bestUci);
     if (target && detectPieceAttack(fenBefore, uci) !== target) {
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
-    const addedAtt = detectAddsAttacker(fenBefore, bestUci);
-    if (addedAtt) return `Adding an attacker on the ${addedAtt} was better.`;
+    if (pressure) return `Adding an attacker on the ${pressure.piece} was better.`;
     if (c.inCheck() && safe && !playedInCheck) return 'Giving check was better.';
     if (m.captured === 'p' && !played?.captured) {
       return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
@@ -1741,6 +1742,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (ps) return `This creates a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'This delivers a discovered check.' : `This creates a discovered attack on the ${disc.target}.`;
+    const pressure = detectAddedPressure(fenBefore, uci);
+    if (pressure?.pinned) return explainPinnedPressure(pressure, replyPv);
     const trapped = detectTrappedPiece(fenBefore, uci);
     if (trapped) return `This traps the ${trapped}.`;
     const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
@@ -1806,8 +1809,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (attTarget) return `This attacks the ${attTarget}.`;
     const freePawn = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
     if (freePawn === 'pawn') return 'This captures a free pawn.';
-    const addedAtt = detectAddsAttacker(fenBefore, uci);
-    if (addedAtt) return `This adds an attacker on the ${addedAtt}.`;
+    if (pressure) return `This adds an attacker on the ${pressure.piece}.`;
     if (safe && pieceMobilityGain(fenBefore, uci) >= 3) {
       return `This moves the ${NAMES[m.piece]} to a more active square.`;
     }
@@ -1815,7 +1817,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
   } catch { return ''; }
 }
 
-function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me }) {
+function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me, pressure }) {
   if (!fenBefore || !uci) return '';
   if (detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'This defends the attacked pawn.';
   try {
@@ -1831,8 +1833,7 @@ function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, reply
         const chain = pawnChainExplanation(chess.board(), move);
         if (chain) return chain;
       }
-      const pressure = detectAddsAttacker(fenBefore, uci);
-      return pressure ? `This adds an attacker on the ${pressure}.` : '';
+      return pressure ? `This adds an attacker on the ${pressure.piece}.` : '';
     }
     if (createsPassedPawn(before, chess.board(), move) && !isHangingAfter(chess, move.to)) {
       return 'This creates a passed pawn.';
@@ -1912,6 +1913,8 @@ export function explainMove({
     if (ps) return `Great ${ps.kind} on the ${ps.front} and ${ps.back}!`;
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'Great discovered check!' : `Great discovered attack on the ${disc.target}!`;
+    const pressure = detectAddedPressure(fenBefore, uci);
+    if (pressure?.pinned) return explainPinnedPressure(pressure, replyPv);
     const trapped = detectTrappedPiece(fenBefore, uci);
     if (trapped) return `Great move! Traps the ${trapped}!`;
     const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
@@ -1943,7 +1946,7 @@ export function explainMove({
     if (offersEqualExchange(fenBefore, uci)) return 'This offers to exchange pieces of equal value.';
     const block = blocksAttackOn(fenBefore, uci);
     if (block) return `This blocks an attack on a ${block.piece}.`;
-    const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me });
+    const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me, pressure });
     if (followUp) return followUp;
     if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';
     return 'Only move that holds the position.';
@@ -1988,6 +1991,9 @@ export function explainMove({
           if (detectIgnoredHangingPiece(fenBefore, uci, replyUci, me)) return `This ignores the threat on the ${free}.`;
           return explainAlso(`This leaves a ${free} hanging.`);
         }
+      }
+      if (replyWinningPinnedPressure(fenAfter, replyUci, replyPv)) {
+        return explainAlso('This permits the opponent to win material by adding pressure to a pinned piece.');
       }
       const trapped = detectTrappedPiece(fenAfter, replyUci);
       if (trapped) return `This allows the ${trapped} to be trapped.`;
@@ -2037,6 +2043,14 @@ export function explainMove({
       if (hanging) {
         const danger = 'This move places the ' + hanging + ' on an unsafe square.';
         return action ? danger + ' ' + action : danger;
+      }
+    }
+    const pressure = replyWinningPinnedPressure(fenAfter, replyUci, replyPv);
+    if (pressure && fenBefore && bestUci) {
+      const best = moveOnBoard(fenBefore, bestUci);
+      if (best && !addsPressureToPinnedTarget(best.after, replyUci, pressure.targetSq)) {
+        const reason = 'This permits the opponent to win material by adding pressure to a pinned piece.';
+        return action ? action + ' ' + reason : reason;
       }
     }
     if (action) return action;
