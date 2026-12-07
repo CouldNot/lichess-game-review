@@ -17,7 +17,7 @@ Group wording variants by their underlying condition, move or reply, motif, and 
 
 ## Evidence and commands
 
-- Controlled observations belong in [coach-contrasts.jsonl](coach-contrasts.jsonl). Replay with `node calibration/replay-coach-contrasts.mjs calibration/coach-contrasts.jsonl [candidate-directory]`.
+- Controlled observations belong in [coach-contrasts.jsonl](coach-contrasts.jsonl). Replay with `node calibration/replay-coach-contrasts.mjs calibration/coach-contrasts.jsonl [candidate-directory] [--aligned]`.
 - Store fresh natural reviews in `chesscom-coach-extra.jsonl`. Use one record per unique game with `url`, `engine`, full `sans` or `pgn`, and `keyMoments` containing `ply`, `san`, `label`, `eval`, `coachTitle`, `coachText`, and `bestMove` when shown.
 - For a fast development check, run `node --test test/explain.test.mjs` or `npm run bench:coach -- --focus=<development-or-extra-game-id> --diff`. Use `--cache-missing` when an observation needs a local Stockfish evaluation.
 - For broader regression checks, use `npm run bench:coach -- --diff --html` or replay the same saved coach inputs through the candidate. `--export-judge` and `--score-judge` support the historical semantic scorecard. The scorecard supplements direct evidence about rule decisions.

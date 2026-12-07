@@ -1,17 +1,28 @@
 // Compare observed Chess.com choices with the local extension on controlled positions.
-// Usage: node calibration/replay-coach-contrasts.mjs <cases.jsonl> [candidate-directory]
+// Usage: node calibration/replay-coach-contrasts.mjs <cases.jsonl> [candidate-directory] [--aligned]
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Chess } from '../extension/vendor/chess.js';
+import { negate } from '../extension/core/winprob.js';
 import { createNodePool } from '../test/node-engine.mjs';
 
-const [file, directory = '.'] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const [file, directory = '.'] = args.filter((arg) => arg !== '--aligned');
+const align = args.includes('--aligned');
 if (!file) throw new Error('Pass a JSONL file containing fenBefore, san, and the observed review');
 const root = path.resolve(directory);
 const load = (file) => import(pathToFileURL(path.join(root, file)));
 const { labelPlies, classificationInput, newSacrifice } = await load('extension/core/analyze.js');
 const { CONFIG_VERSION, MATERIAL } = await load('extension/core/config.js');
+const { explainMove } = await load('extension/core/explain.js');
+
+function follow(fen, san) {
+  if (!san) return null;
+  const chess = new Chess(fen);
+  const move = chess.move(san);
+  return { uci: move.lan, fen: chess.fen(), mate: chess.isCheckmate(), draw: chess.isDraw() };
+}
 
 const cases = (await fs.readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 if (!cases.length) throw new Error('The input must contain at least one position');
@@ -28,14 +39,44 @@ const positions = cases.map(({ fenBefore, san, ply = 1 }) => {
     sacrifice: chess.isGameOver() ? 0 : newSacrifice(fenBefore, fenAfter, move, MATERIAL.values[move.captured] ?? 0),
   };
 });
-const fens = [...new Set(positions.flatMap((p) => [p.fenBefore, p.fenAfter]))];
+const branches = align ? cases.map(({ bestMove, replySan }, i) => ({
+  best: follow(positions[i].fenBefore, bestMove),
+  reply: follow(positions[i].fenAfter, replySan),
+})) : [];
+const fens = [...new Set(positions.flatMap((p, i) => [
+  p.fenBefore, p.fenAfter, branches[i]?.best?.fen, branches[i]?.reply?.fen,
+]).filter(Boolean))];
 const engine = await createNodePool(Math.min(fens.length, 4));
 try {
   const evals = await engine.evaluate(fens);
+  const continuation = (branch, fallback) => {
+    if (!branch) return fallback;
+    const line = evals.get(branch.fen)?.[0];
+    const score = branch.mate ? { mate: 1 } : branch.draw ? { cp: 0 } : line ? negate(line.score) : null;
+    return { uci: branch.uci, score, pv: [branch.uci, ...(line?.pv ?? [])] };
+  };
   for (const [i, position] of positions.entries()) {
-    const { bestSan, replySan, label, explanation } = labelPlies(classificationInput([position], evals))[0];
+    const input = classificationInput([position], evals)[0];
+    const { bestSan, replySan, label, explanation, tacticalError } = labelPlies([input])[0];
     const { fenBefore, san, ...reference } = cases[i];
-    console.log(JSON.stringify({ fenBefore, san, reference, local: { version: CONFIG_VERSION, bestSan, replySan, label, explanation } }));
+    const local = { version: CONFIG_VERSION, bestSan, replySan, label, explanation };
+    const branch = branches[i];
+    const output = { fenBefore, san, reference, local };
+    if (branch && (branch.best || branch.reply)) {
+      const best = continuation(branch.best, input.best);
+      const reply = continuation(branch.reply, { uci: input.reply, score: input.replyScore, pv: input.replyPv });
+      output.aligned = {
+        bestSan: reference.bestMove ?? bestSan,
+        replySan: reference.replySan ?? replySan,
+        label: reference.label,
+        explanation: explainMove({ ...position, label: reference.label, keyMoment: true,
+          tacticalError: Boolean(branch.reply) || (!branch.best && tacticalError),
+          bestUci: best?.uci, bestScore: best?.score, bestPv: best?.pv,
+          playedScore: input.played, secondScore: input.second?.score,
+          replyUci: reply.uci, replyScore: reply.score, replyPv: reply.pv }),
+      };
+    }
+    console.log(JSON.stringify(output));
   }
 } finally {
   engine.terminate();
