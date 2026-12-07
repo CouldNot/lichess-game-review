@@ -268,8 +268,43 @@
     let myColor = null;
     let lastMeta = null;
     let lastReview = null;
+    let spinTimer = null;
+    const SPIN_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];
 
-    const remove = () => { host.remove(); document.removeEventListener('keydown', onKey); };
+    const stopSpin = () => {
+      if (spinTimer != null) { clearInterval(spinTimer); spinTimer = null; }
+    };
+
+    function startSpin() {
+      stopSpin();
+      const tiles = $('.tiles');
+      tiles.innerHTML = '';
+      const slots = [0, 2, 4].map((offset) => {
+        const tile = document.createElement('div');
+        tile.className = 'tile spinning';
+        const icon = document.createElement('span');
+        icon.className = 'icon';
+        tile.append(icon);
+        tiles.append(tile);
+        return { icon, idx: offset };
+      });
+      const renderSlots = () => {
+        for (const s of slots) {
+          const l = LABELS[SPIN_ORDER[s.idx % SPIN_ORDER.length]];
+          s.icon.style.background = l.color;
+          if (l.svg) s.icon.innerHTML = l.svg;
+          else s.icon.textContent = l.glyph;
+          s.icon.classList.remove('flip');
+          void s.icon.offsetWidth;
+          s.icon.classList.add('flip');
+          s.idx++;
+        }
+      };
+      renderSlots();
+      spinTimer = setInterval(renderSlots, 240);
+    }
+
+    const remove = () => { stopSpin(); host.remove(); document.removeEventListener('keydown', onKey); };
     const dismiss = () => { remove(); if (!isAnalysisPage()) showPill(); };
     const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
     $('.close').addEventListener('click', dismiss);
@@ -311,6 +346,7 @@
           $('.rating .diff').textContent = me.ratingDiff == null ? '' : diff >= 0 ? `+${diff}` : `−${-diff}`;
           $('.rating .diff').classList.toggle('neg', diff < 0);
         }
+        startSpin();
         $('.progress').hidden = false;
         backdrop.hidden = false;
         place();
@@ -322,6 +358,7 @@
         $('.pct').textContent = `${pct}%`;
       },
       setResult(review) {
+        stopSpin();
         lastReview = review;
         $('.progress').hidden = true;
         const counters = review.summary[myColor].popup;
@@ -330,20 +367,23 @@
         if (!counters.length) {
           tiles.innerHTML = '<p class="empty">No standout moves this time.</p>';
         }
-        for (const { label, count } of counters) {
+        counters.forEach(({ label, count }, idx) => {
           const l = LABELS[label];
           const tile = document.createElement('div');
-          tile.className = 'tile';
+          tile.className = 'tile settle';
+          tile.style.animationDelay = `${idx * 75}ms`;
           tile.dataset.label = label;
           tile.innerHTML = `<div class="top"><span class="icon" style="background:${l.color}">${l.svg || l.glyph}</span><span class="count"></span></div><span class="name" style="color:${l.color}"></span>`;
           tile.querySelector('.count').textContent = String(count);
           tile.querySelector('.name').textContent = l.name;
           tiles.append(tile);
-        }
+        });
         $('.review').disabled = false;
         backdrop.hidden = false;
       },
       setError(text) {
+        stopSpin();
+        $('.tiles').innerHTML = '';
         $('.progress').hidden = true;
         $('.error').hidden = false;
         $('.error').textContent = text;
@@ -357,7 +397,7 @@
     :host { all: initial; }
     .backdrop { position: fixed; inset: 0; z-index: 2147483000;
       display: flex; align-items: center; justify-content: center;
-      background: rgba(0, 0, 0, 0.35); }
+      background: transparent; }
     .backdrop[hidden] { display: none; }
     .card { position: relative; width: 344px; max-width: calc(100vw - 24px); box-sizing: border-box;
       padding: 22px 20px 18px; border-radius: 10px; text-align: center;
@@ -380,6 +420,19 @@
     .tiles { display: flex; gap: 8px; justify-content: center; min-height: 0; }
     .tile { flex: 1; max-width: 102px; padding: 11px 6px 9px; border-radius: 6px;
       background: #2f2c28; border: 1px solid #3a3733; }
+    .tile.spinning { display: flex; align-items: center; justify-content: center; min-height: 46px; }
+    .tile.spinning .icon { width: 28px; height: 28px; font-size: 14px; }
+    .tile.spinning .icon.flip { animation: lgr-spin .22s cubic-bezier(.22, 1, .36, 1); }
+    .tile.settle { animation: lgr-settle .3s cubic-bezier(.22, 1, .36, 1) both; }
+    @keyframes lgr-spin {
+      from { opacity: .45; transform: translateY(5px) scale(.86); }
+      to   { opacity: 1;   transform: translateY(0) scale(1); }
+    }
+    @keyframes lgr-settle {
+      from { opacity: 0; transform: translateY(6px) scale(.92); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .progress { margin-top: 10px; }
     .tile .top { display: flex; align-items: center; justify-content: center; gap: 6px; }
     .icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
       border-radius: 50%; color: #fff; font: 900 13px/1 system-ui, sans-serif; }
