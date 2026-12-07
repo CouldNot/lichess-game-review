@@ -250,17 +250,20 @@
     const root = host.attachShadow({ mode: 'open' });
     const isLight = detectLightTheme();
     root.innerHTML = `<style>${CSS_TEXT}</style>
-      <div class="card${isLight ? ' light' : ''}" role="dialog" aria-label="Game summary" hidden>
-        <button class="close" type="button" aria-label="Close">×</button>
-        <h2 class="title"></h2>
-        <p class="subtitle"></p>
-        <div class="rating" hidden><span class="value"></span><span class="diff"></span><span class="label">Rating</span></div>
-        <div class="tiles"></div>
-        <div class="progress" hidden><div class="bar"><div class="fill"></div><div class="pct">0%</div></div></div>
-        <p class="error" hidden></p>
-        <button class="review" type="button" disabled>Game Review</button>
+      <div class="backdrop" hidden>
+        <div class="card${isLight ? ' light' : ''}" role="dialog" aria-label="Game Review">
+          <button class="close" type="button" aria-label="Close">×</button>
+          <h2 class="title"></h2>
+          <p class="subtitle"></p>
+          <div class="rating" hidden><span class="value"></span><span class="diff"></span></div>
+          <div class="tiles"></div>
+          <div class="progress" hidden><div class="bar"><div class="fill"></div><div class="pct">0%</div></div></div>
+          <p class="error" hidden></p>
+          <button class="review" type="button" disabled>Game Review</button>
+        </div>
       </div>`;
     const $ = (s) => root.querySelector(s);
+    const backdrop = $('.backdrop');
     const card = $('.card');
     let myColor = null;
     let lastMeta = null;
@@ -270,6 +273,7 @@
     const dismiss = () => { remove(); if (!isAnalysisPage()) showPill(); };
     const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
     $('.close').addEventListener('click', dismiss);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) dismiss(); });
     $('.review').addEventListener('click', () => {
       if (!lastReview || typeof window.__lgrOpenReview !== 'function') return;
       remove();
@@ -283,13 +287,7 @@
     document.addEventListener('keydown', onKey);
 
     function place() {
-      // Centre over the board when we can find it, otherwise over the viewport.
-      const board = document.querySelector('cg-wrap, .round__app__board');
-      const r = board?.getBoundingClientRect();
-      if (r && r.width > 200) {
-        card.style.left = `${r.left + r.width / 2}px`;
-        card.style.top = `${Math.max(16, r.top + r.height / 2)}px`;
-      }
+      // Backdrop centers the dialog cleanly over the viewport, just like native Lichess modals.
     }
 
     document.body.append(host);
@@ -314,7 +312,7 @@
           $('.rating .diff').classList.toggle('neg', diff < 0);
         }
         $('.progress').hidden = false;
-        card.hidden = false;
+        backdrop.hidden = false;
         place();
       },
       setProgress(done, total) {
@@ -343,13 +341,13 @@
           tiles.append(tile);
         }
         $('.review').disabled = false;
-        card.hidden = false;
+        backdrop.hidden = false;
       },
       setError(text) {
         $('.progress').hidden = true;
         $('.error').hidden = false;
         $('.error').textContent = text;
-        card.hidden = false;
+        backdrop.hidden = false;
         place();
       },
     };
@@ -357,55 +355,60 @@
 
   const CSS_TEXT = `
     :host { all: initial; }
-    .card { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 2147483000;
-      width: 340px; box-sizing: border-box; padding: 20px 18px 16px; border-radius: 8px;
-      background: #262421; color: #e8e6e3; border: 1px solid #3c3935;
+    .backdrop { position: fixed; inset: 0; z-index: 2147483000;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(0, 0, 0, 0.35); }
+    .backdrop[hidden] { display: none; }
+    .card { position: relative; width: 344px; max-width: calc(100vw - 24px); box-sizing: border-box;
+      padding: 22px 20px 18px; border-radius: 10px; text-align: center;
+      background: #262421; color: #e8e6e3; border: 1px solid #3a3733;
       font: 400 14px/1.4 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      box-shadow: 0 18px 50px rgba(0,0,0,.55); text-align: center; }
-    .card[hidden] { display: none; }
-    .close { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: #9a9894;
-      font-size: 22px; line-height: 1; cursor: pointer; padding: 4px 6px; }
-    .close:hover { color: #fff; }
-    .title { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
-    .subtitle { margin: 3px 0 14px; color: #a7a5a1; font-size: 13px; font-weight: 500; }
+      box-shadow: 0 16px 46px rgba(0, 0, 0, 0.55); }
+    .close { position: absolute; top: 10px; right: 12px; border: 0; background: none; color: #8c8984;
+      font-size: 22px; line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 4px;
+      transition: color .12s, background .12s; }
+    .close:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+    .title { margin: 0; font-size: 23px; font-weight: 700; letter-spacing: -.01em; color: #f0eeeb; }
+    .subtitle { margin: 3px 0 14px; color: #a7a5a1; font-size: 13px; font-weight: 400; }
     .subtitle:empty { display: none; }
-    .rating { display: grid; grid-template-columns: auto auto; justify-content: center; column-gap: 6px;
-      align-items: baseline; margin-bottom: 14px; }
+    .rating { display: inline-flex; align-items: baseline; justify-content: center; gap: 6px;
+      margin: 0 auto 14px; padding: 5px 14px; border-radius: 6px; background: #1f1d1a; border: 1px solid #35322e; }
     .rating[hidden] { display: none; }
-    .rating .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .rating .diff { font-weight: 600; color: #7fb94a; font-variant-numeric: tabular-nums; }
-    .rating .diff.neg { color: #d9534f; }
-    .rating .label { grid-column: 1 / -1; color: #a7a5a1; font-size: 12px; font-weight: 500; }
+    .rating .value { font-size: 20px; font-weight: 700; color: #f0eeeb; font-variant-numeric: tabular-nums; }
+    .rating .diff { font-size: 14px; font-weight: 600; color: #6fb844; font-variant-numeric: tabular-nums; }
+    .rating .diff.neg { color: #e05a47; }
     .tiles { display: flex; gap: 8px; justify-content: center; min-height: 0; }
-    .tile { flex: 1; max-width: 100px; padding: 10px 6px 8px; border-radius: 6px; background: #312e2b; }
+    .tile { flex: 1; max-width: 102px; padding: 11px 6px 9px; border-radius: 6px;
+      background: #2f2c28; border: 1px solid #3a3733; }
     .tile .top { display: flex; align-items: center; justify-content: center; gap: 6px; }
     .icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
       border-radius: 50%; color: #fff; font: 900 13px/1 system-ui, sans-serif; }
-    .count { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .name { display: block; margin-top: 3px; font-weight: 600; font-size: 12.5px; }
-    .empty { margin: 4px 0; color: #a7a5a1; font-size: 13px; }
+    .count { font-size: 20px; font-weight: 700; color: #f0eeeb; font-variant-numeric: tabular-nums; }
+    .name { display: block; margin-top: 4px; font-weight: 500; font-size: 12.5px; }
+    .empty { margin: 6px 0; color: #a7a5a1; font-size: 13px; }
     .progress[hidden], .error[hidden] { display: none; }
-    .bar { position: relative; height: 32px; border-radius: 5px; background: #1e1c1a; overflow: hidden;
-      box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
+    .bar { position: relative; height: 34px; border-radius: 5px; background: #1f1d1a; overflow: hidden;
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35); }
     .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: #ffffff; transition: width .15s linear; }
     .pct { position: relative; z-index: 1; height: 100%; display: flex; align-items: center; justify-content: center;
       font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: #ffffff; mix-blend-mode: difference; }
     .error { margin: 8px 0 0; color: #e0807c; font-size: 13px; }
-    .review { margin-top: 14px; width: 100%; height: 42px; border: 0; outline: none; border-radius: 5px;
+    .review { margin-top: 16px; width: 100%; height: 42px; border: 0; outline: none; border-radius: 6px;
       background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
-      box-shadow: 0 2px 6px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.16), inset 0 -2px 0 rgba(0,0,0,.24);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -2px 0 rgba(0, 0, 0, 0.24);
       color: #fff; font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1; cursor: pointer;
       transition: background .12s, transform .06s; }
     .review:hover:not(:disabled) { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
     .review:active:not(:disabled) { transform: translateY(1px); }
     .review:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
     /* Lichess Light theme */
-    .card.light { background: #ffffff; color: #2e2b28; box-shadow: 0 16px 44px rgba(0,0,0,.22); border: 1px solid #d4d1cd; }
+    .card.light { background: #ffffff; color: #2e2b28; border-color: #d8d5d1; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.22); }
     .card.light .close { color: #78746e; }
-    .card.light .close:hover { color: #1f1d1a; }
-    .card.light .subtitle, .card.light .rating .label, .card.light .empty { color: #6e6a64; }
-    .card.light .tile { background: #f2f0ee; }
-    .card.light .bar { background: #e2dfdb; box-shadow: inset 0 1px 3px rgba(0,0,0,.12); }
+    .card.light .close:hover { color: #1f1d1a; background: rgba(0, 0, 0, 0.06); }
+    .card.light .title, .card.light .rating .value, .card.light .count { color: #262421; }
+    .card.light .subtitle, .card.light .empty { color: #6e6a64; }
+    .card.light .rating, .card.light .tile { background: #f4f2f0; border-color: #e2dfdb; }
+    .card.light .bar { background: #e2dfdb; box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.12); }
     .card.light .fill { background: #2e2b28; }
   `;
 })();
