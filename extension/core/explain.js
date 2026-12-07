@@ -837,6 +837,26 @@ function winningCaptureSequence(fen, uci, pv) {
   } catch { return null; }
 }
 
+/** Describe a completed equal exchange rather than an incidental effect of its first capture. */
+function equalCaptureSequence(first, replyPv) {
+  if (!first?.captured || first.promotion || replyPv?.[0]?.slice(2, 4) !== first.to) return '';
+  try {
+    const chess = new Chess(first.after);
+    let net = VAL[first.captured];
+    const pieceTrade = first.captured !== first.piece && VAL[first.captured] === VAL[first.piece]
+      ? `This trades a ${NAMES[first.piece]} for a ${NAMES[first.captured]}.`
+      : 'This is an equal trade.';
+    for (const uci of replyPv.slice(0, MATERIAL.plies - 1)) {
+      const move = chess.move(toMoveObj(uci));
+      if (move.to !== first.to) return net === 0 && !move.captured && !move.promotion ? pieceTrade : '';
+      if (!move.captured || move.promotion) return '';
+      net += (move.color === first.color ? 1 : -1) * VAL[move.captured];
+    }
+    return net === 0 && !chess.moves({ verbose: true }).some((move) => move.to === first.to && move.captured)
+      ? pieceTrade : '';
+  } catch { return ''; }
+}
+
 function explainsPromotion(piece) {
   return `This promotes a pawn to a ${NAMES[piece]}.`;
 }
@@ -1665,6 +1685,26 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
   } catch { return ''; }
 }
 
+function offersDecoy(fen, uci) {
+  const check = moveOnBoard(fen, uci);
+  if (!check || check.captured || !check.san.endsWith('+')) return false;
+  const checked = new Chess(check.after);
+  return checked.moves({ verbose: true }).some((accept) => {
+    if (accept.to !== check.to || !accept.captured || accept.piece === 'k') return false;
+    const after = new Chess(accept.after);
+    return after.moves({ verbose: true }).some((capture) => {
+      if (!capture.captured || VAL[capture.captured] < VAL[check.piece]) return false;
+      const original = moveOnBoard(fen, capture.lan);
+      if (original?.captured !== capture.captured) return false;
+      const before = new Chess(original.after);
+      const oldRecapture = before.moves({ square: accept.from, verbose: true })
+        .find((move) => move.to === capture.to && move.captured);
+      return oldRecapture && captureGain(before, oldRecapture) > 0
+        && exchangeGain(new Chess(capture.after), capture.to) === 0;
+    });
+  });
+}
+
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
 function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me }) {
   if (bestScore?.mate > 0) {
@@ -1681,6 +1721,9 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
       const gain = check.kind === 'fork' && check.piece ? `a ${check.piece}` : 'material';
       return `This misses an opportunity to win ${gain} through a ${check.kind}.`;
     }
+  }
+  if (bestUci !== uci && offersDecoy(fenBefore, bestUci) && !offersDecoy(fenBefore, uci)) {
+    return 'This misses an opportunity to decoy a piece away from its post.';
   }
   const fork = detectFork(fenBefore, bestUci);
   if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
@@ -1947,6 +1990,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
     if (check) return `This will win material through a ${check.kind}.`;
+    const equalTrade = equalCaptureSequence(m, replyPv);
+    if (equalTrade) return equalTrade;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `This forks ${formatForkTargets(fork.pieces)}.`;
     const ps = detectPinOrSkewer(fenBefore, uci);
@@ -2128,6 +2173,10 @@ export function explainMove({
     if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
     const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
     if (check) return `This will win material through a ${check.kind}.`;
+    if (replyPv?.[0]?.slice(2, 4) === uci?.slice(2, 4) && fenBefore && uci) {
+      const equalTrade = equalCaptureSequence(moveOnBoard(fenBefore, uci), replyPv);
+      if (equalTrade) return equalTrade;
+    }
     const fork = detectFork(fenBefore, uci);
     if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
     const ps = detectPinOrSkewer(fenBefore, uci, replyUci);

@@ -869,3 +869,19 @@ test('a pawn can trade up for a knight that threatens to win material', () => {
   assert.equal(explainMove({ ...move, fenBefore: fenBefore.replace('2p1qppp', '2pq1ppp') }),
     'This captures a free knight.');
 });
+
+test('a completed pawn exchange takes priority over an incidental fork', () => {
+  const fenBefore = 'r4rk1/2p1qppp/b2b1n2/p1n1p3/1p2P3/PP1N2P1/1BPNQP1P/R2R1BK1 w - - 0 17';
+  const move = { label: 'best', san: 'axb4', uci: 'a3b4', color: 'white', fenBefore, replyUci: 'a5b4' };
+  assert.equal(explainMove({ ...move, replyPv: ['a5b4', 'e2e1'] }), 'This is an equal trade.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv: ['a5b4'] }), /equal trade/);
+});
+
+test('a checking offer can draw a queen away from a bishop it defends', () => {
+  const fenBefore = '2kr1r2/pp1q2b1/n1p2p1p/4p1pn/2NpP3/PP1P1PPb/1BPQNKBP/R6R w - - 2 17';
+  const miss = { label: 'miss', san: 'Bxh3', uci: 'g2h3', color: 'white', fenBefore,
+    bestUci: 'c4d6', bestPv: ['c4d6', 'd7d6', 'g2h3'] };
+  assert.equal(explainMove(miss), 'This misses an opportunity to decoy a piece away from its post.');
+  assert.doesNotMatch(explainMove({ ...miss,
+    fenBefore: fenBefore.replace('pp1q2b1', 'pp2q1b1'), bestPv: ['c4d6', 'e7d6', 'g2h3'] }), /decoy/);
+});
