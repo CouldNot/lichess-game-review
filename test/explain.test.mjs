@@ -197,3 +197,54 @@ test('explainMove detects back-rank mate, trapped pieces, and abandoned defender
     'This allows a queen trade.',
   );
 });
+
+test('explainMove semantic-audit precision regressions (v36)', () => {
+  // Re8+ uncovers Qf5 -> Rd7, but Rd7 is defended by Qc7 (must not be masked by check!)
+  const re8Fen = '3r2k1/2qr2pp/p3Rb2/5Q2/1pNp4/1Pn3P1/P1P2P1P/4R1K1 w - - 6 28';
+  assert.equal(detectDiscoveredAttack(re8Fen, 'e6e8'), null);
+
+  // Skewer on king + defended knight (by pawn on b6) with a rook must be rejected
+  const defendedSkewerFen = '4k3/2n5/1p6/8/8/8/7R/4K3 w - - 0 1';
+  assert.equal(detectPinOrSkewer(defendedSkewerFen, 'h2h7'), null);
+
+  // Skewer on king + undefended bishop with a rook must be detected
+  const undefendedSkewerFen = '2b1k3/8/8/8/8/8/7R/4K3 w - - 0 1';
+  assert.deepEqual(detectPinOrSkewer(undefendedSkewerFen, 'h2h8'), {
+    kind: 'skewer', front: 'king', back: 'bishop',
+  });
+
+  // Ignoring an already-hanging rook says "This ignores the threat on the rook." (not abandoned defender)
+  const ignoredBefore = 'r3k3/8/8/8/8/1b6/8/3R2K1 w - - 0 1';
+  const ignoredAfter = 'r3k3/8/8/8/8/1b6/7K/3R4 b - - 1 1';
+  assert.equal(
+    explainMove({
+      ply: 30, label: 'blunder', san: 'Kh2', uci: 'g1h2', color: 'white', tacticalError: true,
+      fenBefore: ignoredBefore, fenAfter: ignoredAfter, replyUci: 'b3d1',
+    }),
+    'This ignores the threat on the rook.',
+  );
+
+  // Forced checkmate on Best / Great moves is surfaced cleanly
+  const mateFen = '6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1';
+  assert.equal(
+    explainMove({
+      ply: 40, label: 'best', san: 'Re8#', uci: 'e1e8', color: 'white',
+      fenBefore: mateFen, playedScore: { mate: 2 },
+    }),
+    'Checkmate.',
+  );
+  assert.equal(
+    explainMove({
+      ply: 40, label: 'best', san: 'Re7', uci: 'e1e7', color: 'white',
+      fenBefore: mateFen, playedScore: { mate: 2 },
+    }),
+    'This forces checkmate in 2.',
+  );
+  assert.equal(
+    explainMove({
+      ply: 40, label: 'great', san: 'Re7', uci: 'e1e7', color: 'white',
+      fenBefore: mateFen, playedScore: { mate: 2 },
+    }),
+    'Great move forcing checkmate!',
+  );
+});

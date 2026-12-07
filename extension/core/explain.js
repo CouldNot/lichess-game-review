@@ -66,22 +66,63 @@ function isDefendedByPawn(board, sq, sideColor) {
   return false;
 }
 
-/** True if `sq` (occupied by `sideColor`) is defended by another friendly piece in `fen`. */
-function isDefendedBySide(fen, sq, sideColor) {
-  try {
-    const c = new Chess(fen);
-    const piece = c.get(sq);
-    if (!piece || piece.color !== sideColor) return false;
-    const opp = sideColor === 'w' ? 'b' : 'w';
-    const f = fen.split(' ');
-    f[1] = opp;
-    f[3] = '-';
-    const probe = new Chess(f.join(' '));
-    const cap = probe.moves({ verbose: true }).find((x) => x.to === sq && x.captured);
-    if (!cap) return true; // not even attacked, treat as safe
-    probe.move({ from: cap.from, to: cap.to, promotion: cap.promotion });
-    return probe.moves({ verbose: true }).some((x) => x.to === sq && x.captured);
-  } catch { return true; }
+/** Fast geometric check: true if `sq` is defended by another piece of `sideColor` on `board` (immune to check-masking). */
+function isSquareDefendedBy(board, sq, sideColor) {
+  const f0 = sq.charCodeAt(0) - 97;
+  const r0 = 8 - Number(sq[1]);
+  // Pawns
+  const pr = sideColor === 'w' ? r0 + 1 : r0 - 1;
+  if (pr >= 0 && pr <= 7) {
+    for (const df of [-1, 1]) {
+      const pf = f0 + df;
+      if (pf >= 0 && pf <= 7) {
+        const p = board[pr][pf];
+        if (p && p.color === sideColor && p.type === 'p') return true;
+      }
+    }
+  }
+  // Knights
+  for (const [df, dr] of [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]]) {
+    const f = f0 + df, r = r0 + dr;
+    if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+      const p = board[r][f];
+      if (p && p.color === sideColor && p.type === 'n') return true;
+    }
+  }
+  // King
+  for (let df = -1; df <= 1; df++) {
+    for (let dr = -1; dr <= 1; dr++) {
+      if (df === 0 && dr === 0) continue;
+      const f = f0 + df, r = r0 + dr;
+      if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+        const p = board[r][f];
+        if (p && p.color === sideColor && p.type === 'k') return true;
+      }
+    }
+  }
+  // Diagonal sliders (bishop / queen)
+  for (const [df, dr] of DIAG) {
+    for (let step = 1; step < 8; step++) {
+      const f = f0 + df * step, r = r0 + dr * step;
+      if (f < 0 || f > 7 || r < 0 || r > 7) break;
+      const p = board[r][f];
+      if (!p) continue;
+      if (p.color === sideColor && (p.type === 'b' || p.type === 'q')) return true;
+      break;
+    }
+  }
+  // Orthogonal sliders (rook / queen)
+  for (const [df, dr] of ORTH) {
+    for (let step = 1; step < 8; step++) {
+      const f = f0 + df * step, r = r0 + dr * step;
+      if (f < 0 || f > 7 || r < 0 || r > 7) break;
+      const p = board[r][f];
+      if (!p) continue;
+      if (p.color === sideColor && (p.type === 'r' || p.type === 'q')) return true;
+      break;
+    }
+  }
+  return false;
 }
 
 // ---------------- Tier 1: Concrete Tactical Motifs ----------------
@@ -134,25 +175,27 @@ function findPinOrSkewerFromSq(board, f0, r0, pieceType, color, fen) {
   const dirs = RAYS[pieceType];
   if (!dirs) return null;
   for (const [df, dr] of dirs) {
-    let first = null, second = null, firstSq = null;
+    let first = null, second = null, firstSq = null, secondSq = null;
     for (let step = 1; step < 8; step++) {
       const f = f0 + df * step, r = r0 + dr * step;
       if (f < 0 || f > 7 || r < 0 || r > 7) break;
       const sq = board[r][f];
       if (!sq) continue;
       if (!first) { first = sq; firstSq = sqName(f, r); }
-      else { second = sq; break; }
+      else { second = sq; secondSq = sqName(f, r); break; }
     }
     if (!first || !second || first.color === color || second.color === color) continue;
-    // Skewer: higher-value piece in front of a valuable non-pawn piece
+    // Skewer: higher-value piece in front of a valuable piece that can actually be won (higher value than slider OR undefended)
     if (VAL[first.type] > VAL[second.type] && VAL[second.type] >= 3) {
-      return { kind: 'skewer', front: NAMES[first.type], back: NAMES[second.type], firstSq, firstType: first.type };
+      if (VAL[second.type] > VAL[pieceType] || !isSquareDefendedBy(board, secondSq, second.color)) {
+        return { kind: 'skewer', front: NAMES[first.type], back: NAMES[second.type], firstSq, firstType: first.type };
+      }
     }
     // Pin: only real pieces (never pawns); absolute pin to king, or relative pin on non-pawn-defended target
     if (VAL[first.type] < VAL[second.type] && first.type !== 'k' && first.type !== 'p' && VAL[second.type] >= 5) {
       const meaningful = second.type === 'k'
         || (!isDefendedByPawn(board, firstSq, first.color)
-          && (VAL[first.type] >= VAL[pieceType] || !isDefendedBySide(fen, firstSq, first.color)));
+          && (VAL[first.type] >= VAL[pieceType] || !isSquareDefendedBy(board, firstSq, first.color)));
       if (meaningful) {
         return { kind: 'pin', front: NAMES[first.type], back: NAMES[second.type], firstSq, firstType: first.type };
       }
@@ -219,9 +262,11 @@ export function detectDiscoveredAttack(fen, uci) {
           if (sq.type === 'k') return { kind: 'check' };
           if (VAL[sq.type] >= 3) {
             const targetSq = sqName(f, r);
+            // Reject if target piece immediately captures the moving piece on `m.to` (e.g. Re8+ Rxe8)
+            if (chess.moves({ square: targetSq, verbose: true }).some((x) => x.to === m.to)) break;
             // Reject equal slider faceoffs (e.g. Q vs Q or R vs R opening a trade, not a discovered attack)
             if (VAL[sq.type] > VAL[slider.type]
-              || (sq.type !== slider.type && !isDefendedBySide(chess.fen(), targetSq, sq.color))) {
+              || (sq.type !== slider.type && !isSquareDefendedBy(board, targetSq, sq.color))) {
               return { kind: 'attack', target: NAMES[sq.type] };
             }
           }
@@ -330,35 +375,34 @@ function detectAbandonedDefender(fenBefore, uci, replyUci, me) {
     if (movedFrom === targetSq) return null;
     const before = new Chess(fenBefore);
     const movedPiece = before.get(movedFrom);
+    const targetPiece = before.get(targetSq);
     if (!movedPiece || movedPiece.color !== me || movedPiece.type === 'k') return null;
-    // Check that `targetSq` was defended before `uci`
-    const c = new Chess(fenBefore);
+    if (!targetPiece || targetPiece.color !== me) return null;
+    // `targetSq` must have been defended before `uci`, AND removing `movedFrom` must leave it undefended
+    if (!isSquareDefendedBy(before.board(), targetSq, me)) return null;
+    const withoutMoved = new Chess(fenBefore);
+    withoutMoved.remove(movedFrom);
+    return !isSquareDefendedBy(withoutMoved.board(), targetSq, me) ? NAMES[movedPiece.type] : null;
+  } catch { return null; }
+}
+
+/** True if `targetSq` was ALREADY hanging before `uci` and `uci` ignored the threat on it. */
+function detectIgnoredHangingPiece(fenBefore, uci, replyUci, me) {
+  if (!fenBefore || !uci || !replyUci) return false;
+  try {
+    const targetSq = replyUci.slice(2, 4);
+    if (uci.slice(0, 2) === targetSq || uci.slice(2, 4) === targetSq) return false;
+    const before = new Chess(fenBefore);
+    const target = before.get(targetSq);
+    if (!target || target.color !== me || target.type === 'p' || target.type === 'k') return false;
     const opp = me === 'w' ? 'b' : 'w';
     const f = fenBefore.split(' ');
     f[1] = opp;
     f[3] = '-';
-    const probe = new Chess(f.join(' '));
-    const cap = probe.moves({ verbose: true }).find((x) => x.to === targetSq && x.captured);
-    if (cap) {
-      probe.move({ from: cap.from, to: cap.to, promotion: cap.promotion });
-      if (probe.moves({ verbose: true }).some((x) => x.to === targetSq && x.captured)) {
-        return NAMES[movedPiece.type];
-      }
-    }
-    // Or `movedFrom` was guarding `targetSq` against a newly opened capture
-    const b2 = new Chess(fenBefore);
-    const friendly = b2.moves({ square: movedFrom, verbose: true });
-    if (friendly.length >= 0 && isDefendedBySide(fenBefore, targetSq, me)) {
-      // Confirm `movedFrom` actually had line-of-sight/control of `targetSq` by checking if removing it undefends `targetSq`
-      const targetPiece = before.get(targetSq);
-      if (targetPiece && targetPiece.color === me) {
-        const test = new Chess(fenBefore);
-        test.remove(movedFrom);
-        if (!isDefendedBySide(test.fen(), targetSq, me)) return NAMES[movedPiece.type];
-      }
-    }
-    return null;
-  } catch { return null; }
+    const oppProbe = new Chess(f.join(' '));
+    const wasAttacked = oppProbe.moves({ verbose: true }).some((x) => x.to === targetSq && x.captured);
+    return wasAttacked && !isSquareDefendedBy(before.board(), targetSq, me);
+  } catch { return false; }
 }
 
 /** True if a knight lands on an outpost (ranks 4-6, c-f files, pawn-defended, no enemy pawns can attack it). */
@@ -593,13 +637,17 @@ function detectDefendsPiece(fenBefore, uci) {
     const m = after.move(toMoveObj(uci));
     if (!m || after.inCheck()) return null;
     const board = before.board();
+    const afterBoard = after.board();
+    const opp = turn === 'w' ? 'b' : 'w';
     for (let r = 0; r < 8; r++) {
       for (let f = 0; f < 8; f++) {
         const sq = board[r][f];
         if (!sq || sq.color !== turn || sq.type === 'p' || sq.type === 'k') continue;
         const name = sqName(f, r);
         if (name === m.from) continue;
-        if (!isDefendedBySide(fenBefore, name, turn) && isDefendedBySide(after.fen(), name, turn)) {
+        if (isSquareDefendedBy(board, name, opp)
+          && !isSquareDefendedBy(board, name, turn)
+          && isSquareDefendedBy(afterBoard, name, turn)) {
           return NAMES[sq.type];
         }
       }
@@ -935,7 +983,6 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (target) {
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
-    if (detectQueenTradeOffer(fenBefore, bestUci)) return 'Offering a queen trade was better.';
     if (c.inCheck() && safe && !playedInCheck) return 'Giving check was better.';
     if (m.captured === 'p' && !played?.captured) {
       return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
@@ -1053,7 +1100,7 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
     if (!r.captured) {
       const target = detectPieceAttack(fenAfter, replyUci);
       if (target) return r.piece === 'p' ? `This allows the ${target} to be kicked.` : `This allows an attack on the ${target}.`;
-      if (detectQueenTradeOffer(fenAfter, replyUci)) return 'This allows a queen trade.';
+      if (c.inCheck() && detectQueenTradeOffer(fenAfter, replyUci)) return 'This allows a queen trade.';
     }
     if (c.inCheck() && safe) return 'This allows a strong check.';
     if (r.flags.includes('k') || r.flags.includes('q')) return 'This lets the opponent castle safely.';
@@ -1168,9 +1215,12 @@ function explainBookMove(fenBefore, uci, openingName) {
 }
 
 /** Concise, factual description for positive moves (Best / Excellent / Good) when something concrete occurred. */
-function explainPositiveMove({ ply, uci, fenBefore, fenAfter, me, prevLabel, prevUci, prevCaptured }) {
+function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured }) {
   if (!fenBefore || !uci) return '';
   try {
+    if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
+      return playedScore.mate === 1 ? 'This forces checkmate in 1.' : `This forces checkmate in ${playedScore.mate}.`;
+    }
     const c = new Chess(fenBefore);
     const wasInCheck = c.inCheck();
     const m = c.move(toMoveObj(uci));
@@ -1182,17 +1232,17 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, me, prevLabel, pre
       if (m.piece === 'k') return 'This evades the check.';
       return 'This blocks the check.';
     }
+    if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
+      return 'A clean recapture.';
+    }
+    const free = detectFreeCapture(fenBefore, uci);
+    if (free) return `This captures a free ${free}.`;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `This forks ${formatForkTargets(fork.pieces)}.`;
     const ps = detectPinOrSkewer(fenBefore, uci);
     if (ps) return `This creates a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'This delivers a discovered check.' : `This creates a discovered attack on the ${disc.target}.`;
-    if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
-      return 'A clean recapture.';
-    }
-    const free = detectFreeCapture(fenBefore, uci);
-    if (free) return `This captures a free ${free}.`;
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -1229,6 +1279,9 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, me, prevLabel, pre
     if (ply <= 20 && m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1]) && safe) {
       return 'This fights for the center.';
     }
+    if (ply <= 20 && m.piece === 'p' && supportsCentralPawn(board, m) && safe) {
+      return 'This supports the center.';
+    }
     return '';
   } catch { return ''; }
 }
@@ -1260,6 +1313,9 @@ export function explainMove({
   }
 
   if (label === 'great') {
+    if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
+      return 'Great move forcing checkmate!';
+    }
     const fork = detectFork(fenBefore, uci);
     if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
     const ps = detectPinOrSkewer(fenBefore, uci);
@@ -1309,7 +1365,9 @@ export function explainMove({
         const isEqualRecapture = Boolean(played?.captured && replyUci.slice(2, 4) === played.to && VAL[played.captured] >= VAL[played.piece]);
         if (!isEqualRecapture) {
           const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
-          return abandoned ? `Moving the ${abandoned} leaves the ${free} undefended.` : `This leaves a ${free} hanging.`;
+          if (abandoned) return `Moving the ${abandoned} leaves the ${free} undefended.`;
+          if (detectIgnoredHangingPiece(fenBefore, uci, replyUci, me)) return `This ignores the threat on the ${free}.`;
+          return `This leaves a ${free} hanging.`;
         }
       }
       const trapped = detectTrappedPiece(fenAfter, replyUci);
@@ -1359,7 +1417,7 @@ export function explainMove({
 
   // Positive moves (Best / Excellent / Good): concise factual description when something concrete occurred
   if (label === 'best' || label === 'excellent' || label === 'good') {
-    return explainPositiveMove({ ply, uci, fenBefore, fenAfter, me, prevLabel, prevUci, prevCaptured });
+    return explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured });
   }
   return '';
 }
