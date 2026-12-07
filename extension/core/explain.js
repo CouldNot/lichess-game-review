@@ -915,6 +915,54 @@ function outcomeFallback(label, isPunish, bestScore, playedScore) {
   return 'A slightly more accurate move was available.';
 }
 
+/** Produce a natural, notation-free description of a book move (avoiding robotic "Book move: X: Y."). */
+function explainBookMove(fenBefore, uci, openingName) {
+  const suffix = openingName
+    ? ` in ${/^the /i.test(openingName) ? openingName : `the ${openingName}`}`
+    : '';
+  if (!fenBefore || !uci) return openingName ? `Standard theory${suffix}.` : 'Standard opening move.';
+  try {
+    const c = new Chess(fenBefore);
+    const m = c.move(toMoveObj(uci));
+    if (!m) return openingName ? `Standard theory${suffix}.` : 'Standard opening move.';
+    const board = c.board();
+    const backRank = m.color === 'w' ? '1' : '8';
+    let lead = '';
+
+    if (m.flags.includes('k') || m.flags.includes('q')) {
+      lead = 'Castles to safety';
+    } else if (m.captured) {
+      if (m.piece === 'p' && 'cde'.includes(m.to[0])) lead = 'Captures in the center';
+      else if (m.captured === 'p') lead = 'Captures a pawn';
+      else lead = `Trades the ${NAMES[m.captured]}`;
+    } else if (m.piece === 'b' && ['b2', 'g2', 'b7', 'g7'].includes(m.to) && m.from[1] === backRank) {
+      lead = 'Fianchettoes the bishop';
+    } else if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank) {
+      const target = detectPieceAttack(fenBefore, uci);
+      if (target) lead = `Develops the ${NAMES[m.piece]} and attacks the ${target}`;
+      else if ('cdef'.includes(m.to[0]) && '3456'.includes(m.to[1])) lead = `Develops the ${NAMES[m.piece]} toward the center`;
+      else lead = `Develops the ${NAMES[m.piece]}`;
+    } else if (m.piece === 'p') {
+      const target = detectPieceAttack(fenBefore, uci);
+      if (target) lead = `Challenges the ${target}`;
+      else if ('cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Fights for the center';
+      else if (supportsCentralPawn(board, m)) lead = 'Supports the center';
+      else if (preparesFianchetto(board, m)) lead = 'Prepares to fianchetto the bishop';
+      else if (isPawnBreak(c, m)) lead = 'Challenges the pawn chain';
+      else lead = 'Standard theory';
+    } else if (m.piece === 'q') {
+      lead = 'Brings the queen into play';
+    } else if (m.piece === 'r') {
+      lead = 'Activates the rook';
+    } else {
+      lead = `Repositions the ${NAMES[m.piece]}`;
+    }
+    return `${lead}${suffix}.`;
+  } catch {
+    return openingName ? `Standard theory${suffix}.` : 'Standard opening move.';
+  }
+}
+
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
 export function explainMove({
   ply = 20, label, san, uci, color, keyMoment, tacticalError,
@@ -926,7 +974,7 @@ export function explainMove({
 
   if (label === 'book') {
     if (!keyMoment) return '';
-    return openingName ? `Book move: ${openingName}.` : 'Book move.';
+    return explainBookMove(fenBefore, uci, openingName);
   }
   if (label === 'forced') return 'Only legal move.';
 

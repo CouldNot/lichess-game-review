@@ -87,8 +87,12 @@ test('explainMove produces notation-free, arrow-aligned coach messages across al
     'Brilliant bishop sacrifice!',
   );
   assert.equal(
-    explainMove({ label: 'book', san: 'Nf6', color: 'black', keyMoment: true, openingName: 'Sicilian Defense' }),
-    'Book move: Sicilian Defense.',
+    explainMove({
+      label: 'book', san: 'Nf6', uci: 'g8f6', color: 'black', keyMoment: true,
+      fenBefore: 'rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2',
+      openingName: 'Sicilian Defense',
+    }),
+    'Develops the knight toward the center in the Sicilian Defense.',
   );
   assert.equal(
     explainMove({ label: 'best', san: 'Nf3', color: 'white', keyMoment: false }),
