@@ -219,7 +219,9 @@ export function detectDiscoveredAttack(fen, uci) {
           if (sq.type === 'k') return { kind: 'check' };
           if (VAL[sq.type] >= 3) {
             const targetSq = sqName(f, r);
-            if (VAL[sq.type] > VAL[slider.type] || !isDefendedBySide(chess.fen(), targetSq, sq.color)) {
+            // Reject equal slider faceoffs (e.g. Q vs Q or R vs R opening a trade, not a discovered attack)
+            if (VAL[sq.type] > VAL[slider.type]
+              || (sq.type !== slider.type && !isDefendedBySide(chess.fen(), targetSq, sq.color))) {
               return { kind: 'attack', target: NAMES[sq.type] };
             }
           }
@@ -606,13 +608,14 @@ function detectDefendsPiece(fenBefore, uci) {
   } catch { return null; }
 }
 
-/** Detect if a safe move attacks a higher-value or undefended enemy non-pawn piece. */
+/** Detect if a safe move attacks a higher-value or undefended enemy non-pawn piece (excluding equal trade offers). */
 function detectPieceAttack(fen, uci) {
   if (!fen || !uci) return null;
   try {
     const chess = new Chess(fen);
     const m = chess.move(toMoveObj(uci));
     if (!m || isHangingAfter(chess, m.to)) return null;
+    const oppMoves = chess.moves({ verbose: true });
     const f = chess.fen().split(' ');
     f[1] = m.color;
     f[3] = '-';
@@ -621,12 +624,27 @@ function detectPieceAttack(fen, uci) {
       .filter((x) => x.captured && x.captured !== 'p' && x.captured !== 'k');
     caps.sort((a, b) => VAL[b.captured] - VAL[a.captured]);
     for (const c of caps) {
+      // Mutual equal-piece faceoff (e.g. Qe5+ facing Qc5 or Bf4 facing Be4) is a trade offer, not an attack
+      if (VAL[c.captured] === VAL[m.piece] && oppMoves.some((om) => om.from === c.to && om.to === m.to)) {
+        continue;
+      }
       if (VAL[c.captured] > VAL[m.piece] || isUndefendedCapture(probe, c)) {
         return NAMES[c.captured];
       }
     }
     return null;
   } catch { return null; }
+}
+
+/** True if a safe queen move offers a queen trade (faces an enemy queen that can legally capture on `m.to`). */
+function detectQueenTradeOffer(fen, uci) {
+  if (!fen || !uci) return false;
+  try {
+    const chess = new Chess(fen);
+    const m = chess.move(toMoveObj(uci));
+    if (!m || m.piece !== 'q' || isHangingAfter(chess, m.to)) return false;
+    return chess.moves({ verbose: true }).some((om) => om.piece === 'q' && om.to === m.to);
+  } catch { return false; }
 }
 
 function lostCastlingRights(fenBefore, fenAfter, color) {
@@ -810,6 +828,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     const target = detectPieceAttack(fenBefore, bestUci);
     if (target) return `Attacking the ${target} was better.`;
+    if (detectQueenTradeOffer(fenBefore, bestUci)) return 'Offering a queen trade was better.';
     if (c.inCheck() && safe && !playedInCheck) return 'Giving check was better.';
     if (m.captured === 'p' && !played?.captured) {
       return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
@@ -844,7 +863,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (isKingLuft(board, m)) {
       return 'Giving the king an escape square was better.';
     }
-    if (safe && entersKingZone(board, m)) {
+    if (safe && nonPawnCount(fenBefore) > 4 && entersKingZone(board, m)) {
       return `Bringing the ${NAMES[m.piece]} toward the king was better.`;
     }
     if (m.piece === 'r' && m.from[1] !== seventhRank && m.to[1] === seventhRank) {
@@ -886,7 +905,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       return `Activating the ${NAMES[m.piece]} was better.`;
     }
     if (m.piece === 'p' && safe && '45'.includes(m.to[1])) {
-      return 'Gaining space with the pawn was better.';
+      return endgame ? 'Advancing the pawn was better.' : 'Gaining space with the pawn was better.';
     }
     return '';
   } catch { return ''; }
@@ -904,7 +923,9 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
     const board = c.board();
     const safe = !isHangingAfter(c, r.to);
     if (r.promotion) return 'This allows pawn promotion.';
-    if (r.captured && c.inCheck()) return 'This exposes the king.';
+    if (r.captured && c.inCheck()) {
+      return r.captured === 'p' ? 'This exposes the king.' : 'This allows a strong check.';
+    }
     if (r.piece === 'p' && isPassedPawn(board, r.to.charCodeAt(0) - 97, 8 - Number(r.to[1]), r.color)) {
       return 'This allows the passed pawn to advance.';
     }
@@ -916,10 +937,11 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
     if (!r.captured) {
       const target = detectPieceAttack(fenAfter, replyUci);
       if (target) return `This allows an attack on the ${target}.`;
+      if (detectQueenTradeOffer(fenAfter, replyUci)) return 'This allows a queen trade.';
     }
     if (c.inCheck() && safe) return 'This allows a strong check.';
     if (r.flags.includes('k') || r.flags.includes('q')) return 'This lets the opponent castle safely.';
-    if (safe && entersKingZone(board, r)) return 'This allows an attack near the king.';
+    if (safe && nonPawnCount(fenAfter) > 4 && entersKingZone(board, r)) return 'This allows an attack near the king.';
     if (safe && invadesEnemyHalf(r)) return `This lets the opponent's ${NAMES[r.piece]} invade.`;
     if (uci && lostCastlingRights(fenBefore, fenAfter, me)) {
       const moved = new Chess(fenBefore).get(uci.slice(0, 2));

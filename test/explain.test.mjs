@@ -186,4 +186,14 @@ test('explainMove detects back-rank mate, trapped pieces, and abandoned defender
     }),
     'Trading the knight was better.',
   );
+
+  // 13.Nxc8? -> 13...Qe5+ faces White's Qc5: must say queen trade, NOT "attack on the queen"!
+  const qe5After = 'r1N3nr/pp1k2pp/2n5/2Q5/1pB5/P7/2PP1PPP/qNB1K2R b K - 0 13';
+  assert.equal(
+    explainMove({
+      ply: 25, label: 'mistake', san: 'Nxc8', uci: 'd6c8', color: 'white', tacticalError: true,
+      fenAfter: qe5After, replyUci: 'a1e5',
+    }),
+    'This allows a queen trade.',
+  );
 });
