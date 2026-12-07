@@ -885,3 +885,40 @@ test('a checking offer can draw a queen away from a bishop it defends', () => {
   assert.doesNotMatch(explainMove({ ...miss,
     fenBefore: fenBefore.replace('pp1q2b1', 'pp2q1b1'), bestPv: ['c4d6', 'e7d6', 'g2h3'] }), /decoy/);
 });
+
+test('an evaluation change can explain the error when there is no concrete material loss', () => {
+  const move = {
+    label: 'mistake', san: 'Nxc5', uci: 'd7c5', color: 'black',
+    fenBefore: '2rr1bk1/1b1n1ppp/1q2pn2/1pNp4/1P1P4/6P1/1BPNQPBP/2R1R1K1 b - - 2 19',
+    fenAfter: '2rr1bk1/1b3ppp/1q2pn2/1pnp4/1P1P4/6P1/1BPNQPBP/2R1R1K1 w - - 0 20',
+    bestUci: 'b7c6', replyUci: 'd4c5', replyPv: ['d4c5', 'b6c6'], bestScore: { cp: -31 },
+  };
+  assert.equal(explainMove({ ...move, playedScore: { cp: -286 } }),
+    'The game was close to equal, but now Black is in a losing position.');
+  assert.equal(explainMove({ ...move, playedScore: { cp: -156 } }),
+    'The game was close to equal, but now White has the advantage.');
+  assert.doesNotMatch(explainMove({ ...move, playedScore: { cp: -72 } }), /close to equal|losing position/);
+  assert.doesNotMatch(explainMove({ ...move, playedScore: { cp: -286 }, bestScore: null }),
+    /close to equal|losing position/);
+});
+
+test('losing an advantage uses the mover color and leaves concrete mate language in place', () => {
+  const move = { label: 'mistake', color: 'white', bestScore: { cp: 198 }, playedScore: { cp: 42 } };
+  assert.equal(explainMove(move), 'The game is still close to equal, but White lost their advantage.');
+  assert.equal(explainMove({ ...move, color: 'black', bestScore: { cp: 260 } }),
+    'Black lost their winning advantage and now the game is close to equal.');
+  assert.equal(explainMove({ ...move, color: 'black', bestScore: { cp: 104 }, playedScore: { cp: -147 } }),
+    'The advantage has moved from Black to White.');
+  assert.equal(explainMove({ ...move, playedScore: { mate: -2 }, replyScore: { mate: 2 } }),
+    'This allows checkmate in 2.');
+});
+
+test('an equal capture does not hide a safer queen move behind an evaluation summary', () => {
+  assert.equal(explainMove({
+    label: 'mistake', san: 'Qxg5+', uci: 'e7g5', color: 'white',
+    fenBefore: '5r2/4QBk1/p2p3p/2pPb1q1/2P5/5RPP/5P1K/8 w - - 1 34',
+    fenAfter: '5r2/5Bk1/p2p3p/2pPb1Q1/2P5/5RPP/5P1K/8 b - - 0 34',
+    bestUci: 'e7b7', bestScore: { cp: 414 }, playedScore: { cp: 0 },
+    replyUci: 'h6g5', replyPv: ['h6g5', 'f7h5', 'f8f3'],
+  }), 'Moving the queen to a safer square was better.');
+});

@@ -1774,7 +1774,32 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
 }
 
 /** Tier 4 eval-aware outcome fallback when no concrete tactical or positional motif matched. */
-function outcomeFallback(label, isPunish, bestScore, playedScore) {
+function explainEvaluationTransition(best, played, me) {
+  if (!Number.isFinite(best?.cp) || !Number.isFinite(played?.cp) || best.cp - played.cp < 40) return '';
+  const mover = me === 'w' ? 'White' : 'Black';
+  const opponent = me === 'w' ? 'Black' : 'White';
+  const equal = 100;
+  const losing = 225;
+  if (Math.abs(best.cp) <= equal) {
+    if (played.cp <= -losing) return `The game was close to equal, but now ${mover} is in a losing position.`;
+    if (played.cp < -equal) return `The game was close to equal, but now ${opponent} has the advantage.`;
+  }
+  if (best.cp < -equal && best.cp > -losing && played.cp <= -losing) {
+    return `${mover} was worse off, but now they are in a losing position.`;
+  }
+  if (best.cp > equal && played.cp < -equal) {
+    return `The advantage has moved from ${mover} to ${opponent}.`;
+  }
+  if (best.cp > equal && Math.abs(played.cp) <= equal) {
+    if (best.cp >= losing) return `${mover} lost their winning advantage and now the game is close to equal.`;
+    return `The game is still close to equal, but ${mover} lost their advantage.`;
+  }
+  return '';
+}
+
+function outcomeFallback(label, isPunish, bestScore, playedScore, me) {
+  const transition = explainEvaluationTransition(bestScore, playedScore, me);
+  if (transition) return transition;
   const bestCp = scoreToCp(bestScore);
   const playedCp = scoreToCp(playedScore);
   if (label === 'miss') {
@@ -2298,9 +2323,9 @@ export function explainMove({
         }
       }
       if (replyAct) return replyAct;
-      return outcomeFallback(label, true, bestScore, playedScore);
+      return outcomeFallback(label, true, bestScore, playedScore, me);
     }
-    return outcomeFallback(label, false, bestScore, playedScore);
+    return outcomeFallback(label, false, bestScore, playedScore, me);
   }
 
   // Green arrow: Miss, non-tactical Mistake, Inaccuracy -> explain `bestUci`
@@ -2340,6 +2365,10 @@ export function explainMove({
       }
     }
     if (action) return action;
+    const transition = explainEvaluationTransition(bestScore, playedScore, me);
+    if (transition && replyUci && replyPv?.[0] === replyUci
+      && replyUci.slice(2, 4) === uci?.slice(2, 4)
+      && equalCaptureSequence(moveOnBoard(fenBefore, uci), replyPv)) return transition;
     const proph = detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci);
     if (proph) return proph;
     if (detectDefendsPiece(fenBefore, bestUci, { pawnOnly: true })
@@ -2355,7 +2384,7 @@ export function explainMove({
     if (weakensKingShield(fenBefore, uci, me)) {
       return 'Pushing pawns in front of the king weakens king safety.';
     }
-    return outcomeFallback(label, false, bestScore, playedScore);
+    return outcomeFallback(label, false, bestScore, playedScore, me);
   }
 
   // Positive moves (Best / Excellent / Good): concise factual description when something concrete occurred
