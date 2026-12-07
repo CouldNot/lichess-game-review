@@ -105,7 +105,7 @@ test('explainMove produces notation-free, arrow-aligned coach messages across al
 });
 
 test('explainMove avoids false material or ply-3 pin claims on real regression positions', () => {
-  // 18...Qb7?? in LC4zNBOG: blue arrow is 19.Nxc4 (captures pawn), must NOT say ply-3 Bf3 pin!
+  // 19.Nxc4 exploits the pin on b5 to the queen. The later Bf3 motif is unrelated to the arrow.
   const qb7Before = 'rn1r2k1/4bpp1/pq3np1/1p6/2pP1B2/2P4P/P2NBPP1/1R1Q1RK1 b - - 1 18';
   const qb7After = 'rn1r2k1/1q2bpp1/p4np1/1p6/2pP1B2/2P4P/P2NBPP1/1R1Q1RK1 w - - 2 19';
   assert.equal(
@@ -114,7 +114,7 @@ test('explainMove avoids false material or ply-3 pin claims on real regression p
       fenBefore: qb7Before, fenAfter: qb7After, replyUci: 'd2c4',
       replyPv: ['d2c4', 'f6d5', 'e2f3'],
     }),
-    'This loses a pawn.',
+    'This allows the opponent to win material because the pawn is pinned.',
   );
   // 24...a4 in LC4zNBOG: 25.Na5 is quiet; Black voluntarily plays 25...Bf8 26.Bxb8 in the 200k-node PV
   const a4Before = '1nr3k1/3qbpp1/5np1/pp6/3P1B2/1NP2B1P/P2Q1PP1/1R2R1K1 b - - 1 24';
@@ -520,7 +520,8 @@ test('a better pawn retreat is explained by safety even when a geometric defende
 test('a pinned versus mobile defender changes a free piece into an equal trade', () => {
   const common = { label: 'best', san: 'Bxd5', uci: 'g2d5', color: 'white', replyUci: 'e6d5', replyPv: ['e6d5'] };
   const rest = '/ppp2ppp/q3p3/3n4/3P4/2P3P1/PP3PBP/3QR1K1 w - - 0 21';
-  assert.equal(explainMove({ ...common, fenBefore: '4k2r' + rest }), 'This captures a free knight.');
+  assert.equal(explainMove({ ...common, fenBefore: '4k2r' + rest }),
+    'This wins material, taking advantage of the pinned defender.');
   assert.equal(explainMove({ ...common, fenBefore: '5k1r' + rest }), 'This trades a bishop for a knight.');
 });
 
@@ -668,4 +669,39 @@ test('opening a back-rank bishop takes priority on a recommended chain-creating 
   const fenBefore = 'rnbqk1nr/pp1p3p/6p1/2pPp3/2P1p3/2P2P2/P1Q3PP/R1B1KBNR b KQkq - 1 8';
   assert.equal(explainMove({ ply: 16, label: 'mistake', san: 'exf3', uci: 'e4f3', bestUci: 'd7d6',
     color: 'black', fenBefore }), 'The better move was to prepare a bishop for development.');
+});
+
+test('an off-target pawn pinned to its king cannot recapture', () => {
+  const move = { ply: 19, label: 'miss', san: 'c3', uci: 'c2c3', color: 'white', bestUci: 'b3d5' };
+  const pinned = 'r2qkbnr/3b1ppp/p3p3/np1p4/3P4/1B3N2/PPP2PPP/RNBQR1K1 w kq - 2 10';
+  const unpinned = 'r1kq1bnr/3b1ppp/p3p3/np1p4/3P4/1B3N2/PPP2PPP/RNBQR1K1 w - - 2 10';
+  const otherDefender = 'r2qkbnr/3b1ppp/p1p1p3/np1p4/3P4/1B3N2/PPP2PPP/RNBQR1K1 w kq - 2 10';
+
+  assert.equal(explainMove({ ...move, fenBefore: pinned }),
+    'This misses an opportunity to win material because the pawn is pinned.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: unpinned }), /because the pawn is pinned/);
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: otherDefender }), /because the pawn is pinned/);
+});
+
+test('a relative pin counts only when the material gained outweighs the recapture', () => {
+  const move = { ply: 49, label: 'brilliant', san: 'Rxb4', uci: 'b1b4', color: 'white' };
+  const freeRook = 'r5k1/2q3pp/4p3/p1Pp1r2/Qn1P4/4P3/3N1P1P/1R2K2R w K - 2 25';
+  const defendedRook = 'r1q3k1/6pp/4p3/p1Pp1r2/Qn1P4/4P3/3N1P1P/1R2K2R w K - 2 25';
+
+  assert.equal(explainMove({ ...move, fenBefore: freeRook }),
+    'This wins material, taking advantage of the pinned defender.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: defendedRook }), /pinned defender/);
+});
+
+test('capturing an already undefended pinned pawn does not credit the pin', () => {
+  const move = { label: 'excellent', san: 'Bxe6', uci: 'b3e6', color: 'white' };
+  const fenBefore = '4k3/8/4p3/8/8/1B6/8/4RK2 w - - 0 1';
+  assert.equal(explainMove({ ...move, fenBefore }), 'This captures a free pawn.');
+});
+
+test('an error can give the opponent a pawn win by uncovering a relative pin', () => {
+  const fenBefore = '2r2rk1/pp1qppbp/2n2np1/3p4/3P4/1QP2B1P/PP1N1PP1/R1BR2K1 w - - 7 13';
+  const fenAfter = '2r2rk1/pp1qppbp/2n2np1/3p4/3P4/2P2B1P/PPQN1PP1/R1BR2K1 b - - 8 13';
+  assert.equal(explainMove({ label: 'blunder', san: 'Qc2', uci: 'b3c2', color: 'white',
+    fenBefore, fenAfter, replyUci: 'c6d4' }), 'This allows the opponent to win material because the pawn is pinned.');
 });

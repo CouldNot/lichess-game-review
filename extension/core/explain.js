@@ -334,6 +334,76 @@ export function detectFreeCapture(fen, uci, { includePawns = false, allowTrade =
   } catch { return null; }
 }
 
+function firstPieceAlongRay(board, file, rank, df, dr) {
+  for (let f = file + df, r = rank + dr; board[r] && f >= 0 && f < 8; f += df, r += dr) {
+    if (board[r][f]) return { piece: board[r][f], square: sqName(f, r) };
+  }
+  return null;
+}
+
+/** Return the captured piece when a pinned pawn is what makes the capture profitable. */
+function winsMaterialThroughPinnedPawn(fen, uci) {
+  if (!fen || !uci) return null;
+  try {
+    const chess = new Chess(fen);
+    const capture = chess.move(toMoveObj(uci));
+    if (!capture.captured || capture.promotion || VAL[capture.captured] > VAL[capture.piece]) return null;
+
+    const board = chess.board();
+    const defender = chess.turn();
+    const pawns = chess.attackers(capture.to, defender).filter((sq) => chess.get(sq).type === 'p');
+    if (!pawns.length) return null;
+    const recaptures = chess.moves({ verbose: true }).filter((reply) => reply.to === capture.to && reply.captured);
+    if (recaptures.some((reply) => reply.piece !== 'p')) return null;
+
+    const targetFile = capture.to.charCodeAt(0) - 97;
+    const targetRank = 8 - Number(capture.to[1]);
+    const losingRecaptures = new Set();
+    let hasPin = false;
+    for (const pawn of pawns) {
+      const file = pawn.charCodeAt(0) - 97;
+      const rank = 8 - Number(pawn[1]);
+      const recapture = recaptures.find((reply) => reply.from === pawn);
+      for (const pinner of chess.attackers(pawn, capture.color)) {
+        if (!RAYS[chess.get(pinner).type]) continue;
+        const df = Math.sign(file - (pinner.charCodeAt(0) - 97));
+        const dr = Math.sign(rank - (8 - Number(pinner[1])));
+        if (df * (targetRank - rank) === dr * (targetFile - file)) continue;
+        const rear = firstPieceAlongRay(board, file, rank, df, dr);
+        if (!rear || rear.piece.color !== defender) continue;
+        if (!recapture && rear.piece.type === 'k') {
+          hasPin = true;
+          break;
+        }
+        // A relative pin matters only if taking the rear piece wins net material.
+        if (!recapture || recapture.promotion || VAL[capture.captured] + VAL[rear.piece.type] <= VAL[capture.piece]) continue;
+        if (detectFreeCapture(recapture.after, pinner + rear.square, { allowTrade: false, includePawns: true })) {
+          losingRecaptures.add(pawn);
+          hasPin = true;
+          break;
+        }
+      }
+    }
+    return hasPin && recaptures.every((reply) => losingRecaptures.has(reply.from)) ? capture.captured : null;
+  } catch { return null; }
+}
+
+function pinnedPawnWin(fen, uci) {
+  const captured = winsMaterialThroughPinnedPawn(fen, uci);
+  if (!captured) return '';
+  return captured === 'p'
+    ? 'This wins material because the pawn is pinned.'
+    : 'This wins material, taking advantage of the pinned defender.';
+}
+
+function isEqualOrBetterRecapture(fen, uci, reply) {
+  if (!fen || !uci || !reply || uci.slice(2, 4) !== reply.slice(2, 4)) return false;
+  try {
+    const move = new Chess(fen).move(toMoveObj(uci));
+    return Boolean(move.captured && VAL[move.captured] >= VAL[move.piece]);
+  } catch { return false; }
+}
+
 /** Detect if a forced mate (<= 3 moves) is a back-rank checkmate (king boxed behind own pawns). */
 function isBackRankMate(fenAfter, replyUci, replyScore, moverColor) {
   if (!fenAfter || !replyScore || !('mate' in replyScore) || replyScore.mate <= 0 || replyScore.mate > 3) return false;
@@ -1453,6 +1523,9 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     }
     if (!repeatsDiscovery) return `This misses a discovered attack on the ${disc.target}.`;
   }
+  if (bestUci !== uci && winsMaterialThroughPinnedPawn(fenBefore, bestUci)) {
+    return 'This misses an opportunity to win material because the pawn is pinned.';
+  }
   const free = detectFreeCapture(fenBefore, bestUci, { includePawns: true, allowTrade: false });
   if (free) return `This misses a free ${free}.`;
   const trapped = detectTrappedPiece(fenBefore, bestUci);
@@ -1651,6 +1724,10 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
       return 'A clean recapture.';
     }
+    if (m.captured) {
+      const pinnedWin = pinnedPawnWin(fenBefore, uci);
+      if (pinnedWin) return pinnedWin;
+    }
     const free = detectFreeCapture(fenBefore, uci, { allowTrade: false });
     if (free) {
       const capture = `This captures a free ${free}.`;
@@ -1810,6 +1887,8 @@ export function explainMove({
     if (checkResponse === 'capture') return 'This captures the checking piece.';
     const ignored = detectIgnoredThreat(fenBefore, uci, me);
     if (ignored) return `Brilliant! Ignoring the threat on the ${ignored}!`;
+    const pinnedTarget = winsMaterialThroughPinnedPawn(fenBefore, uci);
+    if (pinnedTarget && pinnedTarget !== 'p') return 'This wins material, taking advantage of the pinned defender.';
     if (fenBefore && uci) {
       try {
         const m = new Chess(fenBefore).move(toMoveObj(uci));
@@ -1844,6 +1923,8 @@ export function explainMove({
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';
     if (chkResp === 'block') return 'Only move! Blocks the check.';
     if (chkResp === 'evade') return 'Only move! Evades the check.';
+    const pinnedWin = pinnedPawnWin(fenBefore, uci);
+    if (pinnedWin) return pinnedWin;
     const freeGreat = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
     if (freeGreat) return `This captures a free ${freeGreat}.`;
     const saved = detectSavesPiece(fenBefore, uci);
@@ -1894,12 +1975,14 @@ export function explainMove({
           ? `This allows the opponent to win a ${disc.target} through a discovered attack.`
           : `This allows a discovered attack on the ${disc.target}.`;
       }
-      const free = detectFreeCapture(fenAfter, replyUci, { allowTrade: false });
-      if (free) {
-        // Don't call an equal/favorable trade recapture "leaves X hanging" (e.g. Bxe2+ Nxe2)
-        const played = fenBefore && uci ? (() => { try { return new Chess(fenBefore).move(toMoveObj(uci)); } catch { return null; } })() : null;
-        const isEqualRecapture = Boolean(played?.captured && replyUci.slice(2, 4) === played.to && VAL[played.captured] >= VAL[played.piece]);
-        if (!isEqualRecapture) {
+      if (!isEqualOrBetterRecapture(fenBefore, uci, replyUci)) {
+        const pinnedTarget = winsMaterialThroughPinnedPawn(fenAfter, replyUci);
+        if (pinnedTarget) {
+          const defender = pinnedTarget === 'p' ? 'pawn' : 'defender';
+          return explainAlso(`This allows the opponent to win material because the ${defender} is pinned.`);
+        }
+        const free = detectFreeCapture(fenAfter, replyUci, { allowTrade: false });
+        if (free) {
           const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
           if (abandoned) return `Moving the ${abandoned} leaves the ${free} undefended.`;
           if (detectIgnoredHangingPiece(fenBefore, uci, replyUci, me)) return `This ignores the threat on the ${free}.`;
