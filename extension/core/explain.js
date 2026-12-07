@@ -668,6 +668,37 @@ function pvNetMaterialChange(fenStart, pv, forColor, { targetSq, sliderSq, fenBe
   } catch { return null; }
 }
 
+/** Identify a capture whose immediate exchange on the landing square settles at a gain. */
+function winsMaterialAfterTrades(fen, uci, pv) {
+  if (!fen || !uci || pv?.[0] !== uci || pv.length < 3) return null;
+  const target = uci.slice(2, 4);
+  if (pv[1].slice(2, 4) !== target || pv[2].slice(2, 4) !== target) return null;
+  try {
+    const chess = new Chess(fen);
+    const first = chess.move(toMoveObj(uci));
+    if (!first.captured || first.promotion) return null;
+    let net = VAL[first.captured];
+    for (const reply of pv.slice(1, MATERIAL.plies)) {
+      if (reply.slice(2, 4) !== target) break;
+      const trade = chess.move(toMoveObj(reply));
+      if (!trade.captured || trade.promotion) return null;
+      net += (trade.color === first.color ? 1 : -1) * VAL[trade.captured];
+    }
+    if (net <= 0 || chess.moves({ verbose: true }).some((move) => move.to === target && move.captured)) return null;
+    const settled = pvNetMaterialChange(fen, pv, first.color);
+    if (!settled || settled.netDelta <= 0) return null;
+    // Keep the trade reason only when the initial victim describes the main gain.
+    const winsMoreValuablePiece = ['q', 'r', 'b', 'n'].some((piece) =>
+      VAL[piece] > VAL[first.captured]
+      && settled.bOpp[piece] - settled.aOpp[piece] > settled.bMe[piece] - settled.aMe[piece]);
+    return winsMoreValuablePiece ? null : NAMES[first.captured];
+  } catch { return null; }
+}
+
+function explainsPromotion(piece) {
+  return `This promotes a pawn to a ${NAMES[piece]}.`;
+}
+
 function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
   if (!fenBefore || !fenAfter || !pv?.length) return null;
   const oppColor = moverColor === 'w' ? 'b' : 'w';
@@ -1499,6 +1530,8 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     return bestScore.mate < playedScore.mate ? 'A faster checkmate was available.' : '';
   }
   if (!bestUci) return '';
+  const trade = bestUci !== uci ? winsMaterialAfterTrades(fenBefore, bestUci, bestPv) : null;
+  if (trade) return `This misses an opportunity to capture a ${trade} and win material after the follow-up trades.`;
   const fork = detectFork(fenBefore, bestUci);
   if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
   const ps = detectPinOrSkewer(fenBefore, bestUci);
@@ -1722,6 +1755,11 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       if (response === 'evade') return 'This evades the check.';
       return 'This blocks the check.';
     }
+    if (m.promotion) return explainsPromotion(m.promotion);
+    if (m.captured && replyPv?.length) {
+      const trade = winsMaterialAfterTrades(fenBefore, uci, [uci, ...replyPv]);
+      if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
+    }
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
       return 'A clean recapture.';
     }
@@ -1893,6 +1931,7 @@ export function explainMove({
     if (fenBefore && uci) {
       try {
         const m = new Chess(fenBefore).move(toMoveObj(uci));
+        if (m?.promotion) return explainsPromotion(m.promotion);
         if (m?.captured && m.captured !== 'p') {
           return `Brilliant sacrifice capturing the ${NAMES[m.captured]}!`;
         }
@@ -1907,6 +1946,12 @@ export function explainMove({
     if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
       return 'Great move forcing checkmate!';
     }
+    if (uci?.length === 5 && fenBefore) {
+      const promotion = moveOnBoard(fenBefore, uci)?.promotion;
+      if (promotion) return explainsPromotion(promotion);
+    }
+    const trade = replyPv?.length ? winsMaterialAfterTrades(fenBefore, uci, [uci, ...replyPv]) : null;
+    if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
     const ps = detectPinOrSkewer(fenBefore, uci, replyUci);
@@ -1921,11 +1966,11 @@ export function explainMove({
     if (counter === 'zwischenzug') return 'Great in-between move!';
     if (counter === 'counterthreat') return 'Great counterthreat!';
     if (secondScore && 'mate' in secondScore && secondScore.mate < 0) return 'This stops checkmate.';
-    if (detectMateThreat(fenBefore, uci)) return 'Great move! Threatens checkmate.';
     const chkResp = classifyCheckResponse(fenBefore, uci);
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';
     if (chkResp === 'block') return 'Only move! Blocks the check.';
     if (chkResp === 'evade') return 'Only move! Evades the check.';
+    if (detectMateThreat(fenBefore, uci)) return 'Great move! Threatens checkmate.';
     const pinnedWin = pinnedPawnWin(fenBefore, uci);
     if (pinnedWin) return pinnedWin;
     const freeGreat = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
@@ -1963,6 +2008,10 @@ export function explainMove({
       );
     }
     if (replyUci) {
+      const trade = winsMaterialAfterTrades(fenAfter, replyUci, replyPv);
+      if (trade && !isEqualOrBetterRecapture(fenBefore, uci, replyUci)) {
+        return explainAlso(`This allows the opponent to capture a ${trade} and win material after the follow-up trades.`);
+      }
       const fork = detectFork(fenAfter, replyUci);
       if (fork) return explainAlso(`This allows a fork on ${formatForkTargets(fork.pieces)}.`);
       const ps = detectPinOrSkewer(fenAfter, replyUci);

@@ -735,3 +735,44 @@ test('a recommended move can pressure a pinned pawn without forcing a material w
   assert.equal(explainMove({ ...move, fenBefore: pinned, label: 'inaccuracy', san: 'Be6', uci: 'c8e6',
     bestUci: 'e7f6' }), 'The better move was to add pressure to a pinned pawn.');
 });
+
+test('a settled exchange explains both allowing and missing the same rook capture', () => {
+  const position = '2k5/p1pr2bp/1p1pQ1P1/1q1P1B2/6p1/nP6/P4P2/2K4R w - - 2 32';
+  const bestPv = ['e6d7', 'b5d7', 'f5d7', 'c8d7'];
+  const miss = { label: 'miss', san: 'Qe8+', uci: 'e6e8', color: 'white', fenBefore: position,
+    bestUci: 'e6d7', bestPv };
+  assert.equal(explainMove(miss),
+    'This misses an opportunity to capture a rook and win material after the follow-up trades.');
+  assert.doesNotMatch(explainMove({ ...miss, bestPv: bestPv.slice(0, 3) }), /follow-up trades/);
+  assert.doesNotMatch(explainMove({ ...miss, fenBefore: position.replace('p1pr2bp', 'p1pb2bp') }),
+    /follow-up trades/);
+
+  const blunder = { label: 'blunder', san: 'Na3', uci: 'c2a3', color: 'black',
+    fenBefore: '2k5/p1pr2bp/1p1pQ1P1/1q1P1B2/6p1/1P6/P1n2P2/2K4R b - - 1 31',
+    fenAfter: position, replyUci: 'e6d7', replyPv: bestPv };
+  assert.equal(explainMove(blunder),
+    'This allows the opponent to capture a rook and win material after the follow-up trades.');
+});
+
+test('promotion names the new piece', () => {
+  const fenBefore = '8/P6k/8/8/8/8/8/7K w - - 0 1';
+  assert.equal(explainMove({ label: 'best', san: 'a8=Q', uci: 'a7a8q', color: 'white', fenBefore }),
+    'This promotes a pawn to a queen.');
+  assert.equal(explainMove({ label: 'excellent', san: 'a8=N', uci: 'a7a8n', color: 'white', fenBefore }),
+    'This promotes a pawn to a knight.');
+});
+
+test('a great king evasion can take priority over a resulting mate threat', () => {
+  const fenBefore = '4Q3/pkpB2bp/1p1p2P1/3q4/6p1/nP6/P4PK1/7R w - - 0 39';
+  assert.equal(explainMove({ label: 'great', san: 'Kg1', uci: 'g2g1', color: 'white', fenBefore }),
+    'Only move! Evades the check.');
+});
+
+test('a pawn capture does not headline an exchange that actually wins a queen', () => {
+  const fenBefore = '2r4k/4Q2p/p2p2p1/3BP3/3b1q2/2p5/P5PP/1R5K w - - 0 33';
+  const fenAfter = '2r4k/4Q2p/p2p2p1/4P3/3b1q2/1Bp5/P5PP/1R5K b - - 1 33';
+  const replyPv = ['d4e5', 'e7e5', 'd6e5', 'h2h4', 'c3c2', 'b3c2'];
+  const explanation = explainMove({ label: 'blunder', san: 'Bb3', uci: 'd5b3', color: 'white',
+    fenBefore, fenAfter, replyUci: 'd4e5', replyPv });
+  assert.doesNotMatch(explanation, /capture a pawn and win material after the follow-up trades/);
+});
