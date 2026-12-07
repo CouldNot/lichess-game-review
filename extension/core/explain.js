@@ -108,6 +108,9 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
     for (let k = 0; k < moves.length; k++) {
       const m = chess.move(toMoveObj(moves[k]));
       if (!m) break;
+      // Only trust deep PV material loss when the immediate reply is forcing (capture or check);
+      // quiet replies like 25.Na5 often trigger voluntary engine sacrifices in lost positions.
+      if (k === 0 && !m.captured && !chess.inCheck()) return null;
       const next = moves[k + 1];
       const nextIsCapture = Boolean(next && chess.get(next.slice(2, 4)));
       // Don't treat a PV-ending capture as quiet if the side to move can recapture on that square.
@@ -178,7 +181,7 @@ export function explainMove({
       if (free) return `This hangs a ${free} to ${replySan}.`;
       const lost = detectLostPieceInPv(fenBefore, fenAfter, replyPv, me);
       if (lost) return `This gives away ${lost} after ${replySan}.`;
-      return `This allows ${replySan}.`;
+      return bestHint ? `This allows ${replySan}. ${bestHint}` : `This allows ${replySan}.`;
     }
     return bestHint;
   }

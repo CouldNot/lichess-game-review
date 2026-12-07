@@ -96,3 +96,17 @@ test('pvToSanLine and pvToLineMoves format numbered SAN continuation lines', () 
   );
   assert.equal(pvToSanLine(afterF4, ['f8b4'], 5), null);
 });
+
+test('explainMove does not claim material loss on quiet replies with voluntary engine sacrifices', () => {
+  // 24...a4 in LC4zNBOG: 25.Na5 is quiet; Black voluntarily plays 25...Bf8 26.Bxb8 in the 200k-node PV
+  const fenBefore = '1nr3k1/3qbpp1/5np1/pp6/3P1B2/1NP2B1P/P2Q1PP1/1R2R1K1 b - - 1 24';
+  const fenAfter = '1nr3k1/3qbpp1/5np1/1p6/p2P1B2/1NP2B1P/P2Q1PP1/1R2R1K1 w - - 0 25';
+  assert.equal(
+    explainMove({
+      label: 'mistake', san: 'a4', uci: 'a5a4', color: 'black', tacticalError: true,
+      fenBefore, fenAfter, bestSan: 'Nc6', replyUci: 'b3a5', replySan: 'Na5',
+      replyPv: ['b3a5', 'e7f8', 'f4b8', 'f6d5', 'f3d5', 'd7d5'],
+    }),
+    'This allows Na5. Nc6 was best.',
+  );
+});
