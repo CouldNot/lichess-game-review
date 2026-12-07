@@ -157,8 +157,15 @@
         font-size: 11px !important;
       }
       .lgr-key-move {
-        box-shadow: inset 2px 0 0 #5fae3e !important;
+        box-shadow: inset 2px 0 0 var(--lgr-key-color, #5fae3e) !important;
+        color: var(--lgr-key-color) !important;
+        font-weight: 600 !important;
         align-items: center !important;
+      }
+      .lgr-key-move.a1t,
+      .lgr-key-move.active {
+        background: color-mix(in srgb, var(--lgr-key-color, #5fae3e) 22%, #2e2b28) !important;
+        color: var(--lgr-key-color) !important;
       }
       cg-board square.last-move {
         background-color: var(--lgr-move-tint, rgba(155, 199, 0, 0.41)) !important;
@@ -175,10 +182,11 @@
         const el = moves[i];
         const p = plies[i];
         if (!el || !p || !p.keyMoment) continue;
+        const info = META_LABELS[p.label] || META_LABELS.best;
         if (!el.classList.contains('lgr-key-move')) el.classList.add('lgr-key-move');
+        el.style.setProperty('--lgr-key-color', info.color);
         let badge = el.querySelector(':scope > .lgr-inline-badge');
         if (!badge) {
-          const info = META_LABELS[p.label] || META_LABELS.best;
           badge = document.createElement('span');
           badge.className = `lgr-inline-badge${info.glyph.length > 1 ? ' lgr-wide' : ''}`;
           badge.textContent = info.glyph;
@@ -191,7 +199,10 @@
 
     function clearLichessMoves() {
       document.querySelectorAll('.lgr-inline-badge').forEach((el) => el.remove());
-      document.querySelectorAll('.lgr-key-move').forEach((el) => el.classList.remove('lgr-key-move'));
+      document.querySelectorAll('.lgr-key-move').forEach((el) => {
+        el.classList.remove('lgr-key-move');
+        el.style.removeProperty('--lgr-key-color');
+      });
     }
 
     // ---- 2. Board overlay (icon badge + best-move arrow over cg-board) ----
