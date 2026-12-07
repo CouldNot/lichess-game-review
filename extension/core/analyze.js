@@ -148,6 +148,8 @@ export function classificationInput(prepared, evals) {
       ...p,
       best: before?.[0],
       second: before?.[1],
+      reply: after?.[0]?.uci ?? null,
+      allowsMate: Boolean(after?.[0]?.score && 'mate' in after[0].score && after[0].score.mate > 0),
       // material the mover ends up with vs. before the move, after the opponent's best reply line
       playedMaterial: after ? settledBalance(p.fenAfter, after[0].pv, me) - base
         : materialBalance(p.fenAfter, me) - base,
@@ -179,11 +181,17 @@ export function labelPlies(input, params) {
     const moverScore = isTop ? p.best.score : p.played;
     const evalAfter = moverScore ? (p.color === 'white' ? moverScore : negate(moverScore)) : null;
     const bestUci = p.best ? p.best.uci : null;
+    const replyUci = p.reply ?? null;
+    const tacticalError = labels[i].label === 'blunder'
+      || (labels[i].label === 'mistake' && ((p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate)));
     return {
       ply: p.ply, color: p.color, san: p.san, uci: p.uci,
       from: p.uci.slice(0, 2), to: p.to,
       best: bestUci,
       bestSan: bestUci ? (isTop ? p.san : uciToSan(p.fenBefore, bestUci)) : null,
+      reply: replyUci,
+      replySan: replyUci ? uciToSan(p.fenAfter, replyUci) : null,
+      tacticalError,
       evalAfter,
       label: labels[i].label,
       loss: round(labels[i].loss),

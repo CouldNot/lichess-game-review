@@ -17,8 +17,29 @@
     miss:       { name: 'Miss',       glyph: '✕',  color: '#e05a47' },
     blunder:    { name: 'Blunder',    glyph: '??', color: '#cc3333' },
   };
-  const BAD_LABELS = new Set(['inaccuracy', 'mistake', 'miss', 'blunder']);
+  const ARROW_COLORS = {
+    green:  '#5fae3e',
+    red:    '#e05a47',
+    blue:   '#4b8fd6',
+    orange: '#e58f2a',
+  };
   const SUMMARY_CATS = ['brilliant', 'great', 'best', 'miss', 'blunder'];
+
+  function arrowForPly(p, viewerColor) {
+    if (!p) return null;
+    const toArrow = (uci, color) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), color });
+    const isPunish = p.label === 'blunder' || (p.label === 'mistake' && p.tacticalError);
+    if (isPunish && p.reply) {
+      return toArrow(p.reply, p.color === viewerColor ? 'red' : 'blue');
+    }
+    if ((p.label === 'miss' || p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'blunder') && p.best && p.best !== p.uci) {
+      return toArrow(p.best, 'green');
+    }
+    if (p.label === 'brilliant' && p.reply && ((p.replySan && p.replySan.includes('x')) || (p.to && p.reply.slice(2, 4) === p.to))) {
+      return toArrow(p.reply, 'orange');
+    }
+    return null;
+  }
 
   function formatEval(score) {
     if (!score) return '';
@@ -137,15 +158,16 @@
     `;
     document.head.append(inlineStyle);
 
-    // Stamp move-quality icons directly into Lichess's existing move elements
+    // Stamp move-quality icons directly into Lichess's move list for key moments only
+    // (every move still shows its icon on the board itself when stepped through).
     function decorateLichessMoves() {
       const moves = getLichessMoves();
       const count = Math.min(moves.length, plies.length);
       for (let i = 0; i < count; i++) {
         const el = moves[i];
         const p = plies[i];
-        if (!el || !p) continue;
-        if (p.keyMoment && !el.classList.contains('lgr-key-move')) el.classList.add('lgr-key-move');
+        if (!el || !p || !p.keyMoment) continue;
+        if (!el.classList.contains('lgr-key-move')) el.classList.add('lgr-key-move');
         let badge = el.querySelector(':scope > .lgr-inline-badge');
         if (!badge) {
           const info = META_LABELS[p.label] || META_LABELS.best;
@@ -173,6 +195,7 @@
       .overlay { position: fixed; pointer-events: none; z-index: 2147482990; overflow: visible; }
       .overlay[hidden] { display: none; }
       svg.arrows { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+      .best-arrow[hidden] { display: none; }
       .badge { position: absolute; width: 26px; height: 26px; border-radius: 50%;
         display: flex; align-items: center; justify-content: center;
         color: #fff; font: 900 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -183,12 +206,13 @@
     <div class="overlay" hidden>
       <svg class="arrows" viewBox="0 0 100 100" preserveAspectRatio="none">
         <defs>
-          <marker id="lgr-head" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
-            <polygon points="0 0, 4 2, 0 4" fill="#5fae3e" fill-opacity="0.88" />
-          </marker>
+          ${Object.entries(ARROW_COLORS).map(([name, hex]) =>
+            `<marker id="lgr-head-${name}" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
+              <polygon points="0 0, 4 2, 0 4" fill="${hex}" fill-opacity="0.88" />
+            </marker>`).join('')}
         </defs>
         <line class="best-arrow" x1="0" y1="0" x2="0" y2="0" stroke="#5fae3e" stroke-opacity="0.82"
-          stroke-width="2.1" stroke-linecap="round" marker-end="url(#lgr-head)" hidden />
+          stroke-width="2.1" stroke-linecap="round" marker-end="url(#lgr-head-green)" hidden />
       </svg>
       <div class="badge" hidden></div>
     </div>`;
@@ -272,15 +296,18 @@
       badgeEl.style.left = `${(col + 1) * 12.5}%`;
       badgeEl.style.top = `${row * 12.5}%`;
 
-      if (BAD_LABELS.has(p.label) && p.best && p.best !== p.uci) {
-        const from = squareToCoords(p.best.slice(0, 2), flipped);
-        const to = squareToCoords(p.best.slice(2, 4), flipped);
+      const arrow = arrowForPly(p, myColor);
+      if (arrow) {
+        const from = squareToCoords(arrow.from, flipped);
+        const to = squareToCoords(arrow.to, flipped);
         const x1 = (from.col + 0.5) * 12.5;
         const y1 = (from.row + 0.5) * 12.5;
         const x2 = (to.col + 0.5) * 12.5;
         const y2 = (to.row + 0.5) * 12.5;
         const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
         const trim = 2.6;
+        arrowEl.setAttribute('stroke', ARROW_COLORS[arrow.color] || ARROW_COLORS.green);
+        arrowEl.setAttribute('marker-end', `url(#lgr-head-${arrow.color})`);
         arrowEl.setAttribute('x1', String(x1));
         arrowEl.setAttribute('y1', String(y1));
         arrowEl.setAttribute('x2', String(x2 - (dx / len) * trim));
@@ -338,6 +365,15 @@
     }
 
     let suppressObserver = false;
+    let animTimer = null;
+
+    function stopAnimation() {
+      if (animTimer != null) {
+        clearTimeout(animTimer);
+        animTimer = null;
+      }
+    }
+
     function goToPly(ply, driveLichess) {
       const clamped = Math.max(0, Math.min(plies.length, ply));
       currentPly = clamped;
@@ -349,13 +385,32 @@
       }
     }
 
+    function animateToPly(targetPly) {
+      stopAnimation();
+      const target = Math.max(0, Math.min(plies.length, targetPly));
+      const steps = Math.abs(target - currentPly);
+      if (steps <= 1) {
+        goToPly(target, true);
+        return;
+      }
+      const dir = target > currentPly ? 1 : -1;
+      const stepMs = 200;
+      const tick = () => {
+        if (!activeInstance || currentPly === target) { animTimer = null; return; }
+        goToPly(currentPly + dir, true);
+        if (currentPly !== target) animTimer = setTimeout(tick, stepMs);
+        else animTimer = null;
+      };
+      tick();
+    }
+
     function nextKeyMoment() {
       const next = keyIndices.find((k) => k > currentPly);
-      if (next != null) goToPly(next, true);
+      if (next != null) animateToPly(next);
     }
     function prevKeyMoment() {
       const prev = [...keyIndices].reverse().find((k) => k < currentPly);
-      if (prev != null) goToPly(prev, true);
+      if (prev != null) animateToPly(prev);
     }
 
     $('.close').addEventListener('click', () => destroy());
@@ -373,7 +428,7 @@
     // Sync automatically whenever Lichess's move list changes or re-renders
     const syncFromLichess = () => {
       decorateLichessMoves();
-      if (suppressObserver) return;
+      if (suppressObserver || animTimer != null) return;
       const p = readLichessActivePly();
       if (p != null && p !== currentPly && p <= plies.length) {
         currentPly = p;
@@ -399,6 +454,7 @@
     window.addEventListener('hashchange', syncFromLichess);
 
     function destroy() {
+      stopAnimation();
       moveObserver.disconnect();
       orientObserver?.disconnect();
       resizeObserver?.disconnect();
