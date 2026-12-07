@@ -1048,3 +1048,23 @@ test('a knight offer requires a legal capture that wins the whole piece', () => 
     assert.doesNotMatch(explainMove({ ...position, fenBefore, fenAfter }), /en prise/);
   }
 });
+
+test('a recommended capture can sacrifice the piece that takes', () => {
+  const move = {
+    label: 'miss', color: 'white', ply: 35, san: 'Na4', uci: 'c3a4',
+    fenBefore: 'r1b1rbk1/1pqn1ppp/p1p2n2/2p1N3/3PPP2/1PN1B1P1/P3Q1BP/2RR2K1 w - - 3 18',
+    fenAfter: 'r1b1rbk1/1pqn1ppp/p1p2n2/2p1N3/N2PPP2/1P2B1P1/P3Q1BP/2RR2K1 b - - 4 18',
+    bestUci: 'e5f7', bestScore: { cp: 348 }, bestPv: ['e5f7', 'c5d4'],
+    playedScore: { cp: 13 }, replyUci: 'c5d4',
+  };
+  assert.equal(explainMove(move), 'The better move was to sacrifice a knight with a capture.');
+  assert.doesNotMatch(explainMove({ ...move, bestScore: { cp: -350 }, playedScore: { cp: -610 } }), /sacrifice/);
+  assert.doesNotMatch(explainMove({ ...move, playedScore: { cp: 325 } }), /sacrifice/);
+
+  assert.doesNotMatch(explainMove({
+    label: 'mistake', color: 'white', ply: 1, san: 'Nc4', uci: 'e5c4',
+    fenBefore: '4k3/5b2/8/4N3/8/8/8/4K3 w - - 0 1',
+    fenAfter: '4k3/5b2/8/8/2N5/8/8/4K3 b - - 1 1',
+    bestUci: 'e5f7', bestScore: { cp: 0 }, bestPv: ['e5f7', 'e8f7'], playedScore: { cp: -180 },
+  }), /sacrifice/);
+});

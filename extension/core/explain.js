@@ -1722,14 +1722,25 @@ function offersDecoy(fen, uci) {
   });
 }
 
-/** Recognize a non-capturing recommendation that lets the opponent take the moved piece. */
-function explainPieceOffer(fen, uci, score) {
-  if (!fen || !uci || !Number.isFinite(score?.cp) || score.cp < -EQUAL_CP) return '';
-  const move = moveOnBoard(fen, uci);
-  if (!move || move.captured || !'nbrq'.includes(move.piece)) return '';
+/** Find the material the opponent can take on the moved piece's square. */
+function recommendedPieceOffer(fen, uci, bestUci, bestScore, playedScore) {
+  if (!fen || !bestUci || bestUci === uci || !Number.isFinite(bestScore?.cp) || bestScore.cp < -WINNING_CP) return null;
+  const move = moveOnBoard(fen, bestUci);
+  if (!move || !'nbrq'.includes(move.piece)) return null;
   const after = new Chess(move.after);
-  if (exchangeGain(after, move.to) !== VAL[move.piece]) return '';
-  return `The better move was to leave a ${NAMES[move.piece]} en prise.`;
+  const gain = exchangeGain(after, move.to);
+  if (move.captured) {
+    const played = scoreToCp(playedScore);
+    if (!Number.isFinite(played) || bestScore.cp - played < EQUAL_CP || gain <= VAL[move.captured]) return null;
+  } else if (bestScore.cp < -EQUAL_CP || gain !== VAL[move.piece]) {
+    return null;
+  }
+  return {
+    capture: Boolean(move.captured),
+    text: move.captured
+      ? `The better move was to sacrifice a ${NAMES[move.piece]} with a capture.`
+      : `The better move was to leave a ${NAMES[move.piece]} en prise.`,
+  };
 }
 
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
@@ -1785,6 +1796,8 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
   const trapped = detectTrappedPiece(fenBefore, bestUci);
   if (trapped) return `This misses a chance to trap the ${trapped}.`;
   if (detectMateThreat(fenBefore, bestUci)) return 'This misses a checkmate threat.';
+  const offer = recommendedPieceOffer(fenBefore, uci, bestUci, bestScore, playedScore);
+  if (offer?.capture) return offer.text;
   const won = detectWonMaterialInPv(fenBefore, bestPv, me);
   if (won) {
     // Don't say "misses a chance to win X" if the played move itself already captured a piece of >= that value
@@ -1792,12 +1805,12 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
       try {
         const pm = new Chess(fenBefore).move(toMoveObj(uci));
         const wonVal = { 'a pawn': 1, 'a knight': 3, 'a bishop': 3, 'a rook': 5, 'a queen': 9 }[won] ?? 0;
-        if (pm?.captured && wonVal && VAL[pm.captured] >= wonVal) return '';
+        if (pm?.captured && wonVal && VAL[pm.captured] >= wonVal) return offer?.text ?? '';
       } catch {}
     }
     return `This misses a chance to win ${won}.`;
   }
-  return '';
+  return offer?.text ?? '';
 }
 
 /** Tier 4 eval-aware outcome fallback when no concrete tactical or positional motif matched. */
@@ -2369,10 +2382,10 @@ export function explainMove({
           return replyAct + ` This misses an opportunity to threaten the ${target}.`;
         }
       }
-      if (replyAct) return replyAct;
-      const fallback = outcomeFallback(label, true, bestScore, playedScore, me);
-      const offer = explainPieceOffer(fenBefore, bestUci, bestScore);
-      return offer ? fallback + ' ' + offer : fallback;
+      if (replyAct && replyAct !== 'This allows a strong check.') return replyAct;
+      const fallback = replyAct || outcomeFallback(label, true, bestScore, playedScore, me);
+      const offer = recommendedPieceOffer(fenBefore, uci, bestUci, bestScore, playedScore);
+      return offer && (!replyAct || offer.capture) ? fallback + ' ' + offer.text : fallback;
     }
     return outcomeFallback(label, false, bestScore, playedScore, me);
   }
@@ -2395,8 +2408,6 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
-    const offer = explainPieceOffer(fenBefore, bestUci, bestScore);
-    if (offer) return offer;
     // Distinguish a single winning continuation from a generally favorable position.
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;
