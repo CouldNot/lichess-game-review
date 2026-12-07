@@ -639,8 +639,7 @@
         coachMove.textContent = 'Variation';
         coachMove.style.color = isLight ? '#5c5853' : '#c7c5c1';
         evalPill.hidden = true;
-        coachNote.hidden = false;
-        coachNote.textContent = 'Exploring sideline. Lichess engine arrows are active.';
+        coachNote.hidden = true;
         coachExtra.hidden = false;
         coachAction.textContent = 'Return to game';
         coachAction.dataset.mode = 'return';
