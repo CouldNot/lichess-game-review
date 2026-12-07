@@ -294,3 +294,42 @@ test('explainMove v37 deep-audit regressions (saves, fork, traps, king defender)
     'Moving the king leaves a pawn undefended.',
   );
 });
+
+test('explainBookMove avoids pawn-chain, queen-retreat, and non-trade capture edge cases (v38)', () => {
+  // Englund Gambit 1. d4 e5 2. dxe5 d6: e5 is a single pawn, NOT a pawn chain
+  const englundFen = 'rnbqkbnr/pppp1ppp/8/4P3/8/8/PPP1PPPP/RNBQKBNR b KQkq - 0 2';
+  assert.equal(
+    explainMove({
+      ply: 4, label: 'book', san: 'd6', uci: 'd7d6', color: 'black', keyMoment: true,
+      fenBefore: englundFen, openingName: 'Englund Gambit: Hartlaub-Charlick Gambit',
+    }),
+    'Challenges the center in the Englund Gambit: Hartlaub-Charlick Gambit.',
+  );
+
+  // Scandinavian 3...Qd8 retreats the queen, must NOT say "Brings the queen into play"
+  const scandFen = 'rnb1kbnr/ppp1pppp/8/3q4/8/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 3';
+  assert.equal(
+    explainMove({
+      ply: 6, label: 'book', san: 'Qd8', uci: 'd5d8', color: 'black', keyMoment: true,
+      fenBefore: scandFen, openingName: 'Scandinavian Defense',
+    }),
+    'Retreats the queen in the Scandinavian Defense.',
+  );
+  assert.equal(
+    explainMove({
+      ply: 6, label: 'book', san: 'Qa5', uci: 'd5a5', color: 'black', keyMoment: true,
+      fenBefore: scandFen, openingName: 'Scandinavian Defense',
+    }),
+    'Repositions the queen in the Scandinavian Defense.',
+  );
+
+  // Fried Liver Kxf7 captures the knight, must NOT say "Trades the knight"
+  const friedLiverFen = 'r1bqkb1r/ppp2Npp/2n5/3np3/2B5/8/PPPP1PPP/RNBQK2R b KQkq - 0 6';
+  assert.equal(
+    explainMove({
+      ply: 12, label: 'book', san: 'Kxf7', uci: 'e8f7', color: 'black', keyMoment: true,
+      fenBefore: friedLiverFen, openingName: 'Italian Game: Fried Liver Attack',
+    }),
+    'Captures the knight in the Italian Game: Fried Liver Attack.',
+  );
+});

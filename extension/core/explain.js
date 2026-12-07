@@ -351,7 +351,7 @@ export function detectTrappedPiece(fen, uci) {
       const targetSq = att.to;
       const targetType = att.captured;
       // Only consider pieces threatened profitably (attacker < target) or undefended
-      if (VAL[m.piece] >= VAL[targetType] && isDefendedBySide(chess.fen(), targetSq, oppColor)) continue;
+      if (VAL[m.piece] >= VAL[targetType] && isSquareDefendedBy(chess.board(), targetSq, oppColor)) continue;
       const escapes = chess.moves({ square: targetSq, verbose: true });
       const hasSafeEscape = escapes.some((esc) => {
         // Capturing an equal/higher-value piece counts as escaping
@@ -842,7 +842,7 @@ function detectIgnoredThreat(fenBefore, uci, me) {
     const before = new Chess(fenBefore);
     const threatened = oppProbe.moves({ verbose: true })
       .filter((x) => x.captured && x.captured !== 'p' && x.captured !== 'k' && x.to !== movedFrom)
-      .filter((x) => VAL[x.captured] > VAL[x.piece] || !isDefendedBySide(fenBefore, x.to, me))
+      .filter((x) => VAL[x.captured] > VAL[x.piece] || !isSquareDefendedBy(before.board(), x.to, me))
       .sort((a, b) => VAL[b.captured] - VAL[a.captured]);
     if (!threatened.length) return null;
     const piece = before.get(threatened[0].to);
@@ -916,7 +916,7 @@ function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
     const cBest = new Chess(fenBefore);
     if (!cBest.move(toMoveObj(bestUci))) return '';
     const fenBest = cBest.fen();
-    if (!isDefendedBySide(fenBefore, targetSq, me) && isDefendedBySide(fenBest, targetSq, me)) {
+    if (!isSquareDefendedBy(before.board(), targetSq, me) && isSquareDefendedBy(cBest.board(), targetSq, me)) {
       return 'Defending the pawn was better.';
     }
     return '';
@@ -1177,8 +1177,41 @@ function outcomeFallback(label, isPunish, bestScore, playedScore) {
   return 'A slightly more accurate move was available.';
 }
 
+/** Classify what a pawn push challenges: 'chain' (enemy pawn supported by/supporting another pawn), 'center' (d/e pawn), or 'pawn'. */
+function classifyPawnChallenge(board, m) {
+  if (m.piece !== 'p') return null;
+  const rank = Number(m.to[1]);
+  if (rank < 3 || rank > 6) return null;
+  const f = m.to.charCodeAt(0) - 97;
+  const targetRankIdx = m.color === 'w' ? (8 - (rank + 1)) : (8 - (rank - 1));
+  if (targetRankIdx < 0 || targetRankIdx > 7) return null;
+  const opp = m.color === 'w' ? 'b' : 'w';
+  let foundFile = -1;
+  for (const df of [-1, 1]) {
+    const tf = f + df;
+    if (tf < 0 || tf > 7) continue;
+    const sq = board[targetRankIdx][tf];
+    if (sq && sq.type === 'p' && sq.color === opp) {
+      // Check if this enemy pawn is part of a pawn chain (diagonally linked to another enemy pawn)
+      for (const dr of [-1, 1]) {
+        const cr = targetRankIdx + dr;
+        if (cr < 0 || cr > 7) continue;
+        for (const cdf of [-1, 1]) {
+          const cf = tf + cdf;
+          if (cf < 0 || cf > 7) continue;
+          const adj = board[cr][cf];
+          if (adj && adj.type === 'p' && adj.color === opp) return 'chain';
+        }
+      }
+      foundFile = tf;
+    }
+  }
+  if (foundFile < 0) return null;
+  return (foundFile === 3 || foundFile === 4) ? 'center' : 'pawn';
+}
+
 /** Produce a natural, notation-free description of a book move (avoiding robotic "Book move: X: Y."). */
-function explainBookMove(fenBefore, uci, openingName) {
+function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prevUci = null) {
   const suffix = openingName
     ? ` in ${/^the /i.test(openingName) ? openingName : `the ${openingName}`}`
     : '';
@@ -1194,9 +1227,11 @@ function explainBookMove(fenBefore, uci, openingName) {
     if (m.flags.includes('k') || m.flags.includes('q')) {
       lead = 'Castles to safety';
     } else if (m.captured) {
-      if (m.piece === 'p' && 'cde'.includes(m.to[0])) lead = 'Captures in the center';
+      const isRecap = Boolean(prevCaptured && prevUci && m.to === prevUci.slice(2, 4));
+      if (m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Captures in the center';
       else if (m.captured === 'p') lead = 'Captures a pawn';
-      else lead = `Trades the ${NAMES[m.captured]}`;
+      else if (m.piece === m.captured) lead = `Trades the ${NAMES[m.captured]}`;
+      else lead = isRecap ? `Recaptures the ${NAMES[m.captured]}` : `Captures the ${NAMES[m.captured]}`;
     } else if (m.piece === 'b' && ['b2', 'g2', 'b7', 'g7'].includes(m.to) && m.from[1] === backRank) {
       lead = 'Fianchettoes the bishop';
     } else if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank) {
@@ -1210,10 +1245,17 @@ function explainBookMove(fenBefore, uci, openingName) {
       else if ('cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Fights for the center';
       else if (supportsCentralPawn(board, m)) lead = 'Supports the center';
       else if (preparesFianchetto(board, m)) lead = 'Prepares to fianchetto the bishop';
-      else if (isPawnBreak(c, m)) lead = 'Challenges the pawn chain';
-      else lead = 'Standard theory';
+      else {
+        const ch = classifyPawnChallenge(board, m);
+        if (ch === 'chain') lead = 'Challenges the pawn chain';
+        else if (ch === 'center') lead = 'Challenges the center';
+        else if (ch === 'pawn') lead = 'Challenges the pawn';
+        else lead = 'Standard theory';
+      }
     } else if (m.piece === 'q') {
-      lead = 'Brings the queen into play';
+      if (m.to[1] === backRank) lead = 'Retreats the queen';
+      else if (m.from[1] === backRank) lead = 'Brings the queen into play';
+      else lead = 'Repositions the queen';
     } else if (m.piece === 'r') {
       lead = 'Activates the rook';
     } else {
@@ -1310,7 +1352,7 @@ export function explainMove({
 
   if (label === 'book') {
     if (!keyMoment) return '';
-    return explainBookMove(fenBefore, uci, openingName);
+    return explainBookMove(fenBefore, uci, openingName, prevCaptured, prevUci);
   }
   if (label === 'forced') return 'Only legal move.';
   if (san && san.endsWith('#')) return 'Checkmate.';
