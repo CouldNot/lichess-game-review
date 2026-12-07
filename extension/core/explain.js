@@ -2,11 +2,13 @@
 import { Chess } from '../vendor/chess.js';
 import { MATERIAL } from './config.js';
 import { exchangeGain } from './exchange.js';
+import { createsLadderThreat, ladderMateInLine } from './ladder.js';
 import { positionKey } from './position.js';
 
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const ERRORS = new Set(['mistake', 'miss', 'blunder']);
+const LADDER_THREAT = 'This threatens to deliver a ladder mate.';
 
 const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const ORTH = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -2159,7 +2161,16 @@ export function explainMove({
     return explainBookMove(fenBefore, uci, openingName, prevCaptured, prevUci);
   }
   if (label === 'forced') return 'Only legal move.';
-  if (san && san.endsWith('#')) return 'Checkmate.';
+  if (san?.endsWith('#')) return ladderMateInLine(fenBefore, [uci]) ? 'This delivers a ladder mate.' : 'Checkmate.';
+  if (replyScore?.mate > 0 && replyUci
+    && ladderMateInLine(fenAfter, replyPv?.[0] === replyUci ? replyPv : [replyUci])) {
+    return addMissedOpportunity('This allows the opponent to deliver a ladder mate.', { fenBefore, uci, bestUci, bestScore });
+  }
+  if (bestScore?.mate > 0 && bestUci && bestUci !== uci
+    && (!(playedScore?.mate > 0) || playedScore.mate > bestScore.mate)
+    && ladderMateInLine(fenBefore, bestPv?.[0] === bestUci ? bestPv : [bestUci])) {
+    return 'This misses an opportunity to deliver a ladder mate.';
+  }
 
   if (label === 'brilliant') {
     if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
@@ -2196,6 +2207,10 @@ export function explainMove({
     }
     const trade = replyPv?.length ? winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]) : null;
     if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
+    if (createsLadderThreat(fenBefore, fenAfter, me)) {
+      const free = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
+      return free ? `This captures a free ${free}. ${LADDER_THREAT}` : LADDER_THREAT;
+    }
     const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
     if (check) return `This will win material through a ${check.kind}.`;
     if (replyPv?.[0]?.slice(2, 4) === uci?.slice(2, 4) && fenBefore && uci) {
@@ -2390,7 +2405,11 @@ export function explainMove({
   // Positive moves (Best / Excellent / Good): concise factual description when something concrete occurred
   if (label === 'best' || label === 'excellent' || label === 'good') {
     if (perpetualCheck(fenAfter, replyUci, replyScore, replyPv)) return 'This can draw by repetition.';
-    return explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv });
+    const note = explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv });
+    if (createsLadderThreat(fenBefore, fenAfter, me)) {
+      return note ? note + ' ' + LADDER_THREAT : LADDER_THREAT;
+    }
+    return note;
   }
   return '';
 }

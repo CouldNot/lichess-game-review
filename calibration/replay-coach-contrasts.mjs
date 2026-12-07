@@ -43,8 +43,9 @@ const branches = align ? cases.map(({ bestMove, replySan }, i) => ({
   best: follow(positions[i].fenBefore, bestMove),
   reply: follow(positions[i].fenAfter, replySan),
 })) : [];
+const searchable = (branch) => branch && !branch.mate && !branch.draw ? branch.fen : null;
 const fens = [...new Set(positions.flatMap((p, i) => [
-  p.fenBefore, p.fenAfter, branches[i]?.best?.fen, branches[i]?.reply?.fen,
+  p.fenBefore, p.terminal ? null : p.fenAfter, searchable(branches[i]?.best), searchable(branches[i]?.reply),
 ]).filter(Boolean))];
 const engine = await createNodePool(Math.min(fens.length, 4));
 try {

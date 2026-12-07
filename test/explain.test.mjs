@@ -922,3 +922,32 @@ test('an equal capture does not hide a safer queen move behind an evaluation sum
     replyUci: 'h6g5', replyPv: ['h6g5', 'f7h5', 'f8f3'],
   }), 'Moving the queen to a safer square was better.');
 });
+
+test('a ladder mate requires two sliders and a legal mate on the board edge', () => {
+  const fenBefore = '5k2/1pR4p/p3p3/4p2p/8/2P1P3/PP4r1/2KR4 w - - 0 28';
+  const removed = fenBefore.replace('1pR4p', '1p5p');
+  const relocated = removed.replace('/p3p3/', '/p1R1p3/');
+  assert.equal(explainMove({ label: 'best', san: 'Rd8#', uci: 'd1d8', color: 'white', fenBefore }),
+    'This delivers a ladder mate.');
+  for (const position of [removed, relocated]) {
+    assert.doesNotMatch(explainMove({ label: 'best', san: 'Rd8+', uci: 'd1d8',
+      color: 'white', fenBefore: position }), /ladder mate/);
+  }
+  const move = { label: 'best', san: 'Rdd7', uci: 'd1d7', color: 'white', fenBefore,
+    bestUci: 'd1d8', bestPv: ['d1d8'], bestScore: { mate: 1 }, playedScore: { mate: 8 } };
+  assert.equal(explainMove(move), 'This misses an opportunity to deliver a ladder mate.');
+  assert.doesNotMatch(explainMove({ ...move, playedScore: { mate: 1 } }), /misses.*ladder mate/);
+});
+
+test('a rook capture can threaten a ladder mate before the opponent allows it', () => {
+  const before = '5k2/1pr3Rp/p3p3/4p2p/8/2P1P3/PP3rP1/2KR4 w - - 2 27';
+  const after = '5k2/1pR4p/p3p3/4p2p/8/2P1P3/PP3rP1/2KR4 b - - 0 27';
+  for (const label of ['best', 'great']) {
+    assert.equal(explainMove({ label, san: 'Rxc7', uci: 'g7c7', color: 'white', fenBefore: before, fenAfter: after }),
+      'This captures a free rook. This threatens to deliver a ladder mate.');
+  }
+  assert.equal(explainMove({ label: 'good', san: 'Rxg2', uci: 'f2g2', color: 'black',
+    fenBefore: after, fenAfter: '5k2/1pR4p/p3p3/4p2p/8/2P1P3/PP4r1/2KR4 w - - 0 28',
+    replyUci: 'd1d8', replyPv: ['d1d8'], replyScore: { mate: 1 } }),
+    'This allows the opponent to deliver a ladder mate.');
+});

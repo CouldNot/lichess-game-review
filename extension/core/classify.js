@@ -1,5 +1,6 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
+import { ladderMateInLine } from './ladder.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
@@ -58,6 +59,16 @@ export function classifyPlies(plies, P = CLASSIFY) {
       : loss <= EP.inaccuracy ? 'inaccuracy'
       : loss <= EP.mistake ? 'mistake'
       : 'blunder';
+
+    // A concrete mate in one remains significant when expected points are already saturated.
+    if (!isTop && p.played?.mate === -1 && !(p.best.score?.mate < 0) && !ERRORS.has(label)
+      && p.reply && ladderMateInLine(p.fenAfter, [p.reply])) {
+      return out.push({ label: 'mistake', loss, gap });
+    }
+    if (!isTop && p.best.score?.mate === 1 && p.played?.mate !== 1
+      && ladderMateInLine(p.fenBefore, [p.best.uci])) {
+      return out.push({ label: 'miss', loss, gap });
+    }
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.
