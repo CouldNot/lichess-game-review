@@ -842,3 +842,30 @@ test('a bishop can stop a fork that otherwise wins one of two pawns', () => {
   assert.equal(explainMove({ ...move, label: 'blunder', san: 'Kh2', uci: 'g2h2', fenAfter, replyUci: 'd7c5' }),
     'This allows the opponent to win a pawn through a fork.');
 });
+
+test('a pawn capture is free when the only recapture loses the queen', () => {
+  const fenBefore = '2kr4/p1p3bp/1p1p2p1/n2Prp2/3q2PP/3P1Q2/PPR2PB1/2K4R b - - 0 23';
+  const move = { label: 'excellent', san: 'fxg4', uci: 'f5g4', color: 'black',
+    fenBefore, replyUci: 'f3f7' };
+  assert.equal(explainMove(move), 'This captures a free pawn.');
+  assert.doesNotMatch(explainMove({ ...move, replyUci: 'f3g4',
+    fenBefore: fenBefore.replace('2kr4/', '1qkr4/').replace('/3q2PP/', '/6PP/') }), /free pawn/);
+  assert.equal(explainMove({ ...move, replyUci: 'h3g4',
+    fenBefore: fenBefore.replace('3q2PP/3P1Q2', '3q2P1/3P1Q1P') }), 'This is an equal trade.');
+});
+
+test('capturing a free pawn takes priority over generic praise', () => {
+  const fenBefore = '8/p1p3bp/1k1p2P1/1p1q4/6B1/nP6/P3QP2/6KR w - - 1 42';
+  const move = { label: 'best', san: 'gxh7', uci: 'g6h7', color: 'white', prevLabel: 'blunder', fenBefore };
+  assert.equal(explainMove(move), 'This captures a free pawn.');
+  assert.equal(explainMove({ ...move, fenBefore: fenBefore.replace(/^8\//, '5n2/').replace('/nP6/', '/1P6/') }),
+    'This captures a free pawn.');
+});
+
+test('a pawn can trade up for a knight that threatens to win material', () => {
+  const fenBefore = 'r5k1/2p1qppp/3b4/2n1N1n1/1p2P2P/1P4PB/1BP1QP2/3R2K1 w - - 1 28';
+  const move = { label: 'best', san: 'hxg5', uci: 'h4g5', color: 'white', fenBefore };
+  assert.equal(explainMove(move), 'This captures a knight and eliminates a threat.');
+  assert.equal(explainMove({ ...move, fenBefore: fenBefore.replace('2p1qppp', '2pq1ppp') }),
+    'This captures a free knight.');
+});

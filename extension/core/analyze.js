@@ -5,6 +5,7 @@ import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments } from './keymoments.js';
 import { explainMove } from './explain.js';
+import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
 import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL } from './config.js';
@@ -76,23 +77,6 @@ function isForkReply(fenAfter, replyUci) {
     const targets = probe.moves({ square: m.to, verbose: true }).filter((x) => x.captured && x.captured !== 'p');
     return targets.length + (chess.inCheck() ? 1 : 0) >= 2;
   } catch { return false; }
-}
-
-/**
- * Static exchange: what the side to move gains by capturing on `square`, if it captures
- * with its least valuable piece each time and either side may stop. Uses legal moves, so
- * pins and x-rays are handled by replaying the exchange.
- */
-function exchangeGain(chess, square) {
-  const captures = chess.moves({ verbose: true }).filter((m) => m.to === square && m.captured);
-  if (!captures.length) return 0;
-  const value = (p) => (p === 'k' ? 100 : MATERIAL.values[p]);
-  captures.sort((a, b) => value(a.piece) - value(b.piece));
-  const m = captures[0];
-  chess.move(m);
-  const gain = MATERIAL.values[m.captured] - exchangeGain(chess, square);
-  chess.undo();
-  return Math.max(0, gain);
 }
 
 /** The most the opponent (to move in `chess`) can win by capturing one of `color`'s pieces (not pawns or king). */

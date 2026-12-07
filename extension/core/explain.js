@@ -1,6 +1,7 @@
 // Deterministic 4-tier tactical & positional coach explainer (notation-free, no LLM).
 import { Chess } from '../vendor/chess.js';
 import { MATERIAL } from './config.js';
+import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
 
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
@@ -1885,6 +1886,19 @@ function offersEqualExchange(fen, uci) {
   } catch { return false; }
 }
 
+function captureRemovesThreat(move) {
+  const fen = move.before.split(' ');
+  fen[1] = move.color === 'w' ? 'b' : 'w';
+  fen[3] = '-';
+  const before = new Chess(fen.join(' '));
+  if (before.inCheck()) return false;
+  return before.moves({ square: move.to, verbose: true }).some((attack) => {
+    if (!attack.captured) return false;
+    const after = new Chess(attack.after);
+    return VAL[attack.captured] > exchangeGain(after, attack.to);
+  });
+}
+
 /** Concise, factual description for positive moves (Best / Excellent / Good) when something concrete occurred. */
 function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv }) {
   if (!fenBefore || !uci) return '';
@@ -1916,12 +1930,20 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       const pinnedWin = pinnedPawnWin(fenBefore, uci);
       if (pinnedWin) return pinnedWin;
     }
-    const free = detectFreeCapture(fenBefore, uci, { allowTrade: false });
-    if (free) {
-      const capture = `This captures a free ${free}.`;
-      return m.piece === 'p' && createsPassedPawn(new Chess(fenBefore).board(), board, m)
-        ? capture + ' This makes a passed pawn.'
-        : capture;
+    if (m.captured) {
+      const cost = exchangeGain(c, m.to);
+      const immediateRecapture = replyUci?.slice(2, 4) === m.to ? moveOnBoard(m.after, replyUci) : null;
+      if (cost === 0 && !immediateRecapture?.captured) {
+        const capture = `This captures a free ${NAMES[m.captured]}.`;
+        return m.captured !== 'p' && createsPassedPawn(new Chess(fenBefore).board(), board, m)
+          ? capture + ' This makes a passed pawn.'
+          : capture;
+      }
+      if (immediateRecapture?.captured && m.captured === 'p' && m.piece === 'p'
+        && exchangeGain(new Chess(immediateRecapture.after), m.to) === 0) return 'This is an equal trade.';
+      if (cost > 0 && VAL[m.captured] > cost && captureRemovesThreat(m)) {
+        return `This captures a ${NAMES[m.captured]} and eliminates a threat.`;
+      }
     }
     const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
     if (check) return `This will win material through a ${check.kind}.`;
@@ -1979,7 +2001,6 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (m.captured && VAL[m.captured] === VAL[m.piece]) {
       const hasRecap = c.moves({ verbose: true }).some((x) => x.to === m.to && x.captured);
       if (hasRecap) return 'This is an equal trade.';
-      if (m.captured === 'p') return 'This wins a free pawn.';
     }
     if (ply <= 24 && (m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank) {
       return 'cdef'.includes(m.to[0]) && '3456'.includes(m.to[1])
@@ -1998,8 +2019,6 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     const attTarget = detectPieceAttack(fenBefore, uci);
     if (attTarget) return `This attacks the ${attTarget}.`;
-    const freePawn = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
-    if (freePawn === 'pawn') return 'This captures a free pawn.';
     if (pressure) return `This adds an attacker on the ${pressure.piece}.`;
     if (safe && pieceMobilityGain(fenBefore, uci) >= 3) {
       return `This moves the ${NAMES[m.piece]} to a more active square.`;
