@@ -4,7 +4,7 @@ A Chrome extension that shows a chess.com-style summary card after your lichess 
 
 ![Popup card](docs/popup.png)
 
-This is the MVP of the post-game popup. The full move-by-move review is planned (see [PLAN.md](PLAN.md)).
+This extension adds a post-game summary popup and an in-page Game Review (Summary tab with Accuracy % & count table, interactive eval graph, 4-color board arrows, move-quality icons, and Key Moment fast-forward) directly over Lichess's Analysis Board. See [BENCHMARKS.md](BENCHMARKS.md) for calibration methodology and accuracy vs. chess.com, and [PLAN.md](PLAN.md) for architecture notes.
 
 ## Install (developer mode)
 
