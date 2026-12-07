@@ -500,3 +500,26 @@ test('a great capture describes the resulting material only when the line settle
     'Capturing that pawn wins material after the follow-up trades.');
   assert.equal(explainMove({ ...move, bestPv: ['c5d4', 'c3d4'] }), 'This punishes the mistake.');
 });
+
+test('a safe interposition blocks the attack ray, but a hanging blocker does not', () => {
+  const move = { label: 'great', san: 'Ba5', uci: 'c7a5', color: 'white' };
+  assert.equal(explainMove({ ...move, fenBefore: 'r6k/2B5/8/8/1P6/8/P7/6K1 w - - 0 1' }),
+    'This blocks an attack on a pawn.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: 'r6k/2B5/8/8/8/8/P7/6K1 w - - 0 1' }),
+    /blocks an attack/);
+});
+
+test('a better pawn retreat is explained by safety even when a geometric defender is pinned', () => {
+  const common = { label: 'mistake', san: 'cxd5', uci: 'c4d5', bestUci: 'c4c5', color: 'white' };
+  for (const king of ['4k3', '5k2']) {
+    assert.equal(explainMove({ ...common, fenBefore: king + '/4n3/8/3p4/2P5/8/8/4R1K1 w - - 0 1' }),
+      'The best option was to move a pawn out of danger.');
+  }
+});
+
+test('a pinned versus mobile defender changes a free piece into an equal trade', () => {
+  const common = { label: 'best', san: 'Bxd5', uci: 'g2d5', color: 'white', replyUci: 'e6d5', replyPv: ['e6d5'] };
+  const rest = '/ppp2ppp/q3p3/3n4/3P4/2P3P1/PP3PBP/3QR1K1 w - - 0 21';
+  assert.equal(explainMove({ ...common, fenBefore: '4k2r' + rest }), 'This captures a free knight.');
+  assert.equal(explainMove({ ...common, fenBefore: '5k1r' + rest }), 'This trades a bishop for a knight.');
+});

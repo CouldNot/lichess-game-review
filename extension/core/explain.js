@@ -783,13 +783,13 @@ function nonPawnCount(fen) {
 }
 
 /** Detect if a move rescues an attacked non-pawn piece to a safe square (not an immediate equal trade). */
-function detectSavesPiece(fenBefore, uci) {
+function detectSavesPiece(fenBefore, uci, { includePawns = false } = {}) {
   if (!fenBefore || !uci) return null;
   try {
     const before = new Chess(fenBefore);
     const fromSq = uci.slice(0, 2);
     const piece = before.get(fromSq);
-    if (!piece || piece.type === 'p' || piece.type === 'k') return null;
+    if (!piece || piece.type === 'k' || (piece.type === 'p' && !includePawns)) return null;
     const f = fenBefore.split(' ');
     f[1] = piece.color === 'w' ? 'b' : 'w';
     f[3] = '-';
@@ -841,6 +841,41 @@ function detectDefendsPiece(fenBefore, uci, { pawnOnly = false } = {}) {
     }
     return null;
   } catch { return null; }
+}
+
+// An interposition protects a piece by putting the mover on the attacker's ray.
+function blocksAttackOn(fen, uci) {
+  if (!fen || !uci) return null;
+  try {
+    const after = new Chess(fen);
+    if (after.inCheck()) return null;
+    const move = after.move(toMoveObj(uci));
+    if (after.inCheck() || isHangingAfter(after, move.to)) return null;
+
+    const prior = fen.split(' ');
+    prior[1] = after.turn();
+    prior[3] = '-';
+    const opponent = new Chess(prior.join(' '));
+    const captures = opponent.moves({ verbose: true }).filter((capture) =>
+      capture.captured && capture.captured !== 'k' && capture.to !== move.from
+      && ['b', 'r', 'q'].includes(capture.piece));
+    for (const attack of captures) {
+      if (!(VAL[attack.captured] > VAL[attack.piece] || isUndefendedCapture(opponent, attack))) continue;
+      if (attack.from === move.to || isHangingAfter(after, attack.to)) continue;
+      if (after.attackers(attack.to).includes(attack.from)) continue;
+      const { from, to } = attack;
+      const df = Math.sign(to.charCodeAt(0) - from.charCodeAt(0));
+      const dr = Math.sign(Number(to[1]) - Number(from[1]));
+      let file = from.charCodeAt(0) + df;
+      let rank = Number(from[1]) + dr;
+      while (file !== to.charCodeAt(0) || rank !== Number(to[1])) {
+        if (move.to === String.fromCharCode(file) + rank) return { piece: NAMES[attack.captured], target: to };
+        file += df;
+        rank += dr;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 /** Detect if a safe move attacks a higher-value or undefended enemy non-pawn piece (excluding equal trade offers). */
@@ -1150,8 +1185,9 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4) && played?.to !== m.to) {
       return `Recapturing the ${NAMES[m.captured]} was better.`;
     }
-    const saved = detectSavesPiece(fenBefore, bestUci);
+    const saved = detectSavesPiece(fenBefore, bestUci, { includePawns: true });
     if (saved) {
+      if (saved === 'pawn') return 'The best option was to move a pawn out of danger.';
       if (played && played.from === m.from) {
         return isHangingAfter(cPlayed, played.to)
           ? `Moving the ${saved} to a safer square was better.`
@@ -1161,6 +1197,10 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     const defended = detectDefendsPiece(fenBefore, bestUci);
     if (defended) return `Defending the ${defended} was better.`;
+    const block = blocksAttackOn(fenBefore, bestUci);
+    if (block && blocksAttackOn(fenBefore, uci)?.target !== block.target) {
+      return `The better move was to block an attack on a vulnerable ${block.piece}.`;
+    }
     if (m.piece === 'p' && !m.captured && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       if (!played || played.from !== m.from) return 'Pushing the passed pawn was better.';
     }
@@ -1479,7 +1519,7 @@ function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prev
 }
 
 /** Concise, factual description for positive moves (Best / Excellent / Good) when something concrete occurred. */
-function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured }) {
+function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv }) {
   if (!fenBefore || !uci) return '';
   try {
     if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
@@ -1512,6 +1552,10 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
     if (counter === 'zwischenzug') return 'This plays an in-between move instead of recapturing.';
     if (counter === 'counterthreat') return 'This creates a counterthreat instead of retreating.';
+    if (m.captured && m.captured !== 'p' && VAL[m.captured] === VAL[m.piece] && replyUci?.slice(2, 4) === m.to
+      && replyPv?.[0] === replyUci && pvNetMaterialChange(fenBefore, [uci, ...replyPv], me)?.netDelta === 0) {
+      return `This trades a ${NAMES[m.piece]} for a ${NAMES[m.captured]}.`;
+    }
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -1682,6 +1726,8 @@ export function explainMove({
         }
       } catch {}
     }
+    const block = blocksAttackOn(fenBefore, uci);
+    if (block) return `This blocks an attack on a ${block.piece}.`;
     const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me });
     if (followUp) return followUp;
     if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';
@@ -1778,7 +1824,7 @@ export function explainMove({
 
   // Positive moves (Best / Excellent / Good): concise factual description when something concrete occurred
   if (label === 'best' || label === 'excellent' || label === 'good') {
-    return explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured });
+    return explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv });
   }
   return '';
 }
