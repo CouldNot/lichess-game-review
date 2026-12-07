@@ -51,6 +51,21 @@ function isUndefendedCapture(probe, move) {
   } catch { return false; }
 }
 
+/** True if `sq` (occupied by `sideColor`) is defended by a friendly pawn. */
+function isDefendedByPawn(board, sq, sideColor) {
+  const f = sq.charCodeAt(0) - 97;
+  const r = 8 - Number(sq[1]);
+  const pr = sideColor === 'w' ? r + 1 : r - 1;
+  if (pr < 0 || pr > 7) return false;
+  for (const df of [-1, 1]) {
+    const pf = f + df;
+    if (pf < 0 || pf > 7) continue;
+    const p = board[pr][pf];
+    if (p && p.color === sideColor && p.type === 'p') return true;
+  }
+  return false;
+}
+
 /** True if `sq` (occupied by `sideColor`) is defended by another friendly piece in `fen`. */
 function isDefendedBySide(fen, sq, sideColor) {
   try {
@@ -122,10 +137,11 @@ function findPinOrSkewerFromSq(board, f0, r0, pieceType, color, fen) {
     if (VAL[first.type] > VAL[second.type] && VAL[second.type] >= 3) {
       return { kind: 'skewer', front: NAMES[first.type], back: NAMES[second.type], firstSq };
     }
-    // Pin: meaningful only if pinned to the king (absolute), worth >= pinner, or undefended
-    if (VAL[first.type] < VAL[second.type] && first.type !== 'k' && VAL[second.type] >= 5) {
-      const meaningful = second.type === 'k' || VAL[first.type] >= VAL[pieceType]
-        || !isDefendedBySide(fen, firstSq, first.color);
+    // Pin: only real pieces (never pawns); absolute pin to king, or relative pin on non-pawn-defended target
+    if (VAL[first.type] < VAL[second.type] && first.type !== 'k' && first.type !== 'p' && VAL[second.type] >= 5) {
+      const meaningful = second.type === 'k'
+        || (!isDefendedByPawn(board, firstSq, first.color)
+          && (VAL[first.type] >= VAL[pieceType] || !isDefendedBySide(fen, firstSq, first.color)));
       if (meaningful) {
         return { kind: 'pin', front: NAMES[first.type], back: NAMES[second.type], firstSq };
       }
@@ -147,6 +163,8 @@ export function detectPinOrSkewer(fen, uci) {
     const r0 = 8 - Number(m.to[1]);
     const res = findPinOrSkewerFromSq(chess.board(), f0, r0, m.piece, m.color, chess.fen());
     if (!res) return null;
+    // Reject equal trades where the "pinned" front piece can legally capture the pinner on `m.to`
+    if (chess.moves({ square: res.firstSq, verbose: true }).some((x) => x.to === m.to)) return null;
     // Ensure the same piece wasn't already pinned from `m.from` before this move
     const bf = m.from.charCodeAt(0) - 97;
     const br = 8 - Number(m.from[1]);
@@ -421,6 +439,58 @@ function lostCastlingRights(fenBefore, fenAfter, color) {
   return mask.test(b) && !mask.test(a);
 }
 
+function hasFriendlyRookOnFile(board, file, color, excludeRankIdx) {
+  for (let r = 0; r < 8; r++) {
+    if (r === excludeRankIdx) continue;
+    const sq = board[r][file];
+    if (sq && sq.type === 'r' && sq.color === color) return true;
+  }
+  return false;
+}
+
+function doublesOpponentPawnsOnRecapture(chessAfter, sq, oppColor) {
+  const pawnRecap = chessAfter.moves({ verbose: true })
+    .find((x) => x.to === sq && x.captured && x.piece === 'p');
+  if (!pawnRecap) return false;
+  const file = sq.charCodeAt(0) - 97;
+  const board = chessAfter.board();
+  for (let r = 0; r < 8; r++) {
+    const p = board[r][file];
+    if (p && p.type === 'p' && p.color === oppColor) return true;
+  }
+  return false;
+}
+
+function isPawnBreak(chessAfter, m) {
+  if (m.piece !== 'p') return false;
+  const rank = Number(m.to[1]);
+  if (m.color === 'w' ? (rank < 3 || rank > 6) : (rank < 3 || rank > 6)) return false;
+  const f = m.to.charCodeAt(0) - 97;
+  const targetRankIdx = m.color === 'w' ? (8 - (rank + 1)) : (8 - (rank - 1));
+  if (targetRankIdx < 0 || targetRankIdx > 7) return false;
+  const board = chessAfter.board();
+  for (const df of [-1, 1]) {
+    const tf = f + df;
+    if (tf < 0 || tf > 7) continue;
+    const sq = board[targetRankIdx][tf];
+    if (sq && sq.type === 'p' && sq.color !== m.color) return true;
+  }
+  return false;
+}
+
+function isKingLuft(board, m) {
+  if (m.piece !== 'p') return false;
+  const startRank = m.color === 'w' ? '2' : '7';
+  const nextRank = m.color === 'w' ? '3' : '6';
+  if (m.from[1] !== startRank || m.to[1] !== nextRank || !'gh'.includes(m.to[0])) return false;
+  const backRankIdx = m.color === 'w' ? 7 : 0;
+  for (const kf of [6, 7]) {
+    const sq = board[backRankIdx][kf];
+    if (sq && sq.type === 'k' && sq.color === m.color) return true;
+  }
+  return false;
+}
+
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
 function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
   if (!fenBefore || !bestUci) return '';
@@ -429,6 +499,8 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     const m = c.move(toMoveObj(bestUci));
     if (!m) return '';
     const bestCp = scoreToCp(bestScore);
+    const oppColor = m.color === 'w' ? 'b' : 'w';
+    const board = c.board();
 
     // Tier 2: Concrete piece actions
     if (m.promotion) return 'Promoting the pawn was better.';
@@ -437,11 +509,14 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     if (saved) return `Moving the ${saved} to safety was better.`;
     const defended = detectDefendsPiece(fenBefore, bestUci);
     if (defended) return `Defending the ${defended} was better.`;
-    if (m.piece === 'p' && isPassedPawn(c.board(), m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
+    if (m.piece === 'p' && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       return 'Pushing the passed pawn was better.';
     }
-    if (m.captured === 'q' && m.piece === 'q' && bestCp != null && bestCp >= 150) {
+    if (m.captured === 'q' && m.piece === 'q') {
       return 'Trading queens was better.';
+    }
+    if (m.captured && m.captured !== 'p' && doublesOpponentPawnsOnRecapture(c, m.to, oppColor)) {
+      return "Damaging the opponent's pawn structure was better.";
     }
     if (m.captured && m.captured !== 'p' && bestCp != null && bestCp >= 200) {
       return 'Simplifying the position was better.';
@@ -450,25 +525,45 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     if (target) return `Attacking the ${target} was better.`;
     if (c.inCheck() && !isHangingAfter(c, m.to)) return 'Giving check was better.';
     if (m.captured === 'p' && !isHangingAfter(c, m.to)) return 'Winning the pawn was better.';
+    if (m.captured && m.captured !== 'p' && !isHangingAfter(c, m.to)) {
+      return `Trading the ${NAMES[m.captured]} was better.`;
+    }
 
     // Tier 3: Phase-aware positional principles
     const endgame = nonPawnCount(fenBefore) <= 6;
     const backRank = m.color === 'w' ? '1' : '8';
     const seventhRank = m.color === 'w' ? '7' : '2';
-    if (ply <= 24 && (m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank) {
+    const toFile = m.to.charCodeAt(0) - 97;
+    const toRankIdx = 8 - Number(m.to[1]);
+    if (ply <= 30 && (m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank) {
       return `Developing the ${NAMES[m.piece]} was better.`;
     }
     if (ply <= 24 && m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1])) {
       return 'Fighting for the center was better.';
     }
+    if (isPawnBreak(c, m)) {
+      return 'Pushing a pawn break was better.';
+    }
+    if (isKingLuft(board, m)) {
+      return 'Giving the king an escape square was better.';
+    }
     if (m.piece === 'r' && m.to[1] === seventhRank) {
       return 'Bringing the rook to the 7th rank was better.';
     }
-    if (m.piece === 'r' && m.from[0] !== m.to[0] && isOpenOrSemiOpenFile(c.board(), m.to.charCodeAt(0) - 97, m.color)) {
+    if (m.piece === 'r' && m.from[0] !== m.to[0] && hasFriendlyRookOnFile(board, toFile, m.color, toRankIdx)) {
+      return 'Doubling rooks was better.';
+    }
+    if (m.piece === 'r' && m.from[0] !== m.to[0] && isOpenOrSemiOpenFile(board, toFile, m.color)) {
       return 'Activating the rook on an open file was better.';
     }
-    if (endgame && m.piece === 'k') {
-      return 'Activating the king was better.';
+    if (m.piece === 'r' && m.from[1] === backRank && 'abgh'.includes(m.from[0]) && 'cde'.includes(m.to[0])) {
+      return 'Centralizing the rook was better.';
+    }
+    if (m.piece === 'r' && m.from[1] !== m.to[1] && '3456'.includes(m.to[1])) {
+      return 'Activating the rook was better.';
+    }
+    if (m.piece === 'k') {
+      return endgame ? 'Activating the king was better.' : 'Moving the king to safety was better.';
     }
     if ((m.piece === 'n' || m.piece === 'b' || m.piece === 'q')
       && ('ah'.includes(m.from[0]) || m.from[1] === backRank)
@@ -490,10 +585,13 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
     if (r.piece === 'p' && isPassedPawn(c.board(), r.to.charCodeAt(0) - 97, 8 - Number(r.to[1]), r.color)) {
       return 'This allows the passed pawn to advance.';
     }
+    if (r.captured === 'q' && r.piece === 'q') return 'This allows a queen trade.';
     const target = detectPieceAttack(fenAfter, replyUci);
     if (target) return `This allows an attack on the ${target}.`;
     if (c.inCheck() && !isHangingAfter(c, r.to)) return 'This allows a strong check.';
     if (r.captured === 'p' && !isHangingAfter(c, r.to)) return 'This gives up a pawn.';
+    if (r.flags.includes('k') || r.flags.includes('q')) return 'This lets the opponent castle safely.';
+    if (r.captured && r.captured !== 'p' && !isHangingAfter(c, r.to)) return 'This allows a favorable trade.';
     if (uci && lostCastlingRights(fenBefore, fenAfter, me)) {
       const moved = new Chess(fenBefore).get(uci.slice(0, 2));
       if (moved?.type === 'k') return 'This gives up castling rights.';
@@ -608,6 +706,9 @@ export function explainMove({
 
   // Green arrow: Miss, non-tactical Mistake, Inaccuracy -> explain `bestUci`
   if (label === 'miss' || label === 'mistake' || label === 'inaccuracy') {
+    if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
+      return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
+    }
     const tactic = explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me);
     if (tactic) return tactic;
     const action = explainBetterMoveAction(fenBefore, bestUci, bestScore, ply);

@@ -14,12 +14,20 @@ test('detectFork identifies safe piece forks and piece+undefended-pawn forks', (
   assert.deepEqual(detectFork(pawnForkFen, 'c3d5'), { pieces: ['bishop', 'pawn'] });
 });
 
-test('detectPinOrSkewer distinguishes valid new pins and skewers', () => {
+test('detectPinOrSkewer distinguishes valid new pins and skewers and rejects pawn pins / trades', () => {
   const pinFen = '4k3/8/2n5/8/2B5/8/8/4K3 w - - 0 1';
   assert.deepEqual(detectPinOrSkewer(pinFen, 'c4b5'), { kind: 'pin', front: 'knight', back: 'king' });
 
   const skewerFen = '5r2/4k3/8/8/8/4B3/8/4K3 w - - 0 1';
   assert.deepEqual(detectPinOrSkewer(skewerFen, 'e3c5'), { kind: 'skewer', front: 'king', back: 'rook' });
+
+  // Routine Qe2 lining up with a pawn in front of the king must NOT be called a pin
+  const pawnPinFen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+  assert.equal(detectPinOrSkewer(pawnPinFen, 'd1e2'), null);
+
+  // Equal queen trade (Qxg4 where Black's queen on f5 can take g4) must NOT be called a pin
+  const qTradeFen = '4k3/8/8/5q2/6p1/6QP/8/4K3 w - - 0 1';
+  assert.equal(detectPinOrSkewer(qTradeFen, 'g3g4'), null);
 });
 
 test('detectDiscoveredAttack detects discovered checks and meaningful attacks', () => {
