@@ -32,6 +32,7 @@ async function run({ jobId, game }) {
       sans: game.moves.split(' '),
       book: await loadBook(),
       ratings: { white: chessComRating(game.ratings?.white, game.speed), black: chessComRating(game.ratings?.black, game.speed) },
+      openingName: game.opening ?? null,
       evaluate: (fens, onDone) => getPool().evaluate(fens, onDone),
       onProgress: (done, total) => send({ type: 'progress', jobId, done, total }),
     });

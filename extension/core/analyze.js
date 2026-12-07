@@ -3,7 +3,8 @@ import { Chess } from '../vendor/chess.js';
 import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
-import { markKeyMoments, explainPly } from './keymoments.js';
+import { markKeyMoments } from './keymoments.js';
+import { explainMove } from './explain.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
 import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL } from './config.js';
@@ -189,6 +190,8 @@ export function classificationInput(prepared, evals) {
       best: before?.[0],
       second: before?.[1],
       reply: after?.[0]?.uci ?? null,
+      replyScore: after?.[0]?.score ?? null,
+      replyPv: after?.[0]?.pv ?? null,
       allowsMate: Boolean(after?.[0]?.score && 'mate' in after[0].score && after[0].score.mate > 0),
       allowsFork: isForkReply(p.fenAfter, after?.[0]?.uci ?? null),
       // material the mover ends up with vs. before the move, after the opponent's best reply line
@@ -217,7 +220,7 @@ function uciToSan(fen, uci) {
   } catch { return null; }
 }
 
-export function labelPlies(input, params) {
+export function labelPlies(input, params, { openingName = null } = {}) {
   const labels = classifyPlies(input, params);
   const plies = input.map((p, i) => {
     const isTop = Boolean(p.best && p.uci === p.best.uci);
@@ -245,7 +248,16 @@ export function labelPlies(input, params) {
   return plies.map((p, i) => ({
     ...p,
     keyMoment: keys[i],
-    explanation: explainPly(p, i > 0 ? plies[i - 1] : null),
+    explanation: explainMove({
+      label: p.label, san: p.san, uci: p.uci, color: p.color,
+      keyMoment: keys[i], tacticalError: p.tacticalError,
+      fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
+      bestUci: p.best, bestSan: p.bestSan, bestScore: input[i].best?.score ?? null,
+      replyUci: p.reply, replySan: p.replySan, replyScore: input[i].replyScore ?? null,
+      replyPv: input[i].replyPv ?? null,
+      prevLabel: i > 0 ? plies[i - 1].label : null,
+      openingName,
+    }),
   }));
 }
 
@@ -258,13 +270,13 @@ function round(x) { return Math.round(x * 1e4) / 1e4; }
 /**
  * @param ratings  {white, black} on chess.com's scale (see chessComRating); missing means refRating.
  */
-export async function analyzeGame({ sans, book, evaluate, ratings = {}, onProgress = () => {} }) {
+export async function analyzeGame({ sans, book, evaluate, ratings = {}, openingName = null, onProgress = () => {} }) {
   const prepared = preparePlies(sans, book);
   const fens = positionsToSearch(prepared);
   onProgress(0, fens.length);
   const evals = await evaluate(fens, (done) => onProgress(done, fens.length));
   const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: ratings[p.color] }));
-  const plies = labelPlies(input);
+  const plies = labelPlies(input, undefined, { openingName });
   const accuracy = gameAccuracy(plies);
   const summary = {};
   for (const color of ['white', 'black']) {

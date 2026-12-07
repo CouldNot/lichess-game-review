@@ -322,9 +322,12 @@
         </div>
         <div class="review-view" hidden>
           <div class="coach">
-            <span class="coach-icon">★</span>
-            <span class="coach-move">Start</span>
-            <span class="eval-pill">0.00</span>
+            <div class="coach-row">
+              <span class="coach-icon">★</span>
+              <span class="coach-move">Start</span>
+              <span class="eval-pill">0.00</span>
+            </div>
+            <div class="coach-note" hidden></div>
           </div>
           <div class="controls">
             <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
@@ -608,6 +611,7 @@
       const coachIcon = $('.coach-icon');
       const coachMove = $('.coach-move');
       const evalPill = $('.eval-pill');
+      const coachNote = $('.coach-note');
 
       if (!p) {
         coachIcon.textContent = '★';
@@ -616,6 +620,7 @@
         coachMove.style.color = isLight ? '#33302d' : '#e8e6e3';
         evalPill.hidden = false;
         evalPill.textContent = '+0.2';
+        coachNote.hidden = true;
       } else {
         const info = META_LABELS[p.label] || META_LABELS.best;
         if (info.svg) coachIcon.innerHTML = info.svg;
@@ -626,6 +631,9 @@
         const ev = formatEval(p.evalAfter);
         evalPill.hidden = !ev;
         if (ev) evalPill.textContent = ev;
+        const note = p.explanation || '';
+        coachNote.hidden = !note;
+        if (note) coachNote.textContent = note;
       }
 
       const nextKey = keyIndices.find((k) => k > currentPly);
@@ -818,10 +826,13 @@
     .ticon.wide { font-size: 11px; }
     .sum-foot { margin-top: auto; padding-top: 8px; }
     .start-review { width: 100%; height: 44px; font-family: inherit; font-size: 15px; font-weight: 600; line-height: 1; letter-spacing: 0.01em; }
-    .coach { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #2e2b27; }
+    .coach { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: #2e2b27; }
+    .coach-row { display: flex; align-items: center; gap: 10px; }
     .coach-icon { width: 30px; height: 30px; flex-shrink: 0; border-radius: 50%; color: #fff;
       font: 900 14px/1 system-ui, sans-serif; display: inline-flex; align-items: center; justify-content: center; }
     .coach-move { flex: 1; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+    .coach-note { font-size: 12.5px; font-weight: 400; color: #c7c5c1; line-height: 1.35; padding-left: 40px; }
+    .coach-note[hidden] { display: none; }
     .eval-pill { padding: 3px 7px; border-radius: 5px; background: #1e1c1a; color: #e8e6e3;
       font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
@@ -857,6 +868,7 @@
     .bar.light .close { color: #78746e; }
     .bar.light .close:hover { color: #1f1d1a; }
     .bar.light .coach { background: #ffffff; }
+    .bar.light .coach-note { color: #5c5853; }
     .bar.light .eval-pill { background: #edebe9; color: #33302d; }
     .bar.light .controls { background: #f5f3f1; }
     .bar.light .btn:not(.key-next) { color: #3d3a36;

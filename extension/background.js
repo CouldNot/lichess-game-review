@@ -81,7 +81,7 @@ async function handleReview(port, { gameId, user, justEnded, colorHint }) {
   const jobId = crypto.randomUUID();
   jobs.set(jobId, { port, key });
   port.onDisconnect.addListener(() => { const j = jobs.get(jobId); if (j) j.port = null; });
-  chrome.runtime.sendMessage({ target: 'offscreen', type: 'analyze', jobId, game: { id: game.id, status: game.status, moves: game.moves, speed: game.speed, ratings: { white: game.players.white?.rating, black: game.players.black?.rating } } });
+  chrome.runtime.sendMessage({ target: 'offscreen', type: 'analyze', jobId, game: { id: game.id, status: game.status, moves: game.moves, speed: game.speed, opening: game.opening?.name ?? null, ratings: { white: game.players.white?.rating, black: game.players.black?.rating } } });
 }
 
 chrome.runtime.onConnect.addListener((port) => {
