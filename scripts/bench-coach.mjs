@@ -6,6 +6,7 @@
 //   npm run bench:coach -- --html           # Generate filterable calibration/coach-report.html
 //   npm run bench:coach -- --export-judge   # Export error/tactical batches for LLM nuance grading
 //   npm run bench:coach -- --cache-missing  # Auto-evaluate any uncached brand-new games with local Stockfish
+//   npm run bench:coach -- --dev-only --focus=<game-id> --diff  # Inspect one development or extra game
 //   npm run bench:coach -- --score-judge    # Summarize calibration/judge-log.jsonl by version & split
 import fs from 'node:fs';
 import { Chess } from '../extension/vendor/chess.js';
@@ -20,9 +21,16 @@ const WRITE_HTML = args.has('--html');
 const EXPORT_JUDGE = args.has('--export-judge');
 const CACHE_MISSING = args.has('--cache-missing');
 const SCORE_JUDGE = args.has('--score-judge');
+const focus = process.argv.slice(2).filter((arg) => arg.startsWith('--focus=')).map((arg) => arg.slice('--focus='.length));
+const DEV_ONLY = args.has('--dev-only') || focus.length > 0;
+const visible = (row) => row.split !== 'held-out';
+const gameId = (game) => (game.url || 'unknown').split('/').at(-1);
 
+if (DEV_ONLY && (SAVE_BASELINE || EXPORT_JUDGE)) {
+  throw new Error('Use the full corpus to save a baseline or export judge batches');
+}
 const BASELINE_PATH = 'calibration/coach-baseline.json';
-const HTML_PATH = 'calibration/coach-report.html';
+const HTML_PATH = DEV_ONLY ? 'calibration/coach-report-dev.html' : 'calibration/coach-report.html';
 const JUDGE_LOG_PATH = 'calibration/judge-log.jsonl';
 const JUDGE_BATCH_DIR = 'calibration/judge-batches';
 const EXTRA_PATH = 'calibration/chesscom-coach-extra.jsonl';
@@ -121,7 +129,7 @@ const MOTIFS = [
   ['mateThreat', /\bcheckmate|mate\b/i],
 ];
 
-const GENERIC_ERR_RE = /^(A slightly more accurate move was available\.|A more active move was available\.|This allows a strong reply\.|This misses a strong continuation\.|This lets a winning advantage slip\.|This gives away the advantage\.|This gives the opponent a winning edge\.)$/;
+const GENERIC_ERR_RE = /^(A (?:slightly )?more accurate move was available\.|A more active move was available\.|This allows a strong reply\.|This misses a strong continuation\.|This lets a winning advantage slip\.|This gives away the advantage\.|This gives the opponent a winning edge\.)$/;
 
 function checkInvariants(gid, p, inp) {
   const msg = p.explanation || '';
@@ -159,7 +167,10 @@ const t0 = performance.now();
 const allGames = [
   ...ccGames.map((g, gi) => ({ ...g, _split: gi < 20 ? 'dev' : 'held-out' })),
   ...extraGames.map((g) => ({ ...g, _split: 'extra' })),
-];
+].filter((game) => (!DEV_ONLY || game._split !== 'held-out') && (!focus.length || focus.includes(gameId(game))));
+for (const id of focus) {
+  if (!allGames.some((game) => gameId(game) === id)) throw new Error('Focus must identify a development or extra game');
+}
 
 function extractSans(cc) {
   if (cc.sans?.length) return cc.sans;
@@ -197,9 +208,10 @@ if (CACHE_MISSING) {
 }
 
 let gamesProcessed = 0;
+let extraProcessed = 0;
 
 for (const cc of allGames) {
-  const gid = (cc.url || 'unknown').split('/').pop();
+  const gid = gameId(cc);
   const split = cc._split;
   const fullSans = extractSans(cc);
   if (!fullSans?.length) continue;
@@ -208,6 +220,7 @@ for (const cc of allGames) {
   // Skip games with missing Stockfish evals
   if (prep.some((p) => !p.book && !evals.has(p.fenBefore))) continue;
   gamesProcessed++;
+  if (split === 'extra') extraProcessed++;
   const inp = classificationInput(prep, evals);
   const plies = labelPlies(inp);
 
@@ -221,7 +234,7 @@ for (const cc of allGames) {
     const p = plies[i];
     const m = ccByPly.get(p.ply);
     if (!m || !m.coachText) continue;
-    violations.push(...checkInvariants(gid, p, inp[i]));
+    violations.push(...checkInvariants(gid, p, inp[i]).map((violation) => ({ ...violation, split })));
 
     const key = `${gid}#${p.ply}`;
     const ours = p.explanation || '';
@@ -263,11 +276,13 @@ for (const cc of allGames) {
 const elapsedMs = performance.now() - t0;
 
 const pct = (a, b) => (b ? `${(100 * a / b).toFixed(1)}%` : 'N/A');
-console.log(`Coach Benchmark (CONFIG_VERSION=${CONFIG_VERSION}) — ${gamesProcessed} games (${extraGames.length} extra), ${rows.length} plies in ${(elapsedMs / 1000).toFixed(1)}s`);
+console.log(`Coach Benchmark (CONFIG_VERSION=${CONFIG_VERSION}) — ${gamesProcessed} games (${extraProcessed} extra), ${rows.length} plies in ${(elapsedMs / 1000).toFixed(1)}s`);
 console.log(`Invariant violations: ${violations.length}`);
-if (violations.length) console.log(violations.slice(0, 10));
-console.log(`Dev (20 games):      Error specificity ${devErrSpec}/${devErr} (${pct(devErrSpec, devErr)}) | Positive notes ${devPosNote}/${devPos} (${pct(devPosNote, devPos)})`);
-console.log(`Held-out (10 games): Error specificity ${holdErrSpec}/${holdErr} (${pct(holdErrSpec, holdErr)}) | Positive notes ${holdPosNote}/${holdPos} (${pct(holdPosNote, holdPos)})`);
+if (violations.length) console.log(violations.filter(visible).slice(0, 10));
+console.log(`Dev and extra: Error specificity ${devErrSpec}/${devErr} (${pct(devErrSpec, devErr)}) | Positive notes ${devPosNote}/${devPos} (${pct(devPosNote, devPos)})`);
+if (!DEV_ONLY) {
+  console.log(`Held-out (10 games): Error specificity ${holdErrSpec}/${holdErr} (${pct(holdErrSpec, holdErr)}) | Positive notes ${holdPosNote}/${holdPos} (${pct(holdPosNote, holdPos)})`);
+}
 console.log('\nSynonym-aware motif agreement (when WE claim motif, Chess.com mentions same concept):');
 for (const [name] of MOTIFS) {
   const s = motifStats[name];
@@ -279,14 +294,15 @@ if (SHOW_DIFF) {
     console.log(`\nNo baseline found at ${BASELINE_PATH}. Run with --save-baseline first.`);
   } else {
     const changed = rows.filter((r) => r.changed);
-    console.log(`\n=== DIFF vs baseline: ${changed.length} changed plies ===`);
-    for (const r of changed.slice(0, 60)) {
+    const reviewable = changed.filter(visible);
+    console.log(`\n=== DIFF vs baseline: ${changed.length} changed plies (${changed.length - reviewable.length} held-out) ===`);
+    for (const r of reviewable.slice(0, 60)) {
       console.log(`  [${r.key} ${r.san} (${r.ourLabel}/${r.ccLabel}) best:${r.bestSan || '-'} reply:${r.replySan || '-'}]`);
       console.log(`    OLD:       ${r.prev || '(empty)'}`);
       console.log(`    NEW:       ${r.ours || '(empty)'}`);
       console.log(`    CHESS.COM: ${r.theirs}`);
     }
-    if (changed.length > 60) console.log(`  ... and ${changed.length - 60} more (use --html to inspect all).`);
+    if (reviewable.length > 60) console.log(`  ... and ${reviewable.length - 60} more (use --html to inspect all).`);
   }
 }
 
@@ -320,6 +336,7 @@ if (EXPORT_JUDGE) {
 }
 
 if (WRITE_HTML) {
+  const visibleRows = rows.filter(visible);
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Coach Benchmark Report (v${CONFIG_VERSION})</title>
 <style>
@@ -334,13 +351,12 @@ if (WRITE_HTML) {
   .old { color: #8c877d; text-decoration: line-through; font-size: 12px; display: block; }
   .tag { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #302e2b; }
 </style></head><body>
-<h1>Coach Benchmark Report (v${CONFIG_VERSION}) — ${rows.length} plies</h1>
+<h1>Coach Benchmark Report (v${CONFIG_VERSION}) — ${visibleRows.length} plies</h1>
 <div class="bar">
   <select id="flt">
-    <option value="all">All plies (${rows.length})</option>
-    <option value="changed">Changed since baseline (${rows.filter((r) => r.changed).length})</option>
-    <option value="generic">Generic error fallbacks (${rows.filter((r) => r.generic).length})</option>
-    <option value="held-out">Held-out 10 games only</option>
+    <option value="all">All plies (${visibleRows.length})</option>
+    <option value="changed">Changed since baseline (${visibleRows.filter((r) => r.changed).length})</option>
+    <option value="generic">Generic error fallbacks (${visibleRows.filter((r) => r.generic).length})</option>
   </select>
   <select id="lbl">
     <option value="">All labels</option>
@@ -351,7 +367,7 @@ if (WRITE_HTML) {
 </div>
 <table><thead><tr><th>Ply</th><th>Move</th><th>Label</th><th>Ours (v${CONFIG_VERSION})</th><th>Chess.com</th></tr></thead><tbody id="tb"></tbody></table>
 <script>
-const ROWS = ${JSON.stringify(rows)};
+const ROWS = ${JSON.stringify(visibleRows)};
 const tb = document.getElementById('tb'), flt = document.getElementById('flt'), lbl = document.getElementById('lbl'), q = document.getElementById('q'), cnt = document.getElementById('cnt');
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function render(){
@@ -359,7 +375,6 @@ function render(){
   const list = ROWS.filter(r => {
     if (fv === 'changed' && !r.changed) return false;
     if (fv === 'generic' && !r.generic) return false;
-    if (fv === 'held-out' && r.split !== 'held-out') return false;
     if (lv && r.ourLabel !== lv) return false;
     if (qv && !(r.san.toLowerCase().includes(qv) || r.ours.toLowerCase().includes(qv) || r.theirs.toLowerCase().includes(qv))) return false;
     return true;
