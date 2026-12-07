@@ -22,6 +22,7 @@ const BASELINE_PATH = 'calibration/coach-baseline.json';
 const HTML_PATH = 'calibration/coach-report.html';
 const JUDGE_LOG_PATH = 'calibration/judge-log.jsonl';
 const JUDGE_BATCH_DIR = 'calibration/judge-batches';
+const EXTRA_PATH = 'calibration/chesscom-coach-extra.jsonl';
 
 function loadJsonl(path) {
   if (!fs.existsSync(path)) return [];
@@ -42,7 +43,7 @@ if (SCORE_JUDGE) {
   }
   for (const [ver, list] of byVer) {
     console.log(`\n=== LLM Nuance Scorecard (v${ver}) — ${list.length} graded plies ===`);
-    for (const split of ['dev', 'held-out']) {
+    for (const split of ['dev', 'extra', 'held-out']) {
       const sub = list.filter((x) => x.split === split);
       if (!sub.length) continue;
       const c = { ours_better: 0, tie: 0, cc_better: 0, ours_wrong: 0 };
@@ -54,14 +55,14 @@ if (SCORE_JUDGE) {
     }
     const causes = new Map();
     for (const x of list) {
-      if (x.split === 'dev' && (x.verdict === 'ours_wrong' || x.verdict === 'cc_better') && x.root_cause) {
+      if ((x.split === 'dev' || x.split === 'extra') && (x.verdict === 'ours_wrong' || x.verdict === 'cc_better') && x.root_cause) {
         if (!causes.has(x.root_cause)) causes.set(x.root_cause, []);
         causes.get(x.root_cause).push(x);
       }
     }
     const top = [...causes.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 12);
     if (top.length) {
-      console.log('  Top Dev root_causes (ours_wrong + cc_better):');
+      console.log('  Top Dev+Extra root_causes (ours_wrong + cc_better; held-out stays blind):');
       for (const [tag, arr] of top) {
         const ex = arr[0];
         console.log(`    ${String(arr.length).padStart(3)}x ${tag.padEnd(26)} e.g. [${ex.key} ${ex.san}] "${ex.ours}" vs CC "${ex.theirs}"`);
@@ -80,7 +81,25 @@ for (const p of ['calibration/cache/evals-sf30.jsonl', 'calibration/cache/evals-
 }
 
 const ccGames = loadJsonl('calibration/chesscom-coach-lines.jsonl');
+const extraGames = loadJsonl(EXTRA_PATH);
 const baseline = fs.existsSync(BASELINE_PATH) ? JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')) : null;
+
+// Build url -> full SANs lookup so key-moment-only records in chesscom-coach-extra.jsonl can be replayed cleanly
+const sansByUrl = new Map();
+for (const src of [
+  'calibration/chesscom-reviews.jsonl',
+  'calibration/chesscom-reviews-2.jsonl',
+  'chesscom-reviews-brilliant-balanced.jsonl',
+]) {
+  for (const g of loadJsonl(src)) {
+    if (!g.url || sansByUrl.has(g.url)) continue;
+    let sans = g.sans || (g.moves ? g.moves.map((m) => (typeof m === 'string' ? m : m.san)) : null);
+    if (!sans && g.pgn) {
+      try { const ch = new Chess(); ch.loadPgn(g.pgn); sans = ch.history(); } catch {}
+    }
+    if (sans?.length) sansByUrl.set(g.url, sans);
+  }
+}
 
 const MOTIFS = [
   ['fork', /\bfork/i],
@@ -133,17 +152,36 @@ let devErr = 0, devErrSpec = 0, devPos = 0, devPosNote = 0;
 let holdErr = 0, holdErrSpec = 0, holdPos = 0, holdPosNote = 0;
 
 const t0 = performance.now();
-for (let gi = 0; gi < ccGames.length; gi++) {
-  const cc = ccGames[gi];
-  const gid = cc.url.split('/').pop();
-  const split = gi < 20 ? 'dev' : 'held-out';
-  const prep = preparePlies(cc.moves.map((m) => m.san), book);
+const allGames = [
+  ...ccGames.map((g, gi) => ({ ...g, _split: gi < 20 ? 'dev' : 'held-out' })),
+  ...extraGames.map((g) => ({ ...g, _split: 'extra' })),
+];
+let gamesProcessed = 0;
+
+for (const cc of allGames) {
+  const gid = (cc.url || 'unknown').split('/').pop();
+  const split = cc._split;
+  const fullSans = cc.sans
+    || (cc.moves?.length ? cc.moves.map((m) => m.san) : null)
+    || sansByUrl.get(cc.url);
+  if (!fullSans?.length) continue;
+
+  const prep = preparePlies(fullSans, book);
+  // Skip games with missing Stockfish evals
+  if (prep.some((p) => !p.book && !evals.has(p.fenBefore))) continue;
+  gamesProcessed++;
   const inp = classificationInput(prep, evals);
   const plies = labelPlies(inp);
 
+  // Map ply (1-based) -> Chess.com record (supports both full `moves` and sparse `keyMoments`)
+  const ccByPly = new Map();
+  for (const m of (cc.moves || cc.keyMoments || [])) {
+    if (m && m.ply && m.coachText) ccByPly.set(m.ply, m);
+  }
+
   for (let i = 0; i < plies.length; i++) {
     const p = plies[i];
-    const m = cc.moves[i];
+    const m = ccByPly.get(p.ply);
     if (!m || !m.coachText) continue;
     violations.push(...checkInvariants(gid, p, inp[i]));
 
@@ -155,12 +193,12 @@ for (let gi = 0; gi < ccGames.length; gi++) {
     const isErr = ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(p.label);
     const isPos = ['best', 'excellent', 'good'].includes(p.label);
     if (isErr) {
-      if (split === 'dev') { devErr++; if (!GENERIC_ERR_RE.test(ours)) devErrSpec++; }
-      else { holdErr++; if (!GENERIC_ERR_RE.test(ours)) holdErrSpec++; }
+      if (split === 'held-out') { holdErr++; if (!GENERIC_ERR_RE.test(ours)) holdErrSpec++; }
+      else { devErr++; if (!GENERIC_ERR_RE.test(ours)) devErrSpec++; }
     }
     if (isPos) {
-      if (split === 'dev') { devPos++; if (ours) devPosNote++; }
-      else { holdPos++; if (ours) holdPosNote++; }
+      if (split === 'held-out') { holdPos++; if (ours) holdPosNote++; }
+      else { devPos++; if (ours) devPosNote++; }
     }
 
     for (const [name, re] of MOTIFS) {
@@ -187,7 +225,7 @@ for (let gi = 0; gi < ccGames.length; gi++) {
 const elapsedMs = performance.now() - t0;
 
 const pct = (a, b) => (b ? `${(100 * a / b).toFixed(1)}%` : 'N/A');
-console.log(`Coach Benchmark (CONFIG_VERSION=${CONFIG_VERSION}) — ${ccGames.length} games, ${rows.length} plies in ${(elapsedMs / 1000).toFixed(1)}s`);
+console.log(`Coach Benchmark (CONFIG_VERSION=${CONFIG_VERSION}) — ${gamesProcessed} games (${extraGames.length} extra), ${rows.length} plies in ${(elapsedMs / 1000).toFixed(1)}s`);
 console.log(`Invariant violations: ${violations.length}`);
 if (violations.length) console.log(violations.slice(0, 10));
 console.log(`Dev (20 games):      Error specificity ${devErrSpec}/${devErr} (${pct(devErrSpec, devErr)}) | Positive notes ${devPosNote}/${devPos} (${pct(devPosNote, devPos)})`);
