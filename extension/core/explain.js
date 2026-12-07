@@ -86,9 +86,10 @@ export function detectFreeCapture(fen, uci) {
   } catch { return null; }
 }
 
-/** Find the most valuable piece type lost by `moverColor` along the 6-ply reply PV. */
+/** Find the net material lost by `moverColor` along the 6-ply reply PV. */
 function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
   if (!fenBefore || !fenAfter || !pv?.length) return null;
+  const oppColor = moverColor === 'w' ? 'b' : 'w';
   const countPieces = (fen, color) => {
     const c = { q: 0, r: 0, b: 0, n: 0, p: 0 };
     for (const ch of fen.split(' ')[0]) {
@@ -99,6 +100,7 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
     }
     return c;
   };
+  const matScore = (c) => c.q * 9 + c.r * 5 + c.b * 3 + c.n * 3 + c.p;
   try {
     const chess = new Chess(fenAfter);
     let lastQuietFen = fenAfter;
@@ -107,14 +109,29 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
       const m = chess.move(toMoveObj(moves[k]));
       if (!m) break;
       const next = moves[k + 1];
-      if (!(next && chess.get(next.slice(2, 4)))) lastQuietFen = chess.fen();
+      const nextIsCapture = Boolean(next && chess.get(next.slice(2, 4)));
+      // Don't treat a PV-ending capture as quiet if the side to move can recapture on that square.
+      const pendingRecapture = !next && Boolean(m.captured) &&
+        chess.moves({ verbose: true }).some((x) => x.to === m.to && x.captured);
+      if (!nextIsCapture && !pendingRecapture) lastQuietFen = chess.fen();
     }
-    const before = countPieces(fenBefore, moverColor);
-    const after = countPieces(lastQuietFen, moverColor);
+    const beforeMe = countPieces(fenBefore, moverColor);
+    const afterMe = countPieces(lastQuietFen, moverColor);
+    const beforeOpp = countPieces(fenBefore, oppColor);
+    const afterOpp = countPieces(lastQuietFen, oppColor);
+    const netLoss = (matScore(beforeMe) - matScore(beforeOpp)) - (matScore(afterMe) - matScore(afterOpp));
+    if (netLoss < 1) return null;
+
+    const netLost = (t) => (beforeMe[t] - afterMe[t]) - (beforeOpp[t] - afterOpp[t]);
+    // Rook lost for a minor piece (the exchange)
+    if (netLost('r') > 0 && (netLost('b') + netLost('n')) < 0 && netLoss <= 2) {
+      return 'the exchange';
+    }
+    const minNetFor = { q: 7, r: 4, b: 2, n: 2, p: 1 };
     for (const t of ['q', 'r', 'b', 'n', 'p']) {
-      if (before[t] > after[t]) return NAMES[t];
+      if (netLost(t) > 0 && netLoss >= minNetFor[t]) return `a ${NAMES[t]}`;
     }
-    return null;
+    return 'material';
   } catch { return null; }
 }
 
@@ -130,7 +147,7 @@ export function explainMove({
 
   if (label === 'book') {
     if (!keyMoment) return '';
-    return openingName ? `Book move — ${openingName}.` : 'Book move.';
+    return openingName ? `Book move: ${openingName}.` : 'Book move.';
   }
   if (label === 'forced') return 'Only legal move.';
 
@@ -141,11 +158,11 @@ export function explainMove({
 
   if (label === 'great') {
     const fork = detectFork(fenBefore, uci);
-    if (fork) return `Nice fork on the ${fork.pieces[0]} and ${fork.pieces[1]}!`;
+    if (fork) return `Great fork on the ${fork.pieces[0]} and ${fork.pieces[1]}!`;
     const ps = detectPinOrSkewer(fenBefore, uci);
     if (ps) return `Great ${ps.kind} on the ${ps.front} and ${ps.back}!`;
-    if (prevLabel && ERRORS.has(prevLabel)) return "Punishes your opponent's error.";
-    return 'The only move that holds the position.';
+    if (prevLabel && ERRORS.has(prevLabel)) return "Punishes the opponent's error.";
+    return 'Only move that holds the position.';
   }
 
   if (label === 'blunder' || (label === 'mistake' && tacticalError)) {
@@ -160,7 +177,7 @@ export function explainMove({
       const free = detectFreeCapture(fenAfter, replyUci);
       if (free) return `Leaves the ${free} hanging to ${replySan}.`;
       const lost = detectLostPieceInPv(fenBefore, fenAfter, replyPv, me);
-      if (lost) return `Loses a ${lost} after ${replySan}.`;
+      if (lost) return `Loses ${lost} after ${replySan}.`;
       return `Allows ${replySan}.`;
     }
     return bestHint;
@@ -178,7 +195,7 @@ export function explainMove({
       const free = detectFreeCapture(fenBefore, bestUci);
       if (free) return `Missed a free ${free} (${bestSan}).`;
     }
-    return bestHint || 'Missed a key opportunity.';
+    return bestHint || 'Missed an opportunity.';
   }
 
   if (label === 'mistake' || label === 'inaccuracy') {

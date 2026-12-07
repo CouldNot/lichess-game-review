@@ -49,10 +49,33 @@ test('explainMove produces insightful motif-specific coach messages', () => {
   );
   assert.equal(
     explainMove({ label: 'book', san: 'Nf6', color: 'black', keyMoment: true, openingName: 'Sicilian Defense' }),
-    'Book move — Sicilian Defense.',
+    'Book move: Sicilian Defense.',
   );
   assert.equal(
     explainMove({ label: 'best', san: 'Nf3', color: 'white', keyMoment: false }),
     '',
+  );
+});
+
+test('explainMove does not report equal piece trades as losing a piece', () => {
+  // 1.d4 d5 2.e3 Nf6 3.f4? -> 3...Bb4+ 4.Bd2 Bxd2+ 5.Qxd2 (equal bishop trade, net material = 0)
+  const fenBefore = 'rnbqkb1r/ppp1pppp/5n2/3p4/3P4/4P3/PPP2PPP/RNBQKBNR w KQkq - 1 3';
+  const fenAfter = 'rnbqkb1r/ppp1pppp/5n2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 3';
+  assert.equal(
+    explainMove({
+      label: 'mistake', san: 'f4', uci: 'f2f4', color: 'white', tacticalError: true,
+      fenBefore, fenAfter, replyUci: 'f8b4', replySan: 'Bb4+',
+      replyPv: ['f8b4', 'c1d2', 'b4d2', 'd1d2'],
+    }),
+    'Allows Bb4+.',
+  );
+  // Also when PV is truncated mid-exchange right before the recapture Qxd2
+  assert.equal(
+    explainMove({
+      label: 'mistake', san: 'f4', uci: 'f2f4', color: 'white', tacticalError: true,
+      fenBefore, fenAfter, replyUci: 'f8b4', replySan: 'Bb4+',
+      replyPv: ['f8b4', 'c1d2', 'b4d2'],
+    }),
+    'Allows Bb4+.',
   );
 });
