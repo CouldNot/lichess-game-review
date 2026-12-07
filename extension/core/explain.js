@@ -598,6 +598,158 @@ function isOpenOrSemiOpenFile(board, file, color) {
   return true;
 }
 
+function isCompletelyOpenFile(board, file) {
+  for (let r = 0; r < 8; r++) {
+    const sq = board[r][file];
+    if (sq && sq.type === 'p') return false;
+  }
+  return true;
+}
+
+/** Count how many pieces of `sideColor` geometrically attack `sq` on `board`. */
+function countAttackers(board, sq, sideColor) {
+  const f0 = sq.charCodeAt(0) - 97;
+  const r0 = 8 - Number(sq[1]);
+  let count = 0;
+  const pr = sideColor === 'w' ? r0 + 1 : r0 - 1;
+  if (pr >= 0 && pr <= 7) {
+    for (const df of [-1, 1]) {
+      const pf = f0 + df;
+      if (pf >= 0 && pf <= 7) {
+        const p = board[pr][pf];
+        if (p && p.color === sideColor && p.type === 'p') count++;
+      }
+    }
+  }
+  for (const [df, dr] of [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]]) {
+    const f = f0 + df, r = r0 + dr;
+    if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+      const p = board[r][f];
+      if (p && p.color === sideColor && p.type === 'n') count++;
+    }
+  }
+  for (let df = -1; df <= 1; df++) {
+    for (let dr = -1; dr <= 1; dr++) {
+      if (df === 0 && dr === 0) continue;
+      const f = f0 + df, r = r0 + dr;
+      if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+        const p = board[r][f];
+        if (p && p.color === sideColor && p.type === 'k') count++;
+      }
+    }
+  }
+  for (const [df, dr] of DIAG) {
+    for (let step = 1; step < 8; step++) {
+      const f = f0 + df * step, r = r0 + dr * step;
+      if (f < 0 || f > 7 || r < 0 || r > 7) break;
+      const p = board[r][f];
+      if (!p) continue;
+      if (p.color === sideColor && (p.type === 'b' || p.type === 'q')) count++;
+      break;
+    }
+  }
+  for (const [df, dr] of ORTH) {
+    for (let step = 1; step < 8; step++) {
+      const f = f0 + df * step, r = r0 + dr * step;
+      if (f < 0 || f > 7 || r < 0 || r > 7) break;
+      const p = board[r][f];
+      if (!p) continue;
+      if (p.color === sideColor && (p.type === 'r' || p.type === 'q')) count++;
+      break;
+    }
+  }
+  return count;
+}
+
+/** Detect if a safe non-capture move adds a 2nd+ attacker onto an already-attacked enemy target. */
+function detectAddsAttacker(fenBefore, uci) {
+  if (!fenBefore || !uci) return null;
+  try {
+    const before = new Chess(fenBefore);
+    const beforeBoard = before.board();
+    const after = new Chess(fenBefore);
+    const m = after.move(toMoveObj(uci));
+    if (!m || m.captured || isHangingAfter(after, m.to)) return null;
+    const afterBoard = after.board();
+    const f = after.fen().split(' ');
+    f[1] = m.color;
+    f[3] = '-';
+    const probe = new Chess(f.join(' '));
+    const caps = probe.moves({ square: m.to, verbose: true })
+      .filter((x) => x.captured && x.captured !== 'k');
+    caps.sort((a, b) => VAL[b.captured] - VAL[a.captured]);
+    for (const c of caps) {
+      const attBefore = countAttackers(beforeBoard, c.to, m.color);
+      if (attBefore < 1) continue;
+      const attAfter = countAttackers(afterBoard, c.to, m.color);
+      if (attAfter > attBefore) return NAMES[c.captured];
+    }
+    return null;
+  } catch { return null; }
+}
+
+/** Detect an in-between move (zwischenzug) or counterthreat instead of retreating/recapturing. */
+function detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me) {
+  if (!fenBefore || !uci) return null;
+  try {
+    const before = new Chess(fenBefore);
+    if (before.inCheck()) return null;
+    const after = new Chess(fenBefore);
+    const m = after.move(toMoveObj(uci));
+    if (!m || isHangingAfter(after, m.to)) return null;
+    const createsThreat = after.inCheck() || Boolean(detectPieceAttack(fenBefore, uci));
+    if (!createsThreat) return null;
+    // Zwischenzug: opponent just captured, we had a legal recapture, yet played a threat elsewhere (not a routine pawn kick)
+    if (prevCaptured && prevUci && m.to !== prevUci.slice(2, 4) && m.piece !== 'p') {
+      const prevSq = prevUci.slice(2, 4);
+      if (before.moves({ verbose: true }).some((x) => x.to === prevSq && x.captured)) {
+        return 'zwischenzug';
+      }
+    }
+    // Counterthreat: another friendly non-pawn piece was in danger and REMAINS undefended (not defended by this move)
+    const beforeBoard = before.board();
+    const afterBoard = after.board();
+    const opp = me === 'w' ? 'b' : 'w';
+    const f = fenBefore.split(' ');
+    f[1] = opp;
+    f[3] = '-';
+    const oppProbe = new Chess(f.join(' '));
+    const stillUnanswered = oppProbe.moves({ verbose: true })
+      .filter((x) => x.captured && x.captured !== 'p' && x.captured !== 'k' && x.to !== m.from)
+      .some((x) => (VAL[x.captured] > VAL[x.piece] || !isSquareDefendedBy(beforeBoard, x.to, me))
+        && !isSquareDefendedBy(afterBoard, x.to, me));
+    if (stillUnanswered) {
+      return 'counterthreat';
+    }
+    return null;
+  } catch { return null; }
+}
+
+/** True if a non-capture pawn push weakens the pawn shield directly in front of the mover's castled king. */
+function weakensKingShield(fenBefore, uci, me) {
+  if (!fenBefore || !uci || nonPawnCount(fenBefore) < 8) return false;
+  try {
+    const c = new Chess(fenBefore);
+    const m = c.move(toMoveObj(uci));
+    if (!m || m.piece !== 'p' || m.captured) return false;
+    const board = c.board();
+    const backR = me === 'w' ? 7 : 0;
+    let kf = -1;
+    for (let f = 0; f < 8; f++) {
+      const sq = board[backR][f];
+      if (sq && sq.type === 'k' && sq.color === me) { kf = f; break; }
+    }
+    if (kf < 0) return false;
+    const pf = m.from.charCodeAt(0) - 97;
+    const kingside = kf >= 6 && pf >= 5;
+    const queenside = kf <= 2 && pf <= 2;
+    if (!kingside && !queenside) return false;
+    // Allow routine 1-square g/h luft unless it's the f-pawn or a 2-square push
+    const twoSq = Math.abs(Number(m.to[1]) - Number(m.from[1])) === 2;
+    return m.from[0] === 'f' || twoSq || !isKingLuft(board, m);
+  } catch { return false; }
+}
+
 function nonPawnCount(fen) {
   return fen.split(' ')[0].replace(/[^nbrqNBRQ]/g, '').length;
 }
@@ -946,6 +1098,8 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       if (bestResp === 'capture' && playedResp !== 'capture') return 'Capturing the checking piece was better.';
       if (bestResp === 'block' && playedResp !== 'block') return 'Blocking the check was better.';
       if (bestResp === 'evade' && playedResp !== 'evade') return 'Evading the check with the king was better.';
+      if (bestResp === 'evade') return 'Evading the check to a better square was better.';
+      if (bestResp === 'block') return 'Blocking the check a different way was better.';
       return 'A better way to get out of check was available.';
     }
 
@@ -988,6 +1142,8 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (target) {
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
+    const addedAtt = detectAddsAttacker(fenBefore, bestUci);
+    if (addedAtt) return `Adding an attacker on the ${addedAtt} was better.`;
     if (c.inCheck() && safe && !playedInCheck) return 'Giving check was better.';
     if (m.captured === 'p' && !played?.captured) {
       return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
@@ -1298,6 +1454,9 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (disc) return disc.kind === 'check' ? 'This delivers a discovered check.' : `This creates a discovered attack on the ${disc.target}.`;
     const trapped = detectTrappedPiece(fenBefore, uci);
     if (trapped) return `This traps the ${trapped}.`;
+    const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
+    if (counter === 'zwischenzug') return 'This plays an in-between move instead of recapturing.';
+    if (counter === 'counterthreat') return 'This creates a counterthreat instead of retreating.';
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -1319,7 +1478,9 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       return 'This brings the rook to the 7th rank.';
     }
     if (m.piece === 'r' && m.from[0] !== m.to[0] && isOpenOrSemiOpenFile(board, m.to.charCodeAt(0) - 97, m.color)) {
-      return 'This brings the rook to an open file.';
+      return isCompletelyOpenFile(board, m.to.charCodeAt(0) - 97)
+        ? 'This brings the rook to an open file.'
+        : 'This brings the rook to a semi-open file.';
     }
     if (m.captured && VAL[m.captured] === VAL[m.piece]) {
       const hasRecap = c.moves({ verbose: true }).some((x) => x.to === m.to && x.captured);
@@ -1336,6 +1497,15 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     if (ply <= 20 && m.piece === 'p' && supportsCentralPawn(board, m) && safe) {
       return 'This supports the center.';
+    }
+    const attTarget = detectPieceAttack(fenBefore, uci);
+    if (attTarget) return `This attacks the ${attTarget}.`;
+    const freePawn = detectFreeCapture(fenBefore, uci, { includePawns: true });
+    if (freePawn === 'pawn') return 'This captures a free pawn.';
+    const addedAtt = detectAddsAttacker(fenBefore, uci);
+    if (addedAtt) return `This adds an attacker on the ${addedAtt}.`;
+    if (pieceMobilityGain(fenBefore, uci) >= 3) {
+      return `This moves the ${NAMES[m.piece]} to a more active square.`;
     }
     return '';
   } catch { return ''; }
@@ -1363,6 +1533,14 @@ export function explainMove({
     }
     const ignored = detectIgnoredThreat(fenBefore, uci, me);
     if (ignored) return `Brilliant! Ignoring the threat on the ${ignored}!`;
+    if (fenBefore && uci) {
+      try {
+        const m = new Chess(fenBefore).move(toMoveObj(uci));
+        if (m?.captured && m.captured !== 'p') {
+          return `Brilliant sacrifice capturing the ${NAMES[m.captured]}!`;
+        }
+      } catch {}
+    }
     const pieceChar = /^[NBRQ]/.test(san || '') ? san[0].toLowerCase() : null;
     return pieceChar ? `Brilliant ${NAMES[pieceChar]} sacrifice!` : 'Brilliant sacrifice!';
   }
@@ -1379,6 +1557,9 @@ export function explainMove({
     if (disc) return disc.kind === 'check' ? 'Great discovered check!' : `Great discovered attack on the ${disc.target}!`;
     const trapped = detectTrappedPiece(fenBefore, uci);
     if (trapped) return `Great move! Traps the ${trapped}!`;
+    const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
+    if (counter === 'zwischenzug') return 'Great in-between move!';
+    if (counter === 'counterthreat') return 'Great counterthreat!';
     if (secondScore && 'mate' in secondScore && secondScore.mate < 0) return 'This stops checkmate.';
     const chkResp = classifyCheckResponse(fenBefore, uci);
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';
@@ -1468,6 +1649,9 @@ export function explainMove({
         const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
         return abandoned ? `Moving the ${abandoned} leaves a pawn undefended.` : 'This leaves a pawn undefended.';
       }
+    }
+    if (weakensKingShield(fenBefore, uci, me)) {
+      return 'Pushing pawns in front of the king weakens king safety.';
     }
     return outcomeFallback(label, false, bestScore, playedScore);
   }

@@ -333,3 +333,66 @@ test('explainBookMove avoids pawn-chain, queen-retreat, and non-trade capture ed
     'Captures the knight in the Italian Game: Fried Liver Attack.',
   );
 });
+
+test('explainMove v39 nuances (adds attacker, counterthreat, check block, semi-open file, brilliant capture)', () => {
+  // Open file vs semi-open file for rook on positive move
+  assert.equal(
+    explainMove({
+      ply: 25, label: 'best', san: 'Rd1', uci: 'a1d1', color: 'white',
+      fenBefore: '4k3/8/8/8/8/8/8/R3K3 w - - 0 1',
+    }),
+    'This brings the rook to an open file.',
+  );
+  assert.equal(
+    explainMove({
+      ply: 25, label: 'best', san: 'Rd1', uci: 'a1d1', color: 'white',
+      fenBefore: '4k3/3p4/8/8/8/8/8/R3K3 w - - 0 1',
+    }),
+    'This brings the rook to a semi-open file.',
+  );
+
+  // Adding a 2nd attacker on an already-attacked defended knight (Bf4 already attacks Nd6; Qb3->d5 adds 2nd attacker)
+  const addAttFen = '4k3/3pp3/3n4/8/5B2/1Q6/8/4K3 w - - 0 1';
+  assert.equal(
+    explainMove({
+      ply: 25, label: 'best', san: 'Qd5', uci: 'b3d5', color: 'white',
+      fenBefore: addAttFen,
+    }),
+    'This adds an attacker on the knight.',
+  );
+
+  // Zwischenzug: opponent just captured on d4, we had a recapture, yet play Re1+ instead
+  const zwischFen = '4k3/8/8/8/3n4/8/3Q4/5RK1 w - - 0 1';
+  assert.equal(
+    explainMove({
+      ply: 33, label: 'best', san: 'Re1+', uci: 'f1e1', color: 'white',
+      fenBefore: zwischFen, prevCaptured: true, prevUci: 'c6d4',
+    }),
+    'This plays an in-between move instead of recapturing.',
+  );
+
+  // Better check-block square when both played and best block the check
+  assert.equal(
+    explainMove({
+      ply: 20, label: 'mistake', san: 'Ne2', uci: 'c3e2', color: 'white',
+      fenBefore: '4r1k1/8/8/8/8/2N5/2B5/4K3 w - - 0 1', bestUci: 'c2e4',
+    }),
+    'Blocking the check a different way was better.',
+  );
+
+  // Brilliant sacrifice that captures a piece
+  assert.equal(
+    explainMove({
+      ply: 15, label: 'brilliant', san: 'Bxh7+', uci: 'd3h7', color: 'white',
+      fenBefore: 'r1bq1rk1/ppp2ppp/2n2n2/3p4/1b1P4/2NBPN2/PP3PPP/R1BQK2R w KQ - 0 7',
+    }),
+    'Brilliant bishop sacrifice!',
+  );
+  assert.equal(
+    explainMove({
+      ply: 15, label: 'brilliant', san: 'Bxf6', uci: 'g5f6', color: 'white',
+      fenBefore: 'r1bq1rk1/ppp2ppp/2n2n2/3p2B1/1b1P4/2N1PN2/PP3PPP/R2QKB1R w KQ - 0 7',
+    }),
+    'Brilliant sacrifice capturing the knight!',
+  );
+});

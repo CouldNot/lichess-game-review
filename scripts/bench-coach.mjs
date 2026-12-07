@@ -1,0 +1,223 @@
+// Repeatable coach benchmark, baseline diff engine, and side-by-side HTML viewer vs. Chess.com.
+// Usage:
+//   npm run bench:coach                     # Full scorecard (20 dev / 10 held-out) + invariants
+//   npm run bench:coach -- --save-baseline  # Snapshot current explanations to calibration/coach-baseline.json
+//   npm run bench:coach -- --diff           # Show every changed ply side-by-side with Chess.com
+//   npm run bench:coach -- --html           # Generate filterable calibration/coach-report.html
+import fs from 'node:fs';
+import { Chess } from '../extension/vendor/chess.js';
+import { preparePlies, classificationInput, labelPlies } from '../extension/core/analyze.js';
+import { CONFIG_VERSION } from '../extension/core/config.js';
+
+const args = new Set(process.argv.slice(2));
+const SAVE_BASELINE = args.has('--save-baseline');
+const SHOW_DIFF = args.has('--diff');
+const WRITE_HTML = args.has('--html');
+
+const BASELINE_PATH = 'calibration/coach-baseline.json';
+const HTML_PATH = 'calibration/coach-report.html';
+
+function loadJsonl(path) {
+  if (!fs.existsSync(path)) return [];
+  return fs.readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
+const evals = new Map();
+for (const p of ['calibration/cache/evals-sf30.jsonl', 'calibration/cache/evals-bril120.jsonl']) {
+  for (const r of loadJsonl(p)) {
+    if (r.fen && r.lines && !evals.has(r.fen)) evals.set(r.fen, r.lines);
+  }
+}
+
+const ccGames = loadJsonl('calibration/chesscom-coach-lines.jsonl');
+const baseline = fs.existsSync(BASELINE_PATH) ? JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')) : null;
+
+const MOTIFS = [
+  ['fork', /\bfork/i],
+  ['pin', /\bpin(?:s|ned|ning)?\b/i],
+  ['skewer', /\b(?:skewer|x-ray)\b/i],
+  ['discovered', /\bdiscover(?:ed|y)\b/i],
+  ['trapped', /\btrap(?:s|ped)?\b/i],
+  ['hanging', /\b(?:undefended|hanging|free|unprotected|leaves.*open|ignores the threat|abandoned|unsafe square)\b/i],
+  ['givesAway', /\b(?:gives? away|loses?|drops?|blunders?|losing|gives up)\b/i],
+  ['saves', /\b(?:saves?|escapes?|out of danger|to safety|safer square|retreats?|removes.*threat)\b/i],
+  ['defends', /\b(?:defends?|protects?|guards?|supports?|reinforces?)\b/i],
+  ['kicks', /\b(?:kicks?|drives?.*away|chases?|pushes?.*back|forces.*move)\b/i],
+  ['attacker', /\b(?:adds? an attacker|new attacker|pressure on)\b/i],
+  ['counterthreat', /\b(?:counterthreat|in-between|delays answering|rather than taking back)\b/i],
+  ['mateThreat', /\bcheckmate|mate\b/i],
+];
+
+const GENERIC_ERR_RE = /^(A slightly more accurate move was available\.|A more active move was available\.|This allows a strong reply\.|This misses a strong continuation\.|This lets a winning advantage slip\.|This gives away the advantage\.|This gives the opponent a winning edge\.)$/;
+
+function checkInvariants(gid, p, inp) {
+  const msg = p.explanation || '';
+  const errs = [];
+  if (msg.includes('—')) errs.push('EM_DASH');
+  if (/\b([KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h]x[a-h][1-8]|[a-h][1-8][+#]|O-O(?:-O)?)\b/.test(msg)) errs.push('ALG_NOTATION');
+  if (/\s{2,}|::|\.{2,}|undefined|null|NaN/.test(msg)) errs.push('FORMAT');
+  if (/This (?:captures|takes) a free/.test(msg) && !p.san.includes('x')) errs.push('FREE_NOT_CAPTURE');
+  if (/clean recapture/.test(msg) && !p.san.includes('x')) errs.push('RECAP_NOT_CAPTURE');
+  if (/This (?:gives|delivers) check/.test(msg) && !/[+#]$/.test(p.san)) errs.push('CHECK_NOT_CHECK');
+  if (/Checkmate\./.test(msg) && !p.san.endsWith('#')) errs.push('MATE_NOT_MATE');
+  if (/Moving the (\w+) leaves the (\w+) undefended/.test(msg)) {
+    const m = msg.match(/Moving the (\w+) leaves the (\w+) undefended/);
+    if (m[1] === m[2]) {
+      const ch = new Chess(inp.fenAfter);
+      const side = p.color === 'white' ? 'w' : 'b';
+      const tm = { pawn: 'p', knight: 'n', bishop: 'b', rook: 'r', queen: 'q', king: 'k' };
+      let cnt = 0;
+      for (const r of ch.board()) for (const sq of r) if (sq && sq.color === side && sq.type === tm[m[1]]) cnt++;
+      if (cnt < 2) errs.push('SELF_ABANDON');
+    }
+  }
+  return errs.map((e) => ({ type: e, gid, ply: p.ply, san: p.san, msg }));
+}
+
+const rows = [];
+const snapshot = {};
+const violations = [];
+const motifStats = Object.fromEntries(MOTIFS.map(([k]) => [k, { ours: 0, agree: 0 }]));
+
+let devErr = 0, devErrSpec = 0, devPos = 0, devPosNote = 0;
+let holdErr = 0, holdErrSpec = 0, holdPos = 0, holdPosNote = 0;
+
+const t0 = performance.now();
+for (let gi = 0; gi < ccGames.length; gi++) {
+  const cc = ccGames[gi];
+  const gid = cc.url.split('/').pop();
+  const split = gi < 20 ? 'dev' : 'held-out';
+  const prep = preparePlies(cc.moves.map((m) => m.san), book);
+  const inp = classificationInput(prep, evals);
+  const plies = labelPlies(inp);
+
+  for (let i = 0; i < plies.length; i++) {
+    const p = plies[i];
+    const m = cc.moves[i];
+    if (!m || !m.coachText) continue;
+    violations.push(...checkInvariants(gid, p, inp[i]));
+
+    const key = `${gid}#${p.ply}`;
+    const ours = p.explanation || '';
+    const theirs = m.coachText || '';
+    snapshot[key] = { san: p.san, label: p.label, explanation: ours };
+
+    const isErr = ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(p.label);
+    const isPos = ['best', 'excellent', 'good'].includes(p.label);
+    if (isErr) {
+      if (split === 'dev') { devErr++; if (!GENERIC_ERR_RE.test(ours)) devErrSpec++; }
+      else { holdErr++; if (!GENERIC_ERR_RE.test(ours)) holdErrSpec++; }
+    }
+    if (isPos) {
+      if (split === 'dev') { devPos++; if (ours) devPosNote++; }
+      else { holdPos++; if (ours) holdPosNote++; }
+    }
+
+    for (const [name, re] of MOTIFS) {
+      if (re.test(ours)) {
+        motifStats[name].ours++;
+        if (re.test(theirs)) motifStats[name].agree++;
+      }
+    }
+
+    const prev = baseline?.[key]?.explanation ?? null;
+    rows.push({
+      key, gid, split, ply: p.ply, san: p.san,
+      ourLabel: p.label, ccLabel: m.label,
+      bestSan: p.bestSan, replySan: p.replySan,
+      ours, prev, theirs,
+      changed: prev !== null && prev !== ours,
+      generic: isErr && GENERIC_ERR_RE.test(ours),
+    });
+  }
+}
+const elapsedMs = performance.now() - t0;
+
+const pct = (a, b) => (b ? `${(100 * a / b).toFixed(1)}%` : 'N/A');
+console.log(`Coach Benchmark (CONFIG_VERSION=${CONFIG_VERSION}) — ${ccGames.length} games, ${rows.length} plies in ${(elapsedMs / 1000).toFixed(1)}s`);
+console.log(`Invariant violations: ${violations.length}`);
+if (violations.length) console.log(violations.slice(0, 10));
+console.log(`Dev (20 games):      Error specificity ${devErrSpec}/${devErr} (${pct(devErrSpec, devErr)}) | Positive notes ${devPosNote}/${devPos} (${pct(devPosNote, devPos)})`);
+console.log(`Held-out (10 games): Error specificity ${holdErrSpec}/${holdErr} (${pct(holdErrSpec, holdErr)}) | Positive notes ${holdPosNote}/${holdPos} (${pct(holdPosNote, holdPos)})`);
+console.log('\nSynonym-aware motif agreement (when WE claim motif, Chess.com mentions same concept):');
+for (const [name] of MOTIFS) {
+  const s = motifStats[name];
+  console.log(`  ${name.padEnd(14)}: ${String(s.agree).padStart(3)}/${String(s.ours).padEnd(3)} (${pct(s.agree, s.ours)})`);
+}
+
+if (SHOW_DIFF) {
+  if (!baseline) {
+    console.log(`\nNo baseline found at ${BASELINE_PATH}. Run with --save-baseline first.`);
+  } else {
+    const changed = rows.filter((r) => r.changed);
+    console.log(`\n=== DIFF vs baseline: ${changed.length} changed plies ===`);
+    for (const r of changed.slice(0, 60)) {
+      console.log(`  [${r.key} ${r.san} (${r.ourLabel}/${r.ccLabel}) best:${r.bestSan || '-'} reply:${r.replySan || '-'}]`);
+      console.log(`    OLD:       ${r.prev || '(empty)'}`);
+      console.log(`    NEW:       ${r.ours || '(empty)'}`);
+      console.log(`    CHESS.COM: ${r.theirs}`);
+    }
+    if (changed.length > 60) console.log(`  ... and ${changed.length - 60} more (use --html to inspect all).`);
+  }
+}
+
+if (SAVE_BASELINE) {
+  fs.writeFileSync(BASELINE_PATH, JSON.stringify(snapshot, null, 2));
+  console.log(`\nSaved baseline snapshot (${Object.keys(snapshot).length} plies) to ${BASELINE_PATH}`);
+}
+
+if (WRITE_HTML) {
+  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Coach Benchmark Report (v${CONFIG_VERSION})</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #161512; color: #e6e3dd; margin: 20px; }
+  h1 { font-size: 18px; margin-bottom: 10px; }
+  .bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; align-items: center; }
+  select, input, button { background: #262421; color: #e6e3dd; border: 1px solid #3c3934; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid #2b2926; padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { position: sticky; top: 0; background: #201e1b; }
+  .chg { background: rgba(129, 182, 76, 0.12); }
+  .old { color: #8c877d; text-decoration: line-through; font-size: 12px; display: block; }
+  .tag { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #302e2b; }
+</style></head><body>
+<h1>Coach Benchmark Report (v${CONFIG_VERSION}) — ${rows.length} plies</h1>
+<div class="bar">
+  <select id="flt">
+    <option value="all">All plies (${rows.length})</option>
+    <option value="changed">Changed since baseline (${rows.filter((r) => r.changed).length})</option>
+    <option value="generic">Generic error fallbacks (${rows.filter((r) => r.generic).length})</option>
+    <option value="held-out">Held-out 10 games only</option>
+  </select>
+  <select id="lbl">
+    <option value="">All labels</option>
+    ${['brilliant', 'great', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder', 'book'].map((l) => `<option value="${l}">${l}</option>`).join('')}
+  </select>
+  <input id="q" placeholder="Search text or SAN..." />
+  <span id="cnt"></span>
+</div>
+<table><thead><tr><th>Ply</th><th>Move</th><th>Label</th><th>Ours (v${CONFIG_VERSION})</th><th>Chess.com</th></tr></thead><tbody id="tb"></tbody></table>
+<script>
+const ROWS = ${JSON.stringify(rows)};
+const tb = document.getElementById('tb'), flt = document.getElementById('flt'), lbl = document.getElementById('lbl'), q = document.getElementById('q'), cnt = document.getElementById('cnt');
+function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function render(){
+  const fv = flt.value, lv = lbl.value, qv = q.value.toLowerCase();
+  const list = ROWS.filter(r => {
+    if (fv === 'changed' && !r.changed) return false;
+    if (fv === 'generic' && !r.generic) return false;
+    if (fv === 'held-out' && r.split !== 'held-out') return false;
+    if (lv && r.ourLabel !== lv) return false;
+    if (qv && !(r.san.toLowerCase().includes(qv) || r.ours.toLowerCase().includes(qv) || r.theirs.toLowerCase().includes(qv))) return false;
+    return true;
+  });
+  cnt.textContent = list.length + ' shown';
+  tb.innerHTML = list.slice(0, 500).map(r => '<tr class="'+(r.changed?'chg':'')+'"><td>'+esc(r.key)+'</td><td><b>'+esc(r.san)+'</b></td><td><span class="tag">'+esc(r.ourLabel)+' / '+esc(r.ccLabel)+'</span></td><td>'+(r.changed?'<span class="old">'+esc(r.prev||'(empty)')+'</span>':'')+esc(r.ours||'(empty)')+'</td><td>'+esc(r.theirs)+'</td></tr>').join('');
+}
+[flt, lbl, q].forEach(el => el.addEventListener('input', render));
+render();
+</script></body></html>`;
+  fs.writeFileSync(HTML_PATH, html);
+  console.log(`Wrote filterable HTML report to ${HTML_PATH}`);
+}
