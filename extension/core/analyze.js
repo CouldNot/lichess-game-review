@@ -220,13 +220,16 @@ function uciToSan(fen, uci) {
   } catch { return null; }
 }
 
-/** Convert up to `maxMoves` plies of a UCI PV into structured `{ uci, san, num }` steps. */
+/**
+ * Convert up to `maxMoves` plies of a UCI PV into structured `{ uci, san, num, from, to, board }`
+ * steps, trimming trailing quiet moves after the tactical sequence resolves.
+ */
 export function pvToLineMoves(fen, pv, maxMoves = 5) {
   if (!fen || !pv || pv.length < 2) return null;
   try {
     const c = new Chess(fen);
     let moveNum = Number(fen.split(' ')[5]) || 1;
-    const steps = [];
+    const raw = [];
     for (let k = 0; k < Math.min(pv.length, maxMoves); k++) {
       const turn = c.turn();
       const uci = pv[k];
@@ -234,9 +237,19 @@ export function pvToLineMoves(fen, pv, maxMoves = 5) {
       if (!m) break;
       const num = turn === 'w' ? `${moveNum}.` : (k === 0 ? `${moveNum}...` : '');
       if (turn === 'b') moveNum++;
-      steps.push({ uci, san: m.san, num });
+      raw.push({
+        uci, san: m.san, num, from: m.from, to: m.to,
+        board: c.fen().split(' ')[0],
+        forcing: Boolean(m.captured || c.inCheck()),
+      });
     }
-    return steps.length >= 2 ? steps : null;
+    if (raw.length < 2) return null;
+    // Trim trailing quiet moves: stop right after the last capture/check (min 2 plies),
+    // or cap at 3 plies if the continuation is purely positional.
+    let lastForcing = -1;
+    for (let k = 1; k < raw.length; k++) if (raw[k].forcing) lastForcing = k;
+    const end = lastForcing >= 1 ? lastForcing + 1 : Math.min(raw.length, 3);
+    return raw.slice(0, end).map(({ uci, san, num, from, to, board }) => ({ uci, san, num, from, to, board }));
   } catch { return null; }
 }
 
@@ -272,12 +285,26 @@ export function labelPlies(input, params, { openingName = null } = {}) {
   });
   const keys = markKeyMoments(plies, params);
   return plies.map((p, i) => {
+    const explanation = explainMove({
+      label: p.label, san: p.san, uci: p.uci, color: p.color,
+      keyMoment: keys[i], tacticalError: p.tacticalError,
+      fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
+      bestUci: p.best, bestSan: p.bestSan, bestScore: input[i].best?.score ?? null,
+      replyUci: p.reply, replySan: p.replySan, replyScore: input[i].replyScore ?? null,
+      replyPv: input[i].replyPv ?? null,
+      prevLabel: i > 0 ? plies[i - 1].label : null,
+      openingName,
+    });
+    // Skip "Show line" for 1-move obvious motifs where the board arrow already tells the whole story.
+    const isOneMoveObvious = /^This hangs a |^This allows checkmate in 1\.|^This misses a free /.test(explanation)
+      || (p.label === 'miss' && input[i].best?.score?.mate === 1);
     const lineFromBefore = !p.tacticalError && (p.label === 'miss' || p.label === 'mistake');
-    const lineMoves = p.tacticalError
-      ? pvToLineMoves(input[i].fenAfter, input[i].replyPv, 5)
-      : lineFromBefore
-        ? pvToLineMoves(input[i].fenBefore, input[i].best?.pv, 5)
-        : null;
+    const lineMoves = isOneMoveObvious ? null
+      : p.tacticalError
+        ? pvToLineMoves(input[i].fenAfter, input[i].replyPv, 5)
+        : lineFromBefore
+          ? pvToLineMoves(input[i].fenBefore, input[i].best?.pv, 5)
+          : null;
     const line = lineMoves ? lineMoves.map((s) => (s.num ? `${s.num} ${s.san}` : s.san)).join(' ') : null;
     return {
       ...p,
@@ -285,16 +312,7 @@ export function labelPlies(input, params, { openingName = null } = {}) {
       line,
       lineMoves,
       lineFromBefore: Boolean(lineMoves && lineFromBefore),
-      explanation: explainMove({
-        label: p.label, san: p.san, uci: p.uci, color: p.color,
-        keyMoment: keys[i], tacticalError: p.tacticalError,
-        fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
-        bestUci: p.best, bestSan: p.bestSan, bestScore: input[i].best?.score ?? null,
-        replyUci: p.reply, replySan: p.replySan, replyScore: input[i].replyScore ?? null,
-        replyPv: input[i].replyPv ?? null,
-        prevLabel: i > 0 ? plies[i - 1].label : null,
-        openingName,
-      }),
+      explanation,
     };
   });
 }

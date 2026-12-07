@@ -81,19 +81,23 @@ test('explainMove does not report equal piece trades as losing a piece', () => {
   );
 });
 
-test('pvToSanLine and pvToLineMoves format numbered SAN continuation lines', () => {
+test('pvToSanLine and pvToLineMoves format numbered SAN continuation lines and trim quiet tails', () => {
   const afterF4 = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 4';
   assert.equal(
     pvToSanLine(afterF4, ['f8b4', 'c1d2', 'b4d2', 'd1d2'], 5),
     '4... Bb4+ 5. Bd2 Bxd2+ 6. Qxd2',
   );
-  assert.deepEqual(
-    pvToLineMoves(afterF4, ['f8b4', 'c1d2'], 5),
-    [
-      { uci: 'f8b4', san: 'Bb4+', num: '4...' },
-      { uci: 'c1d2', san: 'Bd2', num: '5.' },
-    ],
+  // Quiet trailing moves after the recapture Qxd2 are trimmed
+  assert.equal(
+    pvToSanLine(afterF4, ['f8b4', 'c1d2', 'b4d2', 'd1d2', 'e8g8'], 5),
+    '4... Bb4+ 5. Bd2 Bxd2+ 6. Qxd2',
   );
+  const steps = pvToLineMoves(afterF4, ['f8b4', 'c1d2'], 5);
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].san, 'Bb4+');
+  assert.equal(steps[0].from, 'f8');
+  assert.equal(steps[0].to, 'b4');
+  assert.ok(steps[0].board.includes('/'));
   assert.equal(pvToSanLine(afterF4, ['f8b4'], 5), null);
 });
 
