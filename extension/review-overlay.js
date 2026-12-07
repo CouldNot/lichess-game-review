@@ -359,17 +359,17 @@
             </div>
           </div>
           <div class="controls">
-            <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
+            <button class="btn key-prev" type="button" data-tip="Previous key moment (P)" aria-label="Previous key moment">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
             </button>
-            <button class="btn hint-btn" type="button" title="Show best move (H)" aria-label="Show best move" aria-pressed="false">
+            <button class="btn hint-btn" type="button" data-tip="Show best move (H)" aria-label="Show best move" aria-pressed="false">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path class="bulb-rays" d="M12 1.6v1.7M4.6 5.2l1.2 1.1M19.4 5.2l-1.2 1.1M2.6 10.4h1.7M19.7 10.4h1.7"/>
                 <path class="bulb-body" d="M12 5.2a5.1 5.1 0 0 0-3.05 9.2c.58.44.85 1.02.85 1.8h4.4c0-.78.27-1.36.85-1.8A5.1 5.1 0 0 0 12 5.2z"/>
                 <path d="M9.6 18.8h4.8M10.6 21.6h2.8"/>
               </svg>
             </button>
-            <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
+            <button class="btn key-next" type="button" data-tip="Next key moment (Space)" aria-label="Next key moment">
               <span>Next Moment</span>
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
             </button>
@@ -709,7 +709,7 @@
       hintBtn.disabled = isAnimating || !hasBest;
       hintBtn.classList.toggle('active', showingBest);
       hintBtn.setAttribute('aria-pressed', String(showingBest));
-      hintBtn.title = showingBest ? 'Hide best move (H)' : 'Show best move (H)';
+      hintBtn.dataset.tip = showingBest ? 'Hide best move (H)' : 'Show best move (H)';
 
       decorateLichessMoves();
       syncBoardOverlay();
@@ -957,11 +957,25 @@
     .controls { display: grid; grid-template-columns: 56px 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
     .controls.has-hint { grid-template-columns: 48px 48px 1fr; }
     .hint-btn[hidden] { display: none; }
-    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px;
+    .btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px;
       font-family: inherit; font-size: 14px; font-weight: 600; border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
       background: linear-gradient(to bottom, #3d3a36 0%, #302d2a 100%);
       box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.08), inset 0 -2px 0 rgba(0,0,0,.28);
       transition: background .12s, transform .06s, box-shadow .12s, color .12s; }
+    .btn[data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 7px); left: 50%;
+      transform: translateX(-50%) translateY(2px); padding: 4px 8px; border-radius: 4px;
+      background: #181614; color: #f0eeeb; border: 1px solid #45423d;
+      font: 600 11.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; white-space: nowrap;
+      pointer-events: none; opacity: 0; z-index: 20; box-shadow: 0 4px 12px rgba(0,0,0,.42);
+      transition: opacity .12s ease, transform .12s ease; }
+    .btn.key-prev[data-tip]::after { left: 0; transform: translateY(2px); }
+    .btn.key-next[data-tip]::after { left: auto; right: 0; transform: translateY(2px); }
+    .btn[data-tip]:hover:not(:disabled)::after,
+    .btn[data-tip]:focus-visible:not(:disabled)::after { opacity: 1; transform: translateX(-50%) translateY(0); transition-delay: .18s; }
+    .btn.key-prev[data-tip]:hover:not(:disabled)::after,
+    .btn.key-prev[data-tip]:focus-visible:not(:disabled)::after,
+    .btn.key-next[data-tip]:hover:not(:disabled)::after,
+    .btn.key-next[data-tip]:focus-visible:not(:disabled)::after { transform: translateY(0); }
     .btn:focus-visible { box-shadow: 0 0 0 2px rgba(95,174,62,.7); }
     .btn:hover:not(:disabled) { background: linear-gradient(to bottom, #494540 0%, #383531 100%); color: #fff; }
     .btn:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 2px rgba(0,0,0,.25); }
@@ -999,6 +1013,7 @@
     .bar.light .coach-action:hover { color: #1d4f85; }
     .bar.light .eval-pill { background: #edebe9; color: #33302d; }
     .bar.light .controls { background: #f5f3f1; }
+    .bar.light .btn[data-tip]::after { background: #262421; color: #ffffff; border-color: #262421; box-shadow: 0 4px 10px rgba(0,0,0,.2); }
     .bar.light .btn:not(.key-next) { color: #3d3a36;
       background: linear-gradient(to bottom, #ffffff 0%, #e7e4e0 100%);
       box-shadow: 0 1px 3px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(0,0,0,.12); }
