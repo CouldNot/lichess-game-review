@@ -10,6 +10,9 @@ const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: '
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const ERRORS = new Set(['mistake', 'miss', 'blunder']);
 const LADDER_THREAT = 'This threatens to deliver a ladder mate.';
+const ONLY_GOOD_MOVE_MISSED = 'This was a tough spot. There was only one good move, and it was easy to miss.';
+const EQUAL_CP = 100;
+const WINNING_CP = 225;
 
 const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const ORTH = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -1458,7 +1461,7 @@ function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
 }
 
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
-function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured) {
+function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin) {
   if (!fenBefore || !bestUci) return '';
   try {
     const c = new Chess(fenBefore);
@@ -1531,7 +1534,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       return "Damaging the opponent's pawn structure was better.";
     }
     if (m.captured && m.captured !== 'p' && VAL[m.captured] >= VAL[m.piece] && bestCp != null && bestCp >= 200) {
-      return 'Simplifying the position was better.';
+      return missedOnlyWin && VAL[m.captured] === VAL[m.piece] ? ONLY_GOOD_MOVE_MISSED : 'Simplifying the position was better.';
     }
     const pressure = detectAddedPressure(fenBefore, bestUci);
     if (pressure?.pinned && !addsPressureToPinnedTarget(fenBefore, uci, pressure.targetSq)) {
@@ -1543,7 +1546,16 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
     if (pressure) return `Adding an attacker on the ${pressure.piece} was better.`;
-    if (c.inCheck() && safe && !playedInCheck) return 'Giving check was better.';
+    if (c.inCheck() && safe) {
+      if (playedInCheck && played?.from === m.from && played.to !== m.to
+        && !played.captured && !m.captured) {
+        const king = c.findPiece({ type: 'k', color: oppColor })[0];
+        if (c.attackers(king, m.color).includes(m.to) && cPlayed.attackers(king, m.color).includes(played.to)) {
+          return `This misses a better way to check the king with a ${NAMES[m.piece]}.`;
+        }
+      }
+      if (!playedInCheck) return 'Giving check was better.';
+    }
     if (m.captured === 'p' && !played?.captured) {
       return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
     }
@@ -1552,6 +1564,8 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     const pawnDef = detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me);
     if (pawnDef) return pawnDef;
+
+    if (missedOnlyWin) return ONLY_GOOD_MOVE_MISSED;
 
     // Tier 3: Phase-aware positional principles
     const endgame = nonPawnCount(fenBefore) <= 6;
@@ -1781,8 +1795,8 @@ function explainEvaluationTransition(best, played, me) {
   if (!Number.isFinite(best?.cp) || !Number.isFinite(played?.cp) || best.cp - played.cp < 40) return '';
   const mover = me === 'w' ? 'White' : 'Black';
   const opponent = me === 'w' ? 'Black' : 'White';
-  const equal = 100;
-  const losing = 225;
+  const equal = EQUAL_CP;
+  const losing = WINNING_CP;
   if (Math.abs(best.cp) <= equal) {
     if (played.cp <= -losing) return `The game was close to equal, but now ${mover} is in a losing position.`;
     if (played.cp < -equal) return `The game was close to equal, but now ${opponent} has the advantage.`;
@@ -2369,7 +2383,11 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
-    const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured);
+    // Distinguish a single winning continuation from a generally favorable position.
+    const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
+      && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;
+    const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me,
+      prevUci, prevCaptured, missedOnlyWin);
     // The green arrow can point to a different piece while the danger is on the played square.
     if (uci && bestUci && uci.slice(0, 2) !== bestUci.slice(0, 2)
       && replyUci?.slice(2, 4) === uci.slice(2, 4) && san && !san.includes('x')) {

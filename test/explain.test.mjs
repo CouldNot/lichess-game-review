@@ -974,3 +974,42 @@ test('a king evasion can expose a discovered check that wins the queen', () => {
   assert.equal(explainMove(move), 'This allows the opponent to win a queen through a discovered check.');
   assert.equal(explainMove({ ...move, playedScore: { cp: -987 } }), 'This evades the check.');
 });
+
+test('distinguishes a better check with the same piece from a missed check', () => {
+  const position = {
+    label: 'mistake', color: 'black', ply: 70,
+    fenBefore: '2k5/pp2RQ2/8/7p/7P/1KPq4/1P4P1/3r4 b - - 8 35',
+    bestUci: 'd3b5', bestScore: { cp: 0 }, secondScore: { cp: -142 },
+    playedScore: { cp: -206 },
+  };
+
+  assert.equal(explainMove({
+    ...position, san: 'Qd5+', uci: 'd3d5', replyUci: 'f7d5',
+    fenAfter: '2k5/pp2RQ2/8/3q3p/7P/1KP5/1P4P1/3r4 w - - 9 36',
+  }), 'This misses a better way to check the king with a queen.');
+  assert.equal(explainMove({
+    ...position, san: 'Qd7', uci: 'd3d7',
+    fenAfter: '2k5/pp1qRQ2/8/7p/7P/1KP5/1P4P1/3r4 w - - 9 36',
+  }), 'Giving check was better.');
+  assert.equal(explainMove({
+    ...position, label: 'blunder', san: 'Qc2+', uci: 'd3c2', replyUci: 'b3c2',
+    playedScore: { mate: -4 }, replyScore: { mate: 4 },
+    fenAfter: '2k5/pp2RQ2/8/7p/7P/1KP5/1Pq3P1/3r4 w - - 9 36',
+  }), 'This allows checkmate in 4.');
+});
+
+test('a missed decisive move can take priority over a generic endgame principle', () => {
+  const move = {
+    label: 'mistake', color: 'white', san: 'a4', uci: 'a2a4', ply: 67,
+    fenBefore: '8/5p2/k3p1p1/1p2P1Pp/1K3P1P/8/P7/8 w - - 1 34',
+    fenAfter: '8/5p2/k3p1p1/1p2P1Pp/PK3P1P/8/8/8 b - - 0 34',
+    bestUci: 'b4c5', bestScore: { cp: 515 }, bestPv: ['b4c5', 'a6a5'],
+    playedScore: { cp: 0 }, secondScore: { cp: 0 },
+    replyUci: 'b5a4', replyScore: { cp: 0 },
+    replyPv: ['b5a4', 'b4a4', 'a6b6', 'a4b4', 'b6c6', 'b4c4', 'c6b6', 'c4b4'],
+  };
+
+  assert.equal(explainMove(move), 'This was a tough spot. There was only one good move, and it was easy to miss.');
+  assert.equal(explainMove({ ...move, secondScore: { cp: 340 } }), 'Activating the king was better.');
+  assert.equal(explainMove({ ...move, secondScore: undefined }), 'Activating the king was better.');
+});

@@ -51,7 +51,7 @@ const engine = await createNodePool(Math.min(fens.length, 4));
 try {
   const evals = await engine.evaluate(fens);
   const continuation = (branch, fallback) => {
-    if (!branch) return fallback;
+    if (!branch || branch.uci === fallback?.uci) return fallback;
     const line = evals.get(branch.fen)?.[0];
     const score = branch.mate ? { mate: 1 } : branch.draw ? { cp: 0 } : line ? negate(line.score) : null;
     return { uci: branch.uci, score, pv: [branch.uci, ...(line?.pv ?? [])] };
@@ -75,7 +75,7 @@ try {
         explanation: explainMove({ ...position, label: reference.label, keyMoment: true,
           tacticalError: Boolean(branch.reply) || (!branch.best && tacticalError),
           bestUci: best?.uci, bestScore: best?.score, bestPv: best?.pv,
-          playedScore: input.played, secondScore: input.second?.score,
+          playedScore: input.played, secondScore: best?.uci === input.best?.uci ? input.second?.score : undefined,
           replyUci: reply.uci, replyScore: reply.score, replyPv: reply.pv }),
       };
     }
