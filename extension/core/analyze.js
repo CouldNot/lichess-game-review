@@ -6,7 +6,7 @@ import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments, explainPly } from './keymoments.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
-import { CONFIG_VERSION, ENGINE, MATERIAL } from './config.js';
+import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL } from './config.js';
 
 /** Material balance in pawns from `color`'s point of view ('w' or 'b'). */
 export function materialBalance(fen, color) {
@@ -169,11 +169,11 @@ export function preparePlies(sans, book) {
  */
 export function positionsToSearch(prepared) {
   const fens = new Set();
-  for (const p of prepared) {
-    if (p.book || p.legalMoves === 1) continue;
+  prepared.forEach((p, i) => {
+    if ((p.book && i < BOOK_MAX_PLY) || p.legalMoves === 1) return;
     fens.add(p.fenBefore);
     if (!p.terminal) fens.add(p.fenAfter);
-  }
+  });
   return [...fens];
 }
 

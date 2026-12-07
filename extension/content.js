@@ -269,7 +269,11 @@
     let lastMeta = null;
     let lastReview = null;
     let spinTimer = null;
-    const SPIN_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];
+    const SPIN_ORDERS = [
+      ['brilliant', 'best', 'book', 'great', 'excellent', 'good'],
+      ['great', 'excellent', 'brilliant', 'good', 'book', 'best'],
+      ['book', 'good', 'great', 'best', 'brilliant', 'excellent'],
+    ];
 
     const stopSpin = () => {
       if (spinTimer != null) { clearInterval(spinTimer); spinTimer = null; }
@@ -279,29 +283,26 @@
       stopSpin();
       const tiles = $('.tiles');
       tiles.innerHTML = '';
-      const slots = [0, 2, 4].map((offset) => {
+      const slots = SPIN_ORDERS.map((order) => {
         const tile = document.createElement('div');
         tile.className = 'tile spinning';
         const icon = document.createElement('span');
         icon.className = 'icon';
         tile.append(icon);
         tiles.append(tile);
-        return { icon, idx: offset };
+        return { icon, order, idx: 0 };
       });
       const renderSlots = () => {
         for (const s of slots) {
-          const l = LABELS[SPIN_ORDER[s.idx % SPIN_ORDER.length]];
+          const l = LABELS[s.order[s.idx % s.order.length]];
           s.icon.style.background = l.color;
           if (l.svg) s.icon.innerHTML = l.svg;
           else s.icon.textContent = l.glyph;
-          s.icon.classList.remove('flip');
-          void s.icon.offsetWidth;
-          s.icon.classList.add('flip');
           s.idx++;
         }
       };
       renderSlots();
-      spinTimer = setInterval(renderSlots, 240);
+      spinTimer = setInterval(renderSlots, 220);
     }
 
     const remove = () => { stopSpin(); host.remove(); document.removeEventListener('keydown', onKey); };
@@ -421,13 +422,8 @@
     .tile { flex: 1; max-width: 102px; padding: 11px 6px 9px; border-radius: 6px;
       background: #2f2c28; border: 1px solid #3a3733; }
     .tile.spinning { display: flex; align-items: center; justify-content: center; min-height: 46px; }
-    .tile.spinning .icon { width: 28px; height: 28px; font-size: 14px; }
-    .tile.spinning .icon.flip { animation: lgr-spin .22s cubic-bezier(.22, 1, .36, 1); }
+    .tile.spinning .icon { width: 28px; height: 28px; font-size: 14px; transition: background .12s ease; }
     .tile.settle { animation: lgr-settle .3s cubic-bezier(.22, 1, .36, 1) both; }
-    @keyframes lgr-spin {
-      from { opacity: .45; transform: translateY(5px) scale(.86); }
-      to   { opacity: 1;   transform: translateY(0) scale(1); }
-    }
     @keyframes lgr-settle {
       from { opacity: 0; transform: translateY(6px) scale(.92); }
       to   { opacity: 1; transform: translateY(0) scale(1); }
