@@ -140,4 +140,35 @@ test('explainMove detects back-rank mate, trapped pieces, and abandoned defender
   // Trapped bishop: Black bishop on a4 blocked by own pawn on b5; White b2-b3 attacks a4 (b3 defended by c2)
   const trapFen = '4k3/8/8/1p6/b7/8/1PP5/4K3 w - - 0 1';
   assert.equal(detectTrappedPiece(trapFen, 'b2b3'), 'bishop');
+
+  // 7...Bd7? in Pirc Defense: 7...Bxf3 can be recaptured by Qxf3, must NOT claim doubled pawns!
+  const pircBefore = 'rn1q1rk1/ppp1ppbp/3p1np1/6B1/3PP1b1/2NB1N1P/PPP2PP1/R2QK2R b KQ - 0 7';
+  const pircAfter = 'rn1q1rk1/pppbppbp/3p1np1/6B1/3PP3/2NB1N1P/PPP2PP1/R2QK2R w KQ - 1 8';
+  assert.notEqual(
+    explainMove({
+      ply: 14, label: 'mistake', san: 'Bd7', uci: 'g4d7', color: 'black',
+      fenBefore: pircBefore, fenAfter: pircAfter, bestUci: 'g4f3',
+    }),
+    "Damaging the opponent's pawn structure was better.",
+  );
+
+  // Recapturing on the same square with a different piece must NOT say "misses a free bishop"
+  const recapFen = '4k3/8/8/8/8/5b2/2P3P1/3QK3 w - - 0 1';
+  assert.equal(
+    explainMove({
+      ply: 20, label: 'mistake', san: 'Qxf3', uci: 'd1f3', color: 'white',
+      fenBefore: recapFen, bestUci: 'g2f3',
+    }),
+    'Capturing with the pawn was better.',
+  );
+
+  // Mate on 2nd rank (Qxh2#) must NOT say "back-rank checkmate"
+  const h2MateFen = '6k1/5ppp/8/7q/8/8/5PPP/4R1K1 b - - 0 1';
+  assert.equal(
+    explainMove({
+      label: 'blunder', san: 'Rae1', color: 'white', tacticalError: true,
+      fenAfter: h2MateFen, replyUci: 'h5h2', replyScore: { mate: 1 },
+    }),
+    'This allows checkmate in 1.',
+  );
 });

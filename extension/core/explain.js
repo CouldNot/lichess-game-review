@@ -135,7 +135,7 @@ function findPinOrSkewerFromSq(board, f0, r0, pieceType, color, fen) {
     if (!first || !second || first.color === color || second.color === color) continue;
     // Skewer: higher-value piece in front of a valuable non-pawn piece
     if (VAL[first.type] > VAL[second.type] && VAL[second.type] >= 3) {
-      return { kind: 'skewer', front: NAMES[first.type], back: NAMES[second.type], firstSq };
+      return { kind: 'skewer', front: NAMES[first.type], back: NAMES[second.type], firstSq, firstType: first.type };
     }
     // Pin: only real pieces (never pawns); absolute pin to king, or relative pin on non-pawn-defended target
     if (VAL[first.type] < VAL[second.type] && first.type !== 'k' && first.type !== 'p' && VAL[second.type] >= 5) {
@@ -143,7 +143,7 @@ function findPinOrSkewerFromSq(board, f0, r0, pieceType, color, fen) {
         || (!isDefendedByPawn(board, firstSq, first.color)
           && (VAL[first.type] >= VAL[pieceType] || !isDefendedBySide(fen, firstSq, first.color)));
       if (meaningful) {
-        return { kind: 'pin', front: NAMES[first.type], back: NAMES[second.type], firstSq };
+        return { kind: 'pin', front: NAMES[first.type], back: NAMES[second.type], firstSq, firstType: first.type };
       }
     }
   }
@@ -163,8 +163,9 @@ export function detectPinOrSkewer(fen, uci) {
     const r0 = 8 - Number(m.to[1]);
     const res = findPinOrSkewerFromSq(chess.board(), f0, r0, m.piece, m.color, chess.fen());
     if (!res) return null;
-    // Reject equal trades where the "pinned" front piece can legally capture the pinner on `m.to`
-    if (chess.moves({ square: res.firstSq, verbose: true }).some((x) => x.to === m.to)) return null;
+    // Reject equal trades where the "pinned" front piece can legally capture the pinner for equal/less value
+    if (VAL[res.firstType] <= VAL[m.piece]
+      && chess.moves({ square: res.firstSq, verbose: true }).some((x) => x.to === m.to)) return null;
     // Ensure the same piece wasn't already pinned from `m.from` before this move
     const bf = m.from.charCodeAt(0) - 97;
     const br = 8 - Number(m.from[1]);
@@ -264,7 +265,7 @@ function isBackRankMate(fenAfter, replyUci, replyScore, moverColor) {
         return true;
       }
     }
-    return replyScore.mate === 1;
+    return false;
   } catch { return false; }
 }
 
@@ -406,13 +407,18 @@ function detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci) {
   } catch { return ''; }
 }
 
-/** Detect if playing `uci` on `fen` newly creates a direct mate-in-1 threat. */
+/** Detect if playing `uci` on `fen` newly creates a direct mate-in-1 threat (not an immediate trade). */
 function detectMateThreat(fen, uci) {
   if (!fen || !uci) return false;
   try {
     const chess = new Chess(fen);
     const m = chess.move(toMoveObj(uci));
     if (!m || chess.isCheckmate() || chess.inCheck()) return false;
+    // Reject if the threatening piece can be immediately captured for equal/less value or hangs
+    if (isHangingAfter(chess, m.to)) return false;
+    if (chess.moves({ verbose: true }).some((x) => x.to === m.to && x.captured && VAL[x.piece] <= VAL[m.piece])) {
+      return false;
+    }
     const f = chess.fen().split(' ');
     f[1] = m.color;
     f[3] = '-';
@@ -560,10 +566,11 @@ function detectDefendsPiece(fenBefore, uci) {
   if (!fenBefore || !uci) return null;
   try {
     const before = new Chess(fenBefore);
+    if (before.inCheck()) return null;
     const turn = before.turn();
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
-    if (!m) return null;
+    if (!m || after.inCheck()) return null;
     const board = before.board();
     for (let r = 0; r < 8; r++) {
       for (let f = 0; f < 8; f++) {
@@ -620,10 +627,10 @@ function hasFriendlyRookOnFile(board, file, color, excludeRankIdx) {
   return false;
 }
 
+/** True only if ALL legal recaptures on `sq` are pawn recaptures that double opponent's pawns. */
 function doublesOpponentPawnsOnRecapture(chessAfter, sq, oppColor) {
-  const pawnRecap = chessAfter.moves({ verbose: true })
-    .find((x) => x.to === sq && x.captured && x.piece === 'p');
-  if (!pawnRecap) return false;
+  const recaps = chessAfter.moves({ verbose: true }).filter((x) => x.to === sq && x.captured);
+  if (!recaps.length || !recaps.every((x) => x.piece === 'p')) return false;
   const file = sq.charCodeAt(0) - 97;
   const board = chessAfter.board();
   for (let r = 0; r < 8; r++) {
@@ -737,12 +744,13 @@ function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
 }
 
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
-function explainBetterMoveAction(fenBefore, fenAfter, bestUci, replyUci, bestScore, ply, me) {
+function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me) {
   if (!fenBefore || !bestUci) return '';
   try {
     const c = new Chess(fenBefore);
     const m = c.move(toMoveObj(bestUci));
     if (!m) return '';
+    const played = uci ? new Chess(fenBefore).move(toMoveObj(uci)) : null;
     const bestCp = scoreToCp(bestScore);
     const oppColor = m.color === 'w' ? 'b' : 'w';
     const board = c.board();
@@ -750,7 +758,12 @@ function explainBetterMoveAction(fenBefore, fenAfter, bestUci, replyUci, bestSco
 
     // Tier 2: Concrete piece actions
     if (m.promotion) return 'Promoting the pawn was better.';
-    if (m.flags.includes('k') || m.flags.includes('q')) return 'Castling was better.';
+    if (m.flags.includes('k') || m.flags.includes('q')) {
+      if (played && (played.flags.includes('k') || played.flags.includes('q'))) {
+        return m.flags.includes('k') ? 'Castling kingside was better.' : 'Castling queenside was better.';
+      }
+      return 'Castling was better.';
+    }
     const saved = detectSavesPiece(fenBefore, bestUci);
     if (saved) return `Moving the ${saved} to safety was better.`;
     const defended = detectDefendsPiece(fenBefore, bestUci);
@@ -804,7 +817,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, bestUci, replyUci, bestSco
     if (safe && entersKingZone(board, m)) {
       return `Bringing the ${NAMES[m.piece]} toward the king was better.`;
     }
-    if (m.piece === 'r' && m.to[1] === seventhRank) {
+    if (m.piece === 'r' && m.from[1] !== seventhRank && m.to[1] === seventhRank) {
       return 'Bringing the rook to the 7th rank was better.';
     }
     if (m.piece === 'r' && m.from[0] !== m.to[0] && hasFriendlyRookOnFile(board, toFile, m.color, toRankIdx)) {
@@ -977,6 +990,7 @@ export function explainMove({
     return explainBookMove(fenBefore, uci, openingName);
   }
   if (label === 'forced') return 'Only legal move.';
+  if (san && san.endsWith('#')) return 'Checkmate.';
 
   if (label === 'brilliant') {
     if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
@@ -1039,9 +1053,19 @@ export function explainMove({
       if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return 'This allows a back-rank checkmate.';
       return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
     }
+    // If both the played move and best move capture on the exact same square, explain recapturing with the right piece
+    if (fenBefore && uci && bestUci && uci.slice(2, 4) === bestUci.slice(2, 4)) {
+      try {
+        const playedM = new Chess(fenBefore).move(toMoveObj(uci));
+        const bestM = new Chess(fenBefore).move(toMoveObj(bestUci));
+        if (playedM?.captured && bestM?.captured && playedM.piece !== bestM.piece) {
+          return `Capturing with the ${NAMES[bestM.piece]} was better.`;
+        }
+      } catch {}
+    }
     const tactic = explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me);
     if (tactic) return tactic;
-    const action = explainBetterMoveAction(fenBefore, fenAfter, bestUci, replyUci, bestScore, ply, me);
+    const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me);
     if (action) return action;
     const proph = detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci);
     if (proph) return proph;
