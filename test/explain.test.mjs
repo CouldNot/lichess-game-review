@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectFork, detectPinOrSkewer, detectFreeCapture, explainMove, personalizeExplanation } from '../extension/core/explain.js';
+import { detectFork, detectPinOrSkewer, detectFreeCapture, explainMove } from '../extension/core/explain.js';
 import { pvToSanLine, pvToLineMoves } from '../extension/core/analyze.js';
 
 test('detectFork identifies piece forks and royal forks', () => {
@@ -29,20 +29,20 @@ test('explainMove produces insightful motif-specific coach messages', () => {
   const forkFen = 'r4rk1/3bq1pp/p2npp2/1p1pN3/3P4/1QP2N2/PP3PPP/R3R1K1 w - - 0 19';
   assert.equal(
     explainMove({ label: 'blunder', san: 'f6', color: 'black', tacticalError: true, fenAfter: forkFen, replyUci: 'e5g6', replySan: 'Ng6' }),
-    'Allows Ng6, forking the queen and rook.',
+    'This allows Ng6, forking the queen and rook.',
   );
   const skewerFen = '5r2/4k3/8/8/8/4B3/8/4K3 w - - 0 1';
   assert.equal(
     explainMove({ label: 'blunder', san: 'Ke7', color: 'black', tacticalError: true, fenAfter: skewerFen, replyUci: 'e3c5', replySan: 'Bc5+' }),
-    'Allows a skewer with Bc5+ (king and rook).',
+    'This allows a skewer with Bc5+ (king and rook).',
   );
   assert.equal(
     explainMove({ label: 'blunder', san: 'Kh1', color: 'white', tacticalError: true, replyScore: { mate: 2 } }),
-    'Allows checkmate in 2.',
+    'This allows checkmate in 2.',
   );
   assert.equal(
     explainMove({ label: 'miss', san: 'Bxg6', color: 'black', bestSan: 'Qxd2#', bestScore: { mate: 1 } }),
-    'Missed forced checkmate (Qxd2#).',
+    'This misses forced checkmate (Qxd2#).',
   );
   assert.equal(
     explainMove({ label: 'brilliant', san: 'Bxf7+', color: 'white' }),
@@ -68,7 +68,7 @@ test('explainMove does not report equal piece trades as losing a piece', () => {
       fenBefore, fenAfter, replyUci: 'f8b4', replySan: 'Bb4+',
       replyPv: ['f8b4', 'c1d2', 'b4d2', 'd1d2'],
     }),
-    'Allows Bb4+.',
+    'This allows Bb4+.',
   );
   // Also when PV is truncated mid-exchange right before the recapture Qxd2
   assert.equal(
@@ -77,7 +77,7 @@ test('explainMove does not report equal piece trades as losing a piece', () => {
       fenBefore, fenAfter, replyUci: 'f8b4', replySan: 'Bb4+',
       replyPv: ['f8b4', 'c1d2', 'b4d2'],
     }),
-    'Allows Bb4+.',
+    'This allows Bb4+.',
   );
 });
 
@@ -95,31 +95,4 @@ test('pvToSanLine and pvToLineMoves format numbered SAN continuation lines', () 
     ],
   );
   assert.equal(pvToSanLine(afterF4, ['f8b4'], 5), null);
-});
-
-test('personalizeExplanation addresses the user as You and opponent as They', () => {
-  assert.equal(
-    personalizeExplanation('Loses a knight after Na5.', 'black', 'white', false),
-    'They lose a knight after Na5.',
-  );
-  assert.equal(
-    personalizeExplanation('Loses a knight after Na5.', 'white', 'white', false),
-    'You lose a knight after Na5.',
-  );
-  assert.equal(
-    personalizeExplanation('Leaves the bishop hanging to Rxc4.', 'white', 'white', false),
-    'You leave your bishop hanging to Rxc4.',
-  );
-  assert.equal(
-    personalizeExplanation('Allows Ng6, forking the queen and rook.', 'black', 'white', false),
-    'They allow Ng6, forking their queen and rook.',
-  );
-  assert.equal(
-    personalizeExplanation('Great fork on the queen and rook!', 'white', 'white', false),
-    'Great fork on their queen and rook!',
-  );
-  assert.equal(
-    personalizeExplanation('Loses a knight after Na5.', 'black', 'white', true),
-    'Black loses a knight after Na5.',
-  );
 });

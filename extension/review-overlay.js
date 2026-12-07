@@ -49,35 +49,6 @@
     return pawns > 0 ? `+${pawns.toFixed(2)}` : pawns.toFixed(2);
   }
 
-  function personalizeNote(note, plyColor, viewerColor, spectating) {
-    if (!note) return '';
-    if (spectating || !viewerColor) {
-      const side = plyColor === 'white' ? 'White' : 'Black';
-      const opp = plyColor === 'white' ? 'Black' : 'White';
-      return note
-        .replace(/^Loses /, `${side} loses `)
-        .replace(/^Leaves the /, `${side} leaves a `)
-        .replace(/^Allows /, `${side} allows `)
-        .replace(/^Missed /, `${side} missed `)
-        .replace(/^Punishes the opponent's error\.$/, `${side} punishes ${opp}'s error.`)
-        .replace(/^Capitalizes on the opponent's error\.$/, `${side} capitalizes on ${opp}'s error.`);
-    }
-    const isMe = plyColor === viewerColor;
-    const subj = isMe ? 'You' : 'They';
-    const poss = isMe ? 'your' : 'their';
-    const oppPoss = isMe ? 'their' : 'your';
-    return note
-      .replace(/^Loses /, `${subj} lose `)
-      .replace(/^Leaves the /, `${subj} leave ${poss} `)
-      .replace(/^Allows ([^,]+), forking the /, `${subj} allow $1, forking ${poss} `)
-      .replace(/^Allows a (pin|skewer) with ([^(]+)\(/, `${subj} allow a $1 with $2(${poss} `)
-      .replace(/^Allows /, `${subj} allow `)
-      .replace(/^Missed /, `${subj} missed `)
-      .replace(/^Punishes the opponent's error\.$/, `${subj} punish ${oppPoss} error.`)
-      .replace(/^Capitalizes on the opponent's error\.$/, `${subj} capitalize on ${oppPoss} error.`)
-      .replace(/^Great (fork|pin|skewer) on the /, `Great $1 on ${oppPoss} `);
-  }
-
   function squareToCoords(sq, flipped) {
     const file = sq.charCodeAt(0) - 97; // 0..7
     const rank = Number(sq[1]) - 1;     // 0..7
@@ -282,7 +253,7 @@
           if (info.svg) badge.innerHTML = info.svg;
           else badge.textContent = info.glyph;
           badge.style.background = info.color;
-          badge.title = `${info.name}: ${personalizeNote(p.explanation, p.color, myColor, isSpectating) || p.san}`;
+          badge.title = `${info.name}: ${p.explanation || p.san}`;
           el.append(badge);
         }
       }
@@ -603,7 +574,6 @@
     const $ = (s) => root.querySelector(s);
 
     const myColor = meta?.color || 'white';
-    const isSpectating = Boolean(meta?.spectating);
     let activeTab = 'summary';
 
     function setTab(tab) {
@@ -732,7 +702,7 @@
         const ev = formatEval(p.evalAfter);
         evalPill.hidden = !ev;
         if (ev) evalPill.textContent = ev;
-        const note = personalizeNote(p.explanation || '', p.color, myColor, isSpectating);
+        const note = p.explanation || '';
         coachNote.hidden = !note;
         if (note) coachNote.textContent = note;
         if (p.lineMoves && p.lineMoves.length) {

@@ -161,41 +161,41 @@ export function explainMove({
     if (fork) return `Great fork on the ${fork.pieces[0]} and ${fork.pieces[1]}!`;
     const ps = detectPinOrSkewer(fenBefore, uci);
     if (ps) return `Great ${ps.kind} on the ${ps.front} and ${ps.back}!`;
-    if (prevLabel && ERRORS.has(prevLabel)) return "Punishes the opponent's error.";
+    if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';
     return 'Only move that holds the position.';
   }
 
   if (label === 'blunder' || (label === 'mistake' && tacticalError)) {
     if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
-      return replyScore.mate === 1 ? 'Allows checkmate in 1.' : `Allows checkmate in ${replyScore.mate}.`;
+      return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
     }
     if (replyUci && replySan) {
       const fork = detectFork(fenAfter, replyUci);
-      if (fork) return `Allows ${replySan}, forking the ${fork.pieces[0]} and ${fork.pieces[1]}.`;
+      if (fork) return `This allows ${replySan}, forking the ${fork.pieces[0]} and ${fork.pieces[1]}.`;
       const ps = detectPinOrSkewer(fenAfter, replyUci);
-      if (ps) return `Allows a ${ps.kind} with ${replySan} (${ps.front} and ${ps.back}).`;
+      if (ps) return `This allows a ${ps.kind} with ${replySan} (${ps.front} and ${ps.back}).`;
       const free = detectFreeCapture(fenAfter, replyUci);
-      if (free) return `Leaves the ${free} hanging to ${replySan}.`;
+      if (free) return `This hangs a ${free} to ${replySan}.`;
       const lost = detectLostPieceInPv(fenBefore, fenAfter, replyPv, me);
-      if (lost) return `Loses ${lost} after ${replySan}.`;
-      return `Allows ${replySan}.`;
+      if (lost) return `This gives away ${lost} after ${replySan}.`;
+      return `This allows ${replySan}.`;
     }
     return bestHint;
   }
 
   if (label === 'miss') {
     if (bestScore && 'mate' in bestScore && bestScore.mate > 0 && bestSan) {
-      return `Missed forced checkmate (${bestSan}).`;
+      return `This misses forced checkmate (${bestSan}).`;
     }
     if (bestUci && bestSan) {
       const fork = detectFork(fenBefore, bestUci);
-      if (fork) return `Missed a fork with ${bestSan} (${fork.pieces[0]} and ${fork.pieces[1]}).`;
+      if (fork) return `This misses a fork with ${bestSan} (${fork.pieces[0]} and ${fork.pieces[1]}).`;
       const ps = detectPinOrSkewer(fenBefore, bestUci);
-      if (ps) return `Missed a ${ps.kind} with ${bestSan}.`;
+      if (ps) return `This misses a ${ps.kind} with ${bestSan}.`;
       const free = detectFreeCapture(fenBefore, bestUci);
-      if (free) return `Missed a free ${free} (${bestSan}).`;
+      if (free) return `This misses a free ${free} (${bestSan}).`;
     }
-    return bestHint || 'Missed an opportunity.';
+    return bestHint || 'This misses an opportunity.';
   }
 
   if (label === 'mistake' || label === 'inaccuracy') {
@@ -204,37 +204,7 @@ export function explainMove({
 
   // Plain best / excellent / good: keep clean unless it's a key turning point
   if (keyMoment && (label === 'best' || label === 'excellent') && prevLabel && ERRORS.has(prevLabel)) {
-    return "Capitalizes on the opponent's error.";
+    return 'This capitalizes on the mistake.';
   }
   return '';
-}
-
-/** Personalize a neutral coach explanation with You / They (or White / Black when spectating). */
-export function personalizeExplanation(note, plyColor, viewerColor, spectating = false) {
-  if (!note) return '';
-  if (spectating || !viewerColor) {
-    const side = plyColor === 'white' ? 'White' : 'Black';
-    const opp = plyColor === 'white' ? 'Black' : 'White';
-    return note
-      .replace(/^Loses /, `${side} loses `)
-      .replace(/^Leaves the /, `${side} leaves a `)
-      .replace(/^Allows /, `${side} allows `)
-      .replace(/^Missed /, `${side} missed `)
-      .replace(/^Punishes the opponent's error\.$/, `${side} punishes ${opp}'s error.`)
-      .replace(/^Capitalizes on the opponent's error\.$/, `${side} capitalizes on ${opp}'s error.`);
-  }
-  const isMe = plyColor === viewerColor;
-  const subj = isMe ? 'You' : 'They';
-  const poss = isMe ? 'your' : 'their';
-  const oppPoss = isMe ? 'their' : 'your';
-  return note
-    .replace(/^Loses /, `${subj} lose `)
-    .replace(/^Leaves the /, `${subj} leave ${poss} `)
-    .replace(/^Allows ([^,]+), forking the /, `${subj} allow $1, forking ${poss} `)
-    .replace(/^Allows a (pin|skewer) with ([^(]+)\(/, `${subj} allow a $1 with $2(${poss} `)
-    .replace(/^Allows /, `${subj} allow `)
-    .replace(/^Missed /, `${subj} missed `)
-    .replace(/^Punishes the opponent's error\.$/, `${subj} punish ${oppPoss} error.`)
-    .replace(/^Capitalizes on the opponent's error\.$/, `${subj} capitalize on ${oppPoss} error.`)
-    .replace(/^Great (fork|pin|skewer) on the /, `Great $1 on ${oppPoss} `);
 }
