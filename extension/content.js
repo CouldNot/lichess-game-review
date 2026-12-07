@@ -33,13 +33,14 @@
   log('game page', gameId, 'user', user, 'analysis:', isAnalysisPage(), 'playing:', document.body.classList.contains('playing'),
     'finished at load:', Boolean(document.querySelector('.result-wrap')));
 
+  const BOOK_SVG = `<svg viewBox="0 0 24 24" width="66%" height="66%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`;
   const LABELS = {
     brilliant: { name: 'Brilliant', glyph: '!!', color: '#1fb5a8' },
     great: { name: 'Great', glyph: '!', color: '#4b8fd6' },
     best: { name: 'Best', glyph: '★', color: '#5fae3e' },
     excellent: { name: 'Excellent', glyph: '✓', color: '#86b84a' },
     good: { name: 'Good', glyph: '✓', color: '#9bb37a' },
-    book: { name: 'Book', glyph: '≡', color: '#a88865' },
+    book: { name: 'Book', glyph: '≡', svg: BOOK_SVG, color: '#a88865' },
   };
   const STATUS_TEXT = {
     mate: 'By checkmate', resign: 'By resignation', outoftime: 'On time', timeout: 'Opponent left the game',
@@ -165,8 +166,15 @@
     const host = document.createElement('div');
     host.id = 'lgr-card-host';
     const root = host.attachShadow({ mode: 'open' });
+    const isLight = (() => {
+      if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
+      if (document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')
+        || document.documentElement.classList.contains('transp') || document.body.classList.contains('transp')) return false;
+      const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+      return m && m.length >= 3 ? (0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2]) > 140 : false;
+    })();
     root.innerHTML = `<style>${CSS_TEXT}</style>
-      <div class="card" role="dialog" aria-label="Game summary" hidden>
+      <div class="card${isLight ? ' light' : ''}" role="dialog" aria-label="Game summary" hidden>
         <button class="close" type="button" aria-label="Close">×</button>
         <h2 class="title"></h2>
         <p class="subtitle"></p>
@@ -251,7 +259,7 @@
           const tile = document.createElement('div');
           tile.className = 'tile';
           tile.dataset.label = label;
-          tile.innerHTML = `<div class="top"><span class="icon" style="background:${l.color}">${l.glyph}</span><span class="count"></span></div><span class="name" style="color:${l.color}"></span>`;
+          tile.innerHTML = `<div class="top"><span class="icon" style="background:${l.color}">${l.svg || l.glyph}</span><span class="count"></span></div><span class="name" style="color:${l.color}"></span>`;
           tile.querySelector('.count').textContent = String(count);
           tile.querySelector('.name').textContent = l.name;
           tiles.append(tile);
@@ -306,5 +314,12 @@
       background: #3f7a2b; color: #fff; font: 700 16px/1.2 inherit; font-family: inherit; cursor: pointer; }
     .review:hover:not(:disabled) { background: #4c9134; }
     .review:disabled { opacity: .55; cursor: not-allowed; }
+    /* Lichess Light theme */
+    .card.light { background: #ffffff; color: #33302d; box-shadow: 0 16px 44px rgba(0,0,0,.22); border: 1px solid #dcd9d5; }
+    .card.light .close { color: #78746e; }
+    .card.light .close:hover { color: #1f1d1a; }
+    .card.light .subtitle, .card.light .rating .label, .card.light .empty, .card.light .ptext { color: #6e6a64; }
+    .card.light .tile { background: #f2f0ee; }
+    .card.light .bar { background: #e3e0dc; }
   `;
 })();

@@ -4,13 +4,14 @@
 // - Renders the active move's icon badge and best-move arrow over cg-board.
 // Exposes window.__lgrOpenReview({ review, meta, onClose }) for content.js.
 (() => {
+  const BOOK_SVG = `<svg viewBox="0 0 24 24" width="66%" height="66%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`;
   const META_LABELS = {
     brilliant:  { name: 'Brilliant',  glyph: '!!', color: '#1fb5a8' },
     great:      { name: 'Great',      glyph: '!',  color: '#4b8fd6' },
     best:       { name: 'Best',       glyph: '★',  color: '#5fae3e' },
     excellent:  { name: 'Excellent',  glyph: '✓',  color: '#86b84a' },
     good:       { name: 'Good',       glyph: '✓',  color: '#9bb37a' },
-    book:       { name: 'Book',       glyph: '≡',  color: '#a88865' },
+    book:       { name: 'Book',       glyph: '≡',  svg: BOOK_SVG, color: '#a88865' },
     forced:     { name: 'Forced',     glyph: '→',  color: '#7f8c8d' },
     inaccuracy: { name: 'Inaccuracy', glyph: '?!', color: '#e6b422' },
     mistake:    { name: 'Mistake',    glyph: '?',  color: '#e58f2a' },
@@ -76,11 +77,14 @@
     if (roundMoves.length) return [...roundMoves];
     const tview = document.querySelector('.tview2');
     if (tview) {
-      const main = [...tview.querySelectorAll('kwdb, move')].filter((el) =>
-        !el.closest('lines, .tview2-branch, interrupt') &&
-        !el.querySelector('kwdb, move') &&
-        el.textContent.trim() &&
-        !/^\d+\.+$/.test(el.textContent.trim()));
+      const main = [...tview.querySelectorAll('kwdb, move')].filter((el) => {
+        if (el.classList.contains('empty')) return false;
+        if (el.closest('lines, .tview2-branch, interrupt, comment')) return false;
+        if (el.querySelector('kwdb, move')) return false;
+        const txt = el.textContent.trim();
+        // Real chess moves always start with a piece, file, or castling (excludes "...", move numbers, etc.)
+        return /^[KQRBNa-hO]/.test(txt);
+      });
       if (main.length) return main;
     }
     return [];
@@ -141,6 +145,13 @@
     plies.forEach((p, idx) => { if (p.keyMoment) keyIndices.push(idx + 1); });
     let currentPly = 0;
 
+    const isLight = (() => {
+      if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
+      if (document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')
+        || document.documentElement.classList.contains('transp') || document.body.classList.contains('transp')) return false;
+      const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+      return m && m.length >= 3 ? (0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2]) > 140 : false;
+    })();
     // ---- 1. Inline styles for badges embedded directly in Lichess's move list ----
     const inlineStyle = document.createElement('style');
     inlineStyle.id = 'lgr-inline-styles';
@@ -157,18 +168,20 @@
         font-size: 11px !important;
       }
       .lgr-key-move {
-        box-shadow: inset 2px 0 0 var(--lgr-key-color, #5fae3e) !important;
         color: var(--lgr-key-color) !important;
         font-weight: 600 !important;
         align-items: center !important;
       }
       .lgr-key-move.a1t,
       .lgr-key-move.active {
-        background: color-mix(in srgb, var(--lgr-key-color, #5fae3e) 22%, #2e2b28) !important;
+        background: color-mix(in srgb, var(--lgr-key-color, #5fae3e) ${isLight ? '18%, #ffffff' : '22%, #2e2b28'}) !important;
         color: var(--lgr-key-color) !important;
       }
       cg-board square.last-move {
         background-color: var(--lgr-move-tint, rgba(155, 199, 0, 0.41)) !important;
+      }
+      .cg-wrap svg.cg-shapes {
+        opacity: 0 !important;
       }
     `;
     document.head.append(inlineStyle);
@@ -188,8 +201,9 @@
         let badge = el.querySelector(':scope > .lgr-inline-badge');
         if (!badge) {
           badge = document.createElement('span');
-          badge.className = `lgr-inline-badge${info.glyph.length > 1 ? ' lgr-wide' : ''}`;
-          badge.textContent = info.glyph;
+          badge.className = `lgr-inline-badge${!info.svg && info.glyph.length > 1 ? ' lgr-wide' : ''}`;
+          if (info.svg) badge.innerHTML = info.svg;
+          else badge.textContent = info.glyph;
           badge.style.background = info.color;
           badge.title = `${info.name}: ${p.explanation || p.san}`;
           el.append(badge);
@@ -248,43 +262,192 @@
     const docked = Boolean(sidebar);
     const root = panelHost.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>${BAR_CSS}</style>
-      <section class="bar ${docked ? 'docked' : 'floating'}" aria-label="Game Review">
+      <section class="bar ${docked ? 'docked' : 'floating'}${isLight ? ' light' : ''}" aria-label="Game Review">
         <header class="head">
           <div class="head-title"><span class="star">★</span> Game Review</div>
-          <div class="summary-chips"></div>
           <button class="close" type="button" title="Close Game Review (Esc)">×</button>
         </header>
         <div class="coach">
           <span class="coach-icon">★</span>
-          <div class="coach-body">
-            <div class="coach-line">
-              <span class="coach-move">Start of game</span>
-              <span class="eval-pill">0.00</span>
-            </div>
-            <div class="coach-text">Press Next Key Moment to begin.</div>
-          </div>
+          <span class="coach-move">Start</span>
+          <span class="eval-pill">0.00</span>
         </div>
         <div class="controls">
-          <button class="btn key-prev" type="button" title="Previous key moment (P)">← Prev</button>
-          <button class="btn key-next" type="button" title="Next key moment (Space / N)">Next Key Moment →</button>
+          <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+          </button>
+          <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+          </button>
         </div>
       </section>`;
     if (sidebar) sidebar.prepend(panelHost);
     else document.body.append(panelHost);
 
+    // ---- 4. Interactive Evaluation Graph (below Lichess's move list, above bottom controls) ----
+    const graphHost = document.createElement('div');
+    graphHost.id = 'lgr-eval-graph-host';
+    const graphRoot = graphHost.attachShadow({ mode: 'open' });
+
+    // Build smooth White win-probability points for ply 0..plies.length
+    const evalWp = (score) => {
+      if (!score) return null;
+      if ('mate' in score) return score.mate > 0 ? 1 : 0;
+      const cp = Math.max(-1000, Math.min(1000, score.cp));
+      return 1 / (1 + Math.exp(-0.004 * cp));
+    };
+    const rawWps = [evalWp({ cp: 20 }), ...plies.map((p) => evalWp(p.evalAfter))];
+    // Fill null (book/forced) points by linear interpolation between known neighbors
+    const wps = [...rawWps];
+    for (let i = 0; i < wps.length; i++) {
+      if (wps[i] != null) continue;
+      let prevIdx = i - 1;
+      while (prevIdx >= 0 && wps[prevIdx] == null) prevIdx--;
+      let nextIdx = i + 1;
+      while (nextIdx < wps.length && wps[nextIdx] == null) nextIdx++;
+      const a = prevIdx >= 0 ? wps[prevIdx] : 0.52;
+      const b = nextIdx < wps.length ? wps[nextIdx] : a;
+      const span = nextIdx - prevIdx;
+      wps[i] = span > 0 && nextIdx < wps.length ? a + ((b - a) * (i - prevIdx)) / span : a;
+    }
+
+    const GW = 300, GH = 72;
+    const xOf = (ply) => (plies.length ? (ply / plies.length) * GW : 0);
+    const yOf = (ply) => Math.max(2, Math.min(GH - 2, (1 - (wps[ply] ?? 0.5)) * GH));
+    const polyPts = [
+      `0,${GH}`,
+      ...wps.map((_, i) => `${xOf(i).toFixed(1)},${yOf(i).toFixed(1)}`),
+      `${GW},${GH}`,
+    ].join(' ');
+
+    const keyDotsSvg = plies
+      .filter((p) => p.keyMoment)
+      .map((p) => {
+        const info = META_LABELS[p.label] || META_LABELS.best;
+        return `<circle class="kdot" data-ply="${p.ply}" cx="${xOf(p.ply).toFixed(1)}" cy="${yOf(p.ply).toFixed(1)}" r="4.2" fill="${info.color}" />`;
+      }).join('');
+
+    graphRoot.innerHTML = `<style>
+      :host { all: initial; display: block; width: 100%; flex: 0 0 auto; box-sizing: border-box;
+        padding: 0; background: ${isLight ? '#f0eeec' : '#1f1d1a'}; border-top: 1px solid ${isLight ? '#d8d5d1' : '#35322e'}; }
+      .gwrap { position: relative; width: 100%; height: 72px; border-radius: 0; overflow: hidden;
+        cursor: pointer; user-select: none; touch-action: none; }
+      svg { display: block; width: 100%; height: 100%; }
+      .hover-line[hidden], .active-dot[hidden] { display: none; }
+      .tip { position: absolute; top: 4px; padding: 2px 6px; border-radius: 4px;
+        background: rgba(24, 22, 20, 0.92); color: #f0eeeb; border: 1px solid #4a4640;
+        font: 700 11px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif;
+        white-space: nowrap; pointer-events: none; z-index: 2; transform: translateX(-50%); }
+      .tip[hidden] { display: none; }
+    </style>
+    <div class="gwrap" title="Click or drag to jump to any move">
+      <svg viewBox="0 0 ${GW} ${GH}" preserveAspectRatio="none">
+        <rect x="0" y="0" width="${GW}" height="${GH}" fill="#464442" />
+        <polygon points="${polyPts}" fill="#ffffff" />
+        <line x1="0" y1="${GH / 2}" x2="${GW}" y2="${GH / 2}" stroke="#c0bfbd" stroke-width="1.2" />
+        <line class="hover-line" x1="0" y1="0" x2="0" y2="${GH}" stroke="rgba(255,255,255,0.55)" stroke-width="1.2" hidden />
+        <line class="playhead" x1="0" y1="0" x2="0" y2="${GH}" stroke="#8c8a86" stroke-width="2.4" />
+        ${keyDotsSvg}
+        <circle class="active-dot" cx="0" cy="${GH / 2}" r="5.6" fill="#5fae3e" hidden />
+      </svg>
+      <div class="tip" hidden></div>
+    </div>`;
+
+    const gwrap = graphRoot.querySelector('.gwrap');
+    const playheadEl = graphRoot.querySelector('.playhead');
+    const activeDotEl = graphRoot.querySelector('.active-dot');
+    const hoverLineEl = graphRoot.querySelector('.hover-line');
+    const tipEl = graphRoot.querySelector('.tip');
+
+    // Pin right at the bottom of Lichess's sidebar flex column (outside .tview2's scrollport,
+    // directly above .analyse__controls's bottom arrow buttons).
+    const bottomControls = document.querySelector('.analyse__controls, .round__app__table .ricons');
+    if (sidebar) {
+      sidebar.append(graphHost);
+    } else if (bottomControls && bottomControls.parentElement) {
+      bottomControls.before(graphHost);
+    } else {
+      panelHost.after(graphHost);
+    }
+
+    function syncGraph() {
+      const x = xOf(currentPly);
+      const y = yOf(currentPly);
+      const p = currentPly > 0 ? plies[currentPly - 1] : null;
+      const info = p ? (META_LABELS[p.label] || META_LABELS.best) : null;
+      const col = info ? info.color : '#8c8a86';
+      playheadEl.setAttribute('x1', x.toFixed(1));
+      playheadEl.setAttribute('x2', x.toFixed(1));
+      playheadEl.setAttribute('stroke', col);
+      if (p) {
+        activeDotEl.setAttribute('cx', x.toFixed(1));
+        activeDotEl.setAttribute('cy', y.toFixed(1));
+        activeDotEl.setAttribute('fill', col);
+        activeDotEl.setAttribute('r', p.keyMoment ? '5.6' : '3.4');
+        activeDotEl.removeAttribute('hidden');
+      } else {
+        activeDotEl.setAttribute('hidden', '');
+      }
+    }
+
+    function plyFromEvent(e) {
+      const r = gwrap.getBoundingClientRect();
+      if (!r.width || !plies.length) return 0;
+      const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      return Math.round(ratio * plies.length);
+    }
+
+    let draggingGraph = false;
+    function showHover(e) {
+      const ply = plyFromEvent(e);
+      const r = gwrap.getBoundingClientRect();
+      const xSvg = xOf(ply);
+      hoverLineEl.setAttribute('x1', xSvg.toFixed(1));
+      hoverLineEl.setAttribute('x2', xSvg.toFixed(1));
+      hoverLineEl.removeAttribute('hidden');
+
+      const p = ply > 0 ? plies[ply - 1] : null;
+      const fmtShort = (score) => {
+        if (!score) return '0.0';
+        if ('mate' in score) return score.mate > 0 ? `M${score.mate}` : `-M${Math.abs(score.mate)}`;
+        const v = score.cp / 100;
+        return v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1);
+      };
+      tipEl.textContent = p ? fmtShort(p.evalAfter) : '+0.2';
+      tipEl.hidden = false;
+      const px = Math.max(0, Math.min(r.width, e.clientX - r.left));
+      const halfTip = (tipEl.offsetWidth || 80) / 2 + 6;
+      const clampedPx = Math.max(halfTip, Math.min(r.width - halfTip, px));
+      tipEl.style.left = `${clampedPx}px`;
+    }
+
+    gwrap.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      draggingGraph = true;
+      gwrap.setPointerCapture?.(e.pointerId);
+      stopAnimation();
+      goToPly(plyFromEvent(e), true);
+      showHover(e);
+    });
+    gwrap.addEventListener('pointermove', (e) => {
+      showHover(e);
+      if (draggingGraph) {
+        stopAnimation();
+        const ply = plyFromEvent(e);
+        if (ply !== currentPly) goToPly(ply, true);
+      }
+    });
+    gwrap.addEventListener('pointerup', () => { draggingGraph = false; });
+    gwrap.addEventListener('pointercancel', () => { draggingGraph = false; });
+    gwrap.addEventListener('pointerleave', () => {
+      draggingGraph = false;
+      hoverLineEl.setAttribute('hidden', '');
+      tipEl.hidden = true;
+    });
+
     const $ = (s) => root.querySelector(s);
 
-    // Compact summary counts in header
     const myColor = meta?.color || 'white';
-    const counts = review.summary?.[myColor]?.counts || {};
-    $('.summary-chips').innerHTML = SUMMARY_CATS.filter((cat) => (counts[cat] || 0) > 0 || cat === 'brilliant' || cat === 'blunder')
-      .slice(0, 4)
-      .map((cat) => {
-        const info = META_LABELS[cat];
-        return `<span class="chip" title="${info.name} (${myColor})">
-          <span class="chip-dot" style="background:${info.color}">${info.glyph}</span>${counts[cat] || 0}
-        </span>`;
-      }).join('');
 
     function syncBoardOverlay() {
       const board = document.querySelector('cg-board');
@@ -316,7 +479,8 @@
       const badgeSize = Math.round(sqSize * 0.42);
       const fontSize = Math.round(badgeSize * (info.glyph.length > 1 ? 0.54 : 0.66));
       badgeEl.hidden = false;
-      badgeEl.textContent = info.glyph;
+      if (info.svg) badgeEl.innerHTML = info.svg;
+      else badgeEl.textContent = info.glyph;
       badgeEl.style.background = info.color;
       badgeEl.style.width = `${badgeSize}px`;
       badgeEl.style.height = `${badgeSize}px`;
@@ -351,54 +515,45 @@
       const coachIcon = $('.coach-icon');
       const coachMove = $('.coach-move');
       const evalPill = $('.eval-pill');
-      const coachText = $('.coach-text');
 
       if (!p) {
         coachIcon.textContent = '★';
         coachIcon.style.background = '#3f7a2b';
-        coachMove.textContent = `Start of game · ${keyIndices.length} key moments`;
-        evalPill.textContent = '0.00';
-        coachText.textContent = 'Click "Next Key Moment" or any move in Lichess below.';
+        coachMove.textContent = 'Start';
+        coachMove.style.color = isLight ? '#33302d' : '#e8e6e3';
+        evalPill.textContent = '+0.2';
       } else {
         const info = META_LABELS[p.label] || META_LABELS.best;
-        const moveNum = Math.ceil(p.ply / 2);
-        const movePrefix = p.color === 'white' ? `${moveNum}.` : `${moveNum}...`;
-        coachIcon.textContent = info.glyph;
+        if (info.svg) coachIcon.innerHTML = info.svg;
+        else coachIcon.textContent = info.glyph;
         coachIcon.style.background = info.color;
-        const keyPos = keyIndices.indexOf(p.ply);
-        const keyTag = keyPos >= 0 ? ` · Key ${keyPos + 1}/${keyIndices.length}` : '';
-        coachMove.textContent = `${movePrefix} ${p.san} · ${info.name}${keyTag}`;
+        coachMove.textContent = info.name;
+        coachMove.style.color = info.color;
         evalPill.textContent = formatEval(p.evalAfter) || '—';
-        coachText.textContent = p.explanation || `${p.san}.`;
       }
 
       const nextKey = keyIndices.find((k) => k > currentPly);
       const prevKey = [...keyIndices].reverse().find((k) => k < currentPly);
-      const keyNextBtn = $('.key-next');
-      const keyPrevBtn = $('.key-prev');
-      keyPrevBtn.disabled = prevKey == null;
-      if (nextKey != null) {
-        const idx = keyIndices.indexOf(nextKey) + 1;
-        keyNextBtn.disabled = false;
-        keyNextBtn.textContent = currentPly === 0
-          ? `Start Key Moments (1/${keyIndices.length}) →`
-          : `Next Key Moment (${idx}/${keyIndices.length}) →`;
-      } else {
-        keyNextBtn.disabled = true;
-        keyNextBtn.textContent = 'Review Complete ✓';
-      }
+      $('.key-prev').disabled = isAnimating || prevKey == null;
+      $('.key-next').disabled = isAnimating || nextKey == null;
 
       decorateLichessMoves();
       syncBoardOverlay();
+      syncGraph();
     }
 
     let suppressObserver = false;
     let animTimer = null;
+    let isAnimating = false;
 
     function stopAnimation() {
       if (animTimer != null) {
         clearTimeout(animTimer);
         animTimer = null;
+      }
+      if (isAnimating) {
+        isAnimating = false;
+        renderState();
       }
     }
 
@@ -423,9 +578,17 @@
       }
       const dir = target > currentPly ? 1 : -1;
       const stepMs = 200;
+      isAnimating = true;
       const tick = () => {
-        if (!activeInstance || currentPly === target) { animTimer = null; return; }
-        goToPly(currentPly + dir, true);
+        if (!activeInstance || currentPly === target) {
+          animTimer = null;
+          isAnimating = false;
+          if (activeInstance) renderState();
+          return;
+        }
+        const nextPly = currentPly + dir;
+        if (nextPly === target) isAnimating = false;
+        goToPly(nextPly, true);
         if (currentPly !== target) animTimer = setTimeout(tick, stepMs);
         else animTimer = null;
       };
@@ -433,10 +596,12 @@
     }
 
     function nextKeyMoment() {
+      if (isAnimating) return;
       const next = keyIndices.find((k) => k > currentPly);
       if (next != null) animateToPly(next);
     }
     function prevKeyMoment() {
+      if (isAnimating) return;
       const prev = [...keyIndices].reverse().find((k) => k < currentPly);
       if (prev != null) animateToPly(prev);
     }
@@ -494,6 +659,7 @@
       document.documentElement.style.removeProperty('--lgr-move-tint');
       inlineStyle.remove();
       boardHost.remove();
+      graphHost.remove();
       panelHost.remove();
       if (activeInstance?.destroy === destroy) activeInstance = null;
       onClose?.();
@@ -513,32 +679,47 @@
     .bar.docked { width: 100%; border-radius: 4px 4px 0 0; }
     .bar.floating { position: fixed; right: 16px; top: 64px; width: 320px; z-index: 2147483000;
       border-radius: 10px; border: 1px solid #3a3733; box-shadow: 0 12px 32px rgba(0,0,0,.5); overflow: hidden; }
-    .head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #1f1d1a;
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; background: #1f1d1a;
       border-bottom: 1px solid #35322e; }
     .head-title { font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
     .star { color: #5fae3e; }
-    .summary-chips { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-    .chip { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 700; color: #d7d5d1; }
-    .chip-dot { width: 16px; height: 16px; border-radius: 50%; color: #fff; font-size: 9px; font-weight: 900;
-      display: inline-flex; align-items: center; justify-content: center; }
     .close { border: 0; background: none; color: #9a9894; font-size: 19px; line-height: 1; cursor: pointer; padding: 0 4px; }
     .close:hover { color: #fff; }
-    .coach { display: flex; align-items: flex-start; gap: 9px; padding: 9px 10px; background: #2e2b27; }
-    .coach-icon { width: 28px; height: 28px; flex-shrink: 0; border-radius: 50%; color: #fff;
-      font-size: 13px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
-    .coach-body { flex: 1; min-width: 0; }
-    .coach-line { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .coach-move { font-size: 13px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .eval-pill { padding: 2px 6px; border-radius: 5px; background: #1e1c1a; color: #e8e6e3;
-      font: 700 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; flex-shrink: 0; }
-    .coach-text { margin-top: 3px; font-size: 12px; color: #c7c5c1; }
-    .controls { display: grid; grid-template-columns: 74px 1fr; gap: 6px; padding: 8px 10px; background: #22201d; }
-    .btn { border: 0; border-radius: 6px; padding: 7px 10px; font: 700 12px/1.1 inherit; cursor: pointer;
-      background: #33302c; color: #e8e6e3; transition: background .12s; }
-    .btn:hover:not(:disabled) { background: #423e39; }
-    .btn:disabled { opacity: .4; cursor: not-allowed; }
-    .key-next { background: #3f7a2b; color: #fff; }
-    .key-next:hover:not(:disabled) { background: #4c9134; }
+    .coach { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #2e2b27; }
+    .coach-icon { width: 30px; height: 30px; flex-shrink: 0; border-radius: 50%; color: #fff;
+      font-size: 14px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; }
+    .coach-move { flex: 1; font-size: 16px; font-weight: 800; letter-spacing: -0.01em; }
+    .eval-pill { padding: 3px 7px; border-radius: 5px; background: #1e1c1a; color: #e8e6e3;
+      font: 700 13px/1.2 "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; height: 40px;
+      border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
+      background: linear-gradient(to bottom, #3d3a36 0%, #302d2a 100%);
+      box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.08), inset 0 -2px 0 rgba(0,0,0,.28);
+      transition: background .12s, transform .06s, box-shadow .12s; }
+    .btn:focus-visible { box-shadow: 0 0 0 2px rgba(95,174,62,.7); }
+    .btn:hover:not(:disabled) { background: linear-gradient(to bottom, #494540 0%, #383531 100%); color: #fff; }
+    .btn:active:not(:disabled) { transform: translateY(1px); box-shadow: 0 1px 2px rgba(0,0,0,.35), inset 0 1px 2px rgba(0,0,0,.25); }
+    .btn:disabled { opacity: .35; cursor: not-allowed; box-shadow: none; }
+    .key-next { color: #fff;
+      background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
+      box-shadow: 0 2px 6px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.14), inset 0 -2px 0 rgba(0,0,0,.26); }
+    .key-next:hover:not(:disabled) { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
+    /* Lichess Light theme */
+    .bar.light { background: #ffffff; color: #33302d; border-bottom-color: #dcd9d5; }
+    .bar.light.floating { border-color: #d4d1cd; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+    .bar.light .head { background: #f0eeec; border-bottom-color: #dcd9d5; }
+    .bar.light .chip { color: #474440; }
+    .bar.light .close { color: #78746e; }
+    .bar.light .close:hover { color: #1f1d1a; }
+    .bar.light .coach { background: #ffffff; }
+    .bar.light .eval-pill { background: #edebe9; color: #33302d; }
+    .bar.light .controls { background: #f5f3f1; }
+    .bar.light .btn:not(.key-next) { color: #3d3a36;
+      background: linear-gradient(to bottom, #ffffff 0%, #e7e4e0 100%);
+      box-shadow: 0 1px 3px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(0,0,0,.12); }
+    .bar.light .btn:not(.key-next):hover:not(:disabled) { background: linear-gradient(to bottom, #ffffff 0%, #dcd8d3 100%); color: #1f1d1a; }
   `;
 
   window.__lgrOpenReview = openReview;
