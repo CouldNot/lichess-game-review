@@ -1,72 +1,27 @@
-# Autonomous Coach Improvement Loop Playbook
+# Chess coach replication
 
-This document defines the exact workflow, guardrails, and target metrics for an autonomous agent team continuously improving `extension/core/explain.js` against Chess.com Game Review.
+Make the local coach a demonstrable near-replica of Chess.com Game Review's observable decisions. Reproduce when a reason fires, which move or reply it explains, which reason takes priority, and which pieces or squares it refers to. The same local inputs produce the same local result.
 
-## Goal & Stopping Criteria
-Iterate in cycles of **5 games** until ALL of the following hold on the **frozen 10-game held-out set** (games 21–30 of `calibration/chesscom-coach-lines.jsonl`):
-- **Held-out LLM-judge parity (`(ours_better + tie) / n`):** `>= 85.0%`
-- **Held-out `ours_wrong` rate:** `<= 1.5%`
-- **Invariant violations:** `0` across all games
-- **Unit & regression tests (`npm test`):** `100%` passing
+## Iteration
 
-## Non-Negotiable Guardrails
-1. **100% local & deterministic (`<1 ms/game`):** No LLM or network calls in `extension/`.
-2. **Notation-free & neutral Lichess tone:** Zero algebraic move notation (`Nf3`, `e4`, `O-O`, `Qxd5`) and zero em-dashes (`—`) in coach text. No cheesy Chess.com filler (`"Uh oh!"`, `"did not spend enough time"`).
-3. **Strict arrow-text alignment:** On red/blue arrow blunders & tactical mistakes, explain `replyUci`; on green arrow misses/mistakes/inaccuracies, explain `bestUci`.
-4. **Keep Held-Out Blind:** NEVER inspect individual `held-out` failure examples when designing fixes. Only read `dev` and `extra` root causes. Only use `held-out` scores as the pass/fail acceptance gate.
-5. **Cache Invalidation & Packaging:** Whenever `extension/core/explain.js` changes, bump `CONFIG_VERSION` in `extension/core/config.js`, add regression tests in `test/explain.test.mjs`, commit only tracked project files (never root untracked `.jsonl`/`.txt`/`.zip`/`.DS_Store`), push to `origin/main`, and refresh `lichess-game-review.zip`:
-   ```bash
-   rm -f lichess-game-review.zip && zip -rq lichess-game-review.zip extension -x "*.DS_Store"
-   ```
+1. **Pick a mismatch.** Use a development review, a fresh game, or an observed contrast. Write down what you expect to change the reference's decision and what should stay the same.
+2. **Collect the smallest useful evidence.** Use the browser to review positions that isolate the factor. Keep a nearby negative control. Record the full FEN, played move, reference label and text, recommended move or reply if shown, URL, and relevant preceding moves or review context. Replay the moves legally before using the observation.
+3. **Explain the decision.** Compare the local recommendation, reply, and reason. When the engines choose different moves, compare the reasoning on the same branch when possible. Record which disagreement comes from move selection and which comes from the coach rule.
+4. **Implement and test the rule.** Use general chess conditions. Add a focused regression for the trigger and its negative control. Start with the controlled replayer and relevant development games. Reuse evaluated positions and existing judgments for identical inputs. Run broader checks when a candidate is worth releasing.
+5. **Check that it generalizes.** Try fresh natural Key Moments and contrast pairs that were absent from development. Inspect factual disagreements and recurring priority errors. Use blinded aggregates when they help detect regressions. Accept changes that reproduce independently observed decisions without introducing a systematic correctness regression.
+6. **Ship and continue.** Bump `CONFIG_VERSION` for runtime rule changes, run `npm test` and an invariant check, then commit, push to `origin/main`, and refresh `lichess-game-review.zip`. Record which decisions now match, the evidence used, and the remaining gaps.
 
-## Team Roles (Per 5-Game Cycle)
-1. **Browser Collector Subagent (single-threaded, 1 tab):**
-   - Picks 5 **brand-new** Chess.com games (or fresh Lichess games pasted into Chess.com Game Review) across diverse ratings, openings, endgames, and tactical fights — OR uses any uncollected URLs from the optional pre-cached queue below.
-   - Opens Chess.com Game Review and collects **Key Moments only** (~15–25 moves/game where a coach bubble appears) PLUS the full game's `sans` (or `pgn`) so local Stockfish can evaluate any brand-new game automatically.
-   - Appends 1 compact JSON object per game to `calibration/chesscom-coach-extra.jsonl`:
-     ```json
-     {"url":"https://www.chess.com/game/live/...","engine":"chesscom-review","sans":["e4","e5","Nf3","..."],"keyMoments":[{"ply":15,"san":"Qa4","label":"blunder","eval":"-2.71","coachTitle":"Blunder","coachText":"This leads to losing a knight.","bestMove":"Qd2"}]}
-     ```
-2. **Auto-Cache Stockfish, Export & Parallel Nuance Grader Subagents:**
-   - Run `npm run bench:coach -- --cache-missing --save-baseline --export-judge` — this automatically evaluates any brand-new games' uncached FENs with local Stockfish 19 (4 workers, ~5–10s/game) into `calibration/cache/evals-extra.jsonl` and exports all high-signal overlapping plies into `calibration/judge-batches/`.
-   - Fan out parallel grader subagents (`Model: flash`) over the batches. Each grader compares `(fenBefore, san, bestSan, replySan, bestPv, replyPv, ours, theirs)` and writes JSONL lines with:
-     - `verdict`: `"ours_better"` | `"tie"` | `"cc_better"` | `"ours_wrong"`
-     - `root_cause`: `null` (if `ours_better`/`tie`) or one of `quiet_forcing_pv`, `generic_fallback`, `missed_2move_tactic`, `missed_defender_removal`, `wrong_motif_claim`, `missed_pawn_or_material`, `missed_king_safety`, `missed_positional_nuance`, `wrong_priority`, `other`
-     - `note`: 5–12 word reason (only for `cc_better`/`ours_wrong`)
-   - Append graded results to `calibration/judge-log.jsonl` and run `npm run bench:coach -- --score-judge`.
-3. **Engineer / Patcher (Orchestrator):**
-   - Inspects ONLY `dev` + `extra` `ours_wrong` and top `cc_better` clusters.
-   - Implements **general, clean root-cause fixes** in `extension/core/explain.js` (never one-off position hacks).
-   - Adds unit/regression tests in `test/explain.test.mjs`.
-   - Runs `npm test` and `npm run bench:coach -- --diff --html`.
-   - Re-grades changed plies + verifies **Held-Out Parity improved and `ours_wrong` did not regress**.
-   - Bumps `CONFIG_VERSION`, saves new baseline (`npm run bench:coach -- --save-baseline`), commits, pushes, and refreshes `lichess-game-review.zip`.
+## Wording and context
 
-## Pre-Cached High-Signal Queue (100% Stockfish-Cached in `calibration/cache/evals-bril120.jsonl`)
-### Batch A (Cycle 2)
-1. https://www.chess.com/game/daily/1004629492
-2. https://www.chess.com/game/live/188701659062
-3. https://www.chess.com/game/live/3224575032
-4. https://www.chess.com/game/live/187805111066
-5. https://www.chess.com/game/live/188337882948
+Group wording variants by their underlying condition, move or reply, motif, and piece targets. Reimport the same FEN and continuation when a difference might be wording variation. Record each sampled result. If different reasons still appear, vary the surrounding game or review context and record which differences are reproducible. Where two supported reasons coexist, a deterministic explanation can cover both. Keep inconsistent or unverifiable reference claims as observations and use legal board facts in the local output.
 
-### Batch B (Cycle 3)
-6. https://www.chess.com/game/daily/1012904392
-7. https://www.chess.com/game/live/168722167550
-8. https://www.chess.com/game/daily/994969936
-9. https://www.chess.com/game/daily/687162553
-10. https://www.chess.com/game/live/188575276732
+## Evidence and commands
 
-### Batch C (Cycle 4)
-11. https://www.chess.com/game/live/187575809180
-12. https://www.chess.com/game/daily/979448466
-13. https://www.chess.com/game/live/173200830166
-14. https://www.chess.com/game/daily/185242054
-15. https://www.chess.com/game/live/147474761280
+- Controlled observations belong in [coach-contrasts.jsonl](coach-contrasts.jsonl). Replay with `node calibration/replay-coach-contrasts.mjs calibration/coach-contrasts.jsonl [candidate-directory]`.
+- Store fresh natural reviews in `chesscom-coach-extra.jsonl`. Use one record per unique game with `url`, `engine`, full `sans` or `pgn`, and `keyMoments` containing `ply`, `san`, `label`, `eval`, `coachTitle`, `coachText`, and `bestMove` when shown.
+- For a fast development check, run `node --test test/explain.test.mjs` or `npm run bench:coach -- --focus=<development-or-extra-game-id> --diff`. Use `--cache-missing` when an observation needs a local Stockfish evaluation.
+- For broader regression checks, use `npm run bench:coach -- --diff --html` or replay the same saved coach inputs through the candidate. `--export-judge` and `--score-judge` support the historical semantic scorecard. The scorecard supplements direct evidence about rule decisions.
 
-### Batch D (Cycle 5)
-16. https://www.chess.com/game/live/188897816452
-17. https://www.chess.com/game/daily/1012925548
-18. https://www.chess.com/game/daily/438989877
-19. https://www.chess.com/game/daily/911478467
-20. https://www.chess.com/game/live/184923768754
+## Completion
+
+Demonstrate the rule set on controlled contrasts and fresh natural games spanning positive play, errors, tactical and positional decisions, and endgames. Show where the recommended branch, primary reason, and affected piece agree. Account for remaining mismatches with concrete evidence of reference variation, context differences, or engine branch differences. Keep iterating while independent examples reveal recurring, reproducible mismatches the local coach could address.
