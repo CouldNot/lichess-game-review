@@ -4,19 +4,31 @@
 // - Renders the active move's icon badge and best-move arrow over cg-board.
 // Exposes window.__lgrOpenReview({ review, meta, onClose }) for content.js.
 (() => {
-  const BOOK_SVG = `<svg viewBox="0 0 24 24" width="66%" height="66%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`;
+  const ICONS = {
+    brilliant:  `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><rect x="6.5" y="4.5" width="3.4" height="9.8" rx="1.7" fill="currentColor"/><circle cx="8.2" cy="17.9" r="1.85" fill="currentColor"/><rect x="14.1" y="4.5" width="3.4" height="9.8" rx="1.7" fill="currentColor"/><circle cx="15.8" cy="17.9" r="1.85" fill="currentColor"/></svg>`,
+    great:      `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><rect x="10.2" y="4.2" width="3.6" height="10.2" rx="1.8" fill="currentColor"/><circle cx="12" cy="18.1" r="2.0" fill="currentColor"/></svg>`,
+    best:       `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M12 4.3 L14.4 9.1 L19.7 9.9 L15.8 13.6 L16.8 18.9 L12 16.4 L7.2 18.9 L8.2 13.6 L4.3 9.9 L9.6 9.1 Z" fill="currentColor"/></svg>`,
+    check:      `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M6.2 12.6 L10.2 16.6 L17.8 7.8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    book:       `<svg viewBox="0 0 24 24" width="68%" height="68%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`,
+    forced:     `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M6 12 H17.5 M13 7.5 L17.8 12 L13 16.5" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    inaccuracy: `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M6.6 9.0 C6.6 7.1 7.9 5.9 9.6 5.9 C11.3 5.9 12.5 7.0 12.5 8.5 C12.5 9.9 11.5 10.6 10.5 11.3 C9.8 11.8 9.6 12.3 9.6 13.3" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="9.6" cy="17.5" r="1.55" fill="currentColor"/><rect x="15.9" y="5.0" width="2.8" height="8.8" rx="1.4" fill="currentColor"/><circle cx="17.3" cy="17.5" r="1.55" fill="currentColor"/></svg>`,
+    mistake:    `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M8.6 8.7 C8.6 6.6 10.1 5.2 12.1 5.2 C14.1 5.2 15.5 6.4 15.5 8.1 C15.5 9.7 14.3 10.6 13.1 11.4 C12.3 11.9 11.9 12.5 11.9 13.6" fill="none" stroke="currentColor" stroke-width="3.0" stroke-linecap="round"/><circle cx="11.9" cy="18.3" r="1.85" fill="currentColor"/></svg>`,
+    miss:       `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M7.2 7.2 L16.8 16.8 M16.8 7.2 L7.2 16.8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>`,
+    blunder:    `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M4.9 9.1 C4.9 7.3 6.1 6.1 7.8 6.1 C9.5 6.1 10.6 7.1 10.6 8.6 C10.6 9.9 9.6 10.6 8.6 11.3 C7.9 11.8 7.7 12.3 7.7 13.3" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="7.7" cy="17.4" r="1.5" fill="currentColor"/><path d="M13.4 9.1 C13.4 7.3 14.6 6.1 16.3 6.1 C18.0 6.1 19.1 7.1 19.1 8.6 C19.1 9.9 18.1 10.6 17.1 11.3 C16.4 11.8 16.2 12.3 16.2 13.3" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="16.2" cy="17.4" r="1.5" fill="currentColor"/></svg>`,
+    branch:     `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M7.5 6.5 V13.5 H16.5 M13 10 L16.8 13.5 L13 17" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  };
   const META_LABELS = {
-    brilliant:  { name: 'Brilliant',  glyph: '!!', color: '#1fb5a8' },
-    great:      { name: 'Great',      glyph: '!',  color: '#4b8fd6' },
-    best:       { name: 'Best',       glyph: '★',  color: '#5fae3e' },
-    excellent:  { name: 'Excellent',  glyph: '✓',  color: '#86b84a' },
-    good:       { name: 'Good',       glyph: '✓',  color: '#9bb37a' },
-    book:       { name: 'Book',       glyph: '≡',  svg: BOOK_SVG, color: '#a88865' },
-    forced:     { name: 'Forced',     glyph: '→',  color: '#7f8c8d' },
-    inaccuracy: { name: 'Inaccuracy', glyph: '?!', color: '#e6b422' },
-    mistake:    { name: 'Mistake',    glyph: '?',  color: '#e58f2a' },
-    miss:       { name: 'Miss',       glyph: '✕',  color: '#e05a47' },
-    blunder:    { name: 'Blunder',    glyph: '??', color: '#cc3333' },
+    brilliant:  { name: 'Brilliant',  glyph: '!!', svg: ICONS.brilliant,  color: '#1fb5a8' },
+    great:      { name: 'Great',      glyph: '!',  svg: ICONS.great,      color: '#4b8fd6' },
+    best:       { name: 'Best',       glyph: '★',  svg: ICONS.best,       color: '#5fae3e' },
+    excellent:  { name: 'Excellent',  glyph: '✓',  svg: ICONS.check,      color: '#86b84a' },
+    good:       { name: 'Good',       glyph: '✓',  svg: ICONS.check,      color: '#9bb37a' },
+    book:       { name: 'Book',       glyph: '≡',  svg: ICONS.book,       color: '#a88865' },
+    forced:     { name: 'Forced',     glyph: '→',  svg: ICONS.forced,     color: '#7f8c8d' },
+    inaccuracy: { name: 'Inaccuracy', glyph: '?!', svg: ICONS.inaccuracy, color: '#e6b422' },
+    mistake:    { name: 'Mistake',    glyph: '?',  svg: ICONS.mistake,    color: '#e58f2a' },
+    miss:       { name: 'Miss',       glyph: '✕',  svg: ICONS.miss,       color: '#e05a47' },
+    blunder:    { name: 'Blunder',    glyph: '??', svg: ICONS.blunder,    color: '#cc3333' },
   };
   const ARROW_COLORS = {
     green:  '#5fae3e',
@@ -643,7 +655,7 @@
 
       if (inVariation) {
         coachIcon.classList.remove('wide');
-        coachIcon.textContent = '↳';
+        coachIcon.innerHTML = ICONS.branch;
         coachIcon.style.background = '#6e6a64';
         coachMove.textContent = 'Variation';
         coachMove.style.color = isLight ? '#5c5853' : '#c7c5c1';
@@ -652,7 +664,7 @@
         coachExtra.hidden = false;
       } else if (!p) {
         coachIcon.classList.remove('wide');
-        coachIcon.textContent = '★';
+        coachIcon.innerHTML = ICONS.best;
         coachIcon.style.background = '#3f7a2b';
         coachMove.textContent = 'Start';
         coachMove.style.color = isLight ? '#33302d' : '#e8e6e3';

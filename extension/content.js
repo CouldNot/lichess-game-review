@@ -33,14 +33,20 @@
   log('game page', gameId, 'user', user, 'analysis:', isAnalysisPage(), 'playing:', document.body.classList.contains('playing'),
     'finished at load:', Boolean(document.querySelector('.result-wrap')));
 
-  const BOOK_SVG = `<svg viewBox="0 0 24 24" width="66%" height="66%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`;
+  const ICONS = {
+    brilliant: `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><rect x="6.5" y="4.5" width="3.4" height="9.8" rx="1.7" fill="currentColor"/><circle cx="8.2" cy="17.9" r="1.85" fill="currentColor"/><rect x="14.1" y="4.5" width="3.4" height="9.8" rx="1.7" fill="currentColor"/><circle cx="15.8" cy="17.9" r="1.85" fill="currentColor"/></svg>`,
+    great:     `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><rect x="10.2" y="4.2" width="3.6" height="10.2" rx="1.8" fill="currentColor"/><circle cx="12" cy="18.1" r="2.0" fill="currentColor"/></svg>`,
+    best:      `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M12 4.3 L14.4 9.1 L19.7 9.9 L15.8 13.6 L16.8 18.9 L12 16.4 L7.2 18.9 L8.2 13.6 L4.3 9.9 L9.6 9.1 Z" fill="currentColor"/></svg>`,
+    check:     `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M6.2 12.6 L10.2 16.6 L17.8 7.8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    book:      `<svg viewBox="0 0 24 24" width="68%" height="68%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`,
+  };
   const LABELS = {
-    brilliant: { name: 'Brilliant', glyph: '!!', color: '#1fb5a8' },
-    great: { name: 'Great', glyph: '!', color: '#4b8fd6' },
-    best: { name: 'Best', glyph: '★', color: '#5fae3e' },
-    excellent: { name: 'Excellent', glyph: '✓', color: '#86b84a' },
-    good: { name: 'Good', glyph: '✓', color: '#9bb37a' },
-    book: { name: 'Book', glyph: '≡', svg: BOOK_SVG, color: '#a88865' },
+    brilliant: { name: 'Brilliant', glyph: '!!', svg: ICONS.brilliant, color: '#1fb5a8' },
+    great:     { name: 'Great',     glyph: '!',  svg: ICONS.great,     color: '#4b8fd6' },
+    best:      { name: 'Best',      glyph: '★',  svg: ICONS.best,      color: '#5fae3e' },
+    excellent: { name: 'Excellent', glyph: '✓',  svg: ICONS.check,     color: '#86b84a' },
+    good:      { name: 'Good',      glyph: '✓',  svg: ICONS.check,     color: '#9bb37a' },
+    book:      { name: 'Book',      glyph: '≡',  svg: ICONS.book,      color: '#a88865' },
   };
   const STATUS_TEXT = {
     mate: 'By checkmate', resign: 'By resignation', outoftime: 'On time', timeout: 'Opponent left the game',
