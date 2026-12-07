@@ -10,7 +10,7 @@ test('detectFork identifies safe piece forks and piece+undefended-pawn forks', (
   assert.deepEqual(detectFork(fen, 'e5g6'), { pieces: ['queen', 'rook'] });
 
   // White knight c3 -> d5 forks Black bishop on e7 and undefended pawn on c7
-  const pawnForkFen = '4k3/2p1b3/8/8/8/2N5/8/4K3 w - - 0 1';
+  const pawnForkFen = '6k1/2p1b3/8/8/8/2N5/8/4K3 w - - 0 1';
   assert.deepEqual(detectFork(pawnForkFen, 'c3d5'), { pieces: ['bishop', 'pawn'] });
 
   // 22...Qc6? -> 23.Qd5! attacks Qc6 (queen trade) + pawn-defended Be5: must NOT be called a fork!
@@ -63,7 +63,7 @@ test('explainMove produces notation-free, arrow-aligned coach messages across al
     explainMove({ label: 'miss', san: 'Bxg6', color: 'black', bestScore: { mate: 1 } }),
     'This misses forced checkmate.',
   );
-  const pawnForkFen = '4k3/2p1b3/8/8/8/2N5/8/4K3 w - - 0 1';
+  const pawnForkFen = '6k1/2p1b3/8/8/8/2N5/8/4K3 w - - 0 1';
   assert.equal(
     explainMove({ label: 'miss', san: 'Nb1', color: 'white', fenBefore: pawnForkFen, bestUci: 'c3d5' }),
     'This misses a fork on the bishop and pawn.',
@@ -246,5 +246,51 @@ test('explainMove semantic-audit precision regressions (v36)', () => {
       fenBefore: mateFen, playedScore: { mate: 2 },
     }),
     'Great move forcing checkmate!',
+  );
+});
+
+test('explainMove v37 deep-audit regressions (saves, fork, traps, king defender)', () => {
+  // Defended rook attacked only by an equal rook must NOT say "moves the rook to safety"
+  const defRookBefore = '4r1k1/8/8/8/8/8/8/4RK2 w - - 0 1';
+  const defRookAfter = '4r1k1/8/8/8/8/8/8/3R1K2 b - - 1 1';
+  assert.notEqual(
+    explainMove({
+      ply: 40, label: 'best', san: 'Rd1', uci: 'e1d1', color: 'white',
+      fenBefore: defRookBefore, fenAfter: defRookAfter,
+    }),
+    'This moves the rook to safety.',
+  );
+
+  // Bxf7+ checking king + attacking pawn-defended knight is NOT a fork
+  const bxf7Fen = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  assert.equal(detectFork(bxf7Fen, 'c4f7'), null);
+
+  // Trapped bishop on Best / Great moves is surfaced cleanly
+  const trapBestFen = 'r4rk1/bppnq3/p2p3p/3PPppn/PP6/1QP2NB1/3N1PPP/R3R1K1 b - - 0 18';
+  assert.equal(
+    explainMove({
+      ply: 36, label: 'best', san: 'f4', uci: 'f5f4', color: 'black',
+      fenBefore: trapBestFen,
+    }),
+    'This traps the bishop.',
+  );
+  const trapGreatFen = 'r2q1rk1/bppbnppp/3p1n2/1B2p3/P1P1P3/3P1N2/1B3PPP/RN1Q1RK1 b - - 0 12';
+  assert.equal(
+    explainMove({
+      ply: 24, label: 'great', san: 'c6', uci: 'c7c6', color: 'black',
+      fenBefore: trapGreatFen,
+    }),
+    'Great move! Traps the bishop!',
+  );
+
+  // Moving the king away from defending a pawn reports abandoned defender
+  const kingAbandonBefore = '8/7p/6k1/8/8/8/7Q/6K1 b - - 0 1';
+  const kingAbandonAfter = '8/7p/8/6k1/8/8/7Q/6K1 w - - 1 2';
+  assert.equal(
+    explainMove({
+      ply: 68, label: 'blunder', san: 'Kg5', uci: 'g6g5', color: 'black', tacticalError: true,
+      fenBefore: kingAbandonBefore, fenAfter: kingAbandonAfter, replyUci: 'h2h7',
+    }),
+    'Moving the king leaves a pawn undefended.',
   );
 });

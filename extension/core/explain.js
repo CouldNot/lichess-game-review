@@ -155,7 +155,7 @@ export function detectFork(fen, uci) {
         if (VAL[x.captured] === VAL[m.piece] && oppMoves.some((om) => om.from === x.to && om.to === m.to)) {
           return false;
         }
-        return VAL[x.captured] >= VAL[m.piece] || isUndefendedCapture(probe, x);
+        return VAL[x.captured] > VAL[m.piece] || isUndefendedCapture(probe, x);
       })
       .map((x) => x.captured);
     if (chess.inCheck()) nonPawns.push('k');
@@ -376,7 +376,7 @@ function detectAbandonedDefender(fenBefore, uci, replyUci, me) {
     const before = new Chess(fenBefore);
     const movedPiece = before.get(movedFrom);
     const targetPiece = before.get(targetSq);
-    if (!movedPiece || movedPiece.color !== me || movedPiece.type === 'k') return null;
+    if (!movedPiece || movedPiece.color !== me) return null;
     if (!targetPiece || targetPiece.color !== me) return null;
     // `targetSq` must have been defended before `uci`, AND removing `movedFrom` must leave it undefended
     if (!isSquareDefendedBy(before.board(), targetSq, me)) return null;
@@ -386,7 +386,7 @@ function detectAbandonedDefender(fenBefore, uci, replyUci, me) {
   } catch { return null; }
 }
 
-/** True if `targetSq` was ALREADY hanging before `uci` and `uci` ignored the threat on it. */
+/** True if `targetSq` was ALREADY threatened profitably/undefended before `uci` and `uci` ignored the threat on it. */
 function detectIgnoredHangingPiece(fenBefore, uci, replyUci, me) {
   if (!fenBefore || !uci || !replyUci) return false;
   try {
@@ -400,8 +400,9 @@ function detectIgnoredHangingPiece(fenBefore, uci, replyUci, me) {
     f[1] = opp;
     f[3] = '-';
     const oppProbe = new Chess(f.join(' '));
-    const wasAttacked = oppProbe.moves({ verbose: true }).some((x) => x.to === targetSq && x.captured);
-    return wasAttacked && !isSquareDefendedBy(before.board(), targetSq, me);
+    const oppCaps = oppProbe.moves({ verbose: true }).filter((x) => x.to === targetSq && x.captured);
+    if (!oppCaps.length) return false;
+    return oppCaps.some((x) => VAL[x.piece] < VAL[target.type]) || !isSquareDefendedBy(before.board(), targetSq, me);
   } catch { return false; }
 }
 
@@ -613,8 +614,12 @@ function detectSavesPiece(fenBefore, uci) {
     f[1] = piece.color === 'w' ? 'b' : 'w';
     f[3] = '-';
     const oppProbe = new Chess(f.join(' '));
-    const attacked = oppProbe.moves({ verbose: true }).some((x) => x.to === fromSq && x.captured);
-    if (!attacked) return null;
+    const oppCaps = oppProbe.moves({ verbose: true }).filter((x) => x.to === fromSq && x.captured);
+    if (!oppCaps.length) return null;
+    // Piece must actually be in danger: undefended OR attacked by a strictly lower-value piece
+    const inDanger = oppCaps.some((x) => VAL[x.piece] < VAL[piece.type])
+      || !isSquareDefendedBy(before.board(), fromSq, piece.color);
+    if (!inDanger) return null;
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
     if (!m || isHangingAfter(after, m.to)) return null;
@@ -1093,7 +1098,13 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
       return 'This allows the passed pawn to advance.';
     }
     if (r.captured === 'q' && r.piece === 'q') return 'This allows a queen trade.';
-    if (r.captured === 'p' && safe) return 'This gives up a pawn.';
+    if (r.captured === 'p' && safe) {
+      if (!isEqualRecapture) {
+        const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
+        if (abandoned) return `Moving the ${abandoned} leaves a pawn undefended.`;
+      }
+      return 'This gives up a pawn.';
+    }
     if (r.captured && r.captured !== 'p' && !isEqualRecapture) {
       return safe ? 'This allows a favorable trade.' : `This allows the opponent to capture a ${NAMES[r.captured]}.`;
     }
@@ -1243,6 +1254,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (ps) return `This creates a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'This delivers a discovered check.' : `This creates a discovered attack on the ${disc.target}.`;
+    const trapped = detectTrappedPiece(fenBefore, uci);
+    if (trapped) return `This traps the ${trapped}.`;
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -1322,6 +1335,8 @@ export function explainMove({
     if (ps) return `Great ${ps.kind} on the ${ps.front} and ${ps.back}!`;
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'Great discovered check!' : `Great discovered attack on the ${disc.target}!`;
+    const trapped = detectTrappedPiece(fenBefore, uci);
+    if (trapped) return `Great move! Traps the ${trapped}!`;
     if (secondScore && 'mate' in secondScore && secondScore.mate < 0) return 'This stops checkmate.';
     const chkResp = classifyCheckResponse(fenBefore, uci);
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';
