@@ -1722,6 +1722,16 @@ function offersDecoy(fen, uci) {
   });
 }
 
+/** Recognize a non-capturing recommendation that lets the opponent take the moved piece. */
+function explainPieceOffer(fen, uci, score) {
+  if (!fen || !uci || !Number.isFinite(score?.cp) || score.cp < -EQUAL_CP) return '';
+  const move = moveOnBoard(fen, uci);
+  if (!move || move.captured || !'nbrq'.includes(move.piece)) return '';
+  const after = new Chess(move.after);
+  if (exchangeGain(after, move.to) !== VAL[move.piece]) return '';
+  return `The better move was to leave a ${NAMES[move.piece]} en prise.`;
+}
+
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
 function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me }) {
   if (bestScore?.mate > 0) {
@@ -2360,7 +2370,9 @@ export function explainMove({
         }
       }
       if (replyAct) return replyAct;
-      return outcomeFallback(label, true, bestScore, playedScore, me);
+      const fallback = outcomeFallback(label, true, bestScore, playedScore, me);
+      const offer = explainPieceOffer(fenBefore, bestUci, bestScore);
+      return offer ? fallback + ' ' + offer : fallback;
     }
     return outcomeFallback(label, false, bestScore, playedScore, me);
   }
@@ -2383,6 +2395,8 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
+    const offer = explainPieceOffer(fenBefore, bestUci, bestScore);
+    if (offer) return offer;
     // Distinguish a single winning continuation from a generally favorable position.
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;

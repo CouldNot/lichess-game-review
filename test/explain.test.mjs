@@ -1013,3 +1013,38 @@ test('a missed decisive move can take priority over a generic endgame principle'
   assert.equal(explainMove({ ...move, secondScore: { cp: 340 } }), 'Activating the king was better.');
   assert.equal(explainMove({ ...move, secondScore: undefined }), 'Activating the king was better.');
 });
+
+test('the recommended move can leave the moved piece en prise', () => {
+  assert.equal(explainMove({
+    label: 'mistake', color: 'black', ply: 34, san: 'Bxf3', uci: 'b7f3',
+    fenBefore: 'r3k1r1/1bqp1p2/p3p3/2p2n1p/2P3nP/1PB2NP1/P2QPPB1/R4RK1 b q - 4 17',
+    fenAfter: 'r3k1r1/2qp1p2/p3p3/2p2n1p/2P3nP/1PB2bP1/P2QPPB1/R4RK1 w q - 0 18',
+    bestUci: 'g4e3', bestScore: { cp: -50 }, bestPv: ['g4e3', 'f2e3', 'c7g3', 'f1f2'],
+    playedScore: { cp: -300 }, replyUci: 'e2f3', replyPv: ['e2f3', 'g4f2'],
+  }), 'The better move was to leave a knight en prise.');
+
+  const rook = {
+    label: 'mistake', color: 'white', ply: 65, san: 'Qg4+', uci: 'e6g4',
+    fenBefore: '4R3/2qr2pp/p3Qbk1/8/1pNp4/1Pn3P1/P1P2P1P/6K1 w - - 7 33',
+    fenAfter: '4R3/2qr2pp/p4bk1/8/1pNp2Q1/1Pn3P1/P1P2P1P/6K1 b - - 8 33',
+    bestUci: 'e8c8', bestScore: { cp: 453 }, bestPv: ['e8c8', 'c3e2'],
+    playedScore: { cp: 0 }, replyUci: 'g6h6', replyPv: ['g6h6', 'g4h3'],
+  };
+  assert.equal(explainMove(rook), 'The better move was to leave a rook en prise.');
+  assert.equal(explainMove({ ...rook, tacticalError: true }),
+    'White lost their winning advantage and now the game is close to equal. The better move was to leave a rook en prise.');
+});
+
+test('a knight offer requires a legal capture that wins the whole piece', () => {
+  const position = {
+    label: 'mistake', color: 'white', ply: 1, san: 'Na4', uci: 'c3a4',
+    bestUci: 'c3e4', bestScore: { cp: 0 }, playedScore: { cp: -197 },
+  };
+
+  for (const [fenBefore, fenAfter] of [
+    ['4k3/8/3p4/8/8/2N5/8/4K3 w - - 0 1', '4k3/8/3p4/8/N7/8/8/4K3 b - - 1 1'],
+    ['4k3/8/8/3p4/8/2N2P2/8/4K3 w - - 0 1', '4k3/8/8/3p4/N7/5P2/8/4K3 b - - 1 1'],
+  ]) {
+    assert.doesNotMatch(explainMove({ ...position, fenBefore, fenAfter }), /en prise/);
+  }
+});
