@@ -668,17 +668,29 @@ function pvNetMaterialChange(fenStart, pv, forColor, { targetSq, sliderSq, fenBe
   } catch { return null; }
 }
 
-/** Identify a capture whose immediate exchange on the landing square settles at a gain. */
-function winsMaterialAfterTrades(fen, uci, pv) {
+/** Find a settled gain from a capture, including a recapture delayed by an in-between move. */
+function winningCaptureSequence(fen, uci, pv) {
   if (!fen || !uci || pv?.[0] !== uci || pv.length < 3) return null;
   const target = uci.slice(2, 4);
-  if (pv[1].slice(2, 4) !== target || pv[2].slice(2, 4) !== target) return null;
+  const delayed = pv[1].slice(2, 4) !== target;
+  const recaptureIndex = delayed ? 3 : 1;
+  if (pv[recaptureIndex]?.slice(2, 4) !== target || pv[recaptureIndex + 1]?.slice(2, 4) !== target) return null;
+  if (delayed && pv[2].slice(2, 4) !== pv[1].slice(2, 4)) return null;
   try {
     const chess = new Chess(fen);
     const first = chess.move(toMoveObj(uci));
     if (!first.captured || first.promotion) return null;
     let net = VAL[first.captured];
-    for (const reply of pv.slice(1, MATERIAL.plies)) {
+    if (delayed) {
+      // Resolve an intervening exchange before returning to the original landing square.
+      if (!chess.moves({ verbose: true }).some((move) => move.to === target && move.captured)) return null;
+      const between = chess.move(toMoveObj(pv[1]));
+      if (between.promotion) return null;
+      const answer = chess.move(toMoveObj(pv[2]));
+      if (answer.captured !== between.piece || answer.from === target || answer.promotion) return null;
+      net += VAL[answer.captured] - (VAL[between.captured] ?? 0);
+    }
+    for (const reply of pv.slice(recaptureIndex, MATERIAL.plies)) {
       if (reply.slice(2, 4) !== target) break;
       const trade = chess.move(toMoveObj(reply));
       if (!trade.captured || trade.promotion) return null;
@@ -1530,7 +1542,7 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     return bestScore.mate < playedScore.mate ? 'A faster checkmate was available.' : '';
   }
   if (!bestUci) return '';
-  const trade = bestUci !== uci ? winsMaterialAfterTrades(fenBefore, bestUci, bestPv) : null;
+  const trade = bestUci !== uci ? winningCaptureSequence(fenBefore, bestUci, bestPv) : null;
   if (trade) return `This misses an opportunity to capture a ${trade} and win material after the follow-up trades.`;
   const fork = detectFork(fenBefore, bestUci);
   if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
@@ -1757,7 +1769,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     if (m.promotion) return explainsPromotion(m.promotion);
     if (m.captured && replyPv?.length) {
-      const trade = winsMaterialAfterTrades(fenBefore, uci, [uci, ...replyPv]);
+      const trade = winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]);
       if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
     }
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
@@ -1950,7 +1962,7 @@ export function explainMove({
       const promotion = moveOnBoard(fenBefore, uci)?.promotion;
       if (promotion) return explainsPromotion(promotion);
     }
-    const trade = replyPv?.length ? winsMaterialAfterTrades(fenBefore, uci, [uci, ...replyPv]) : null;
+    const trade = replyPv?.length ? winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]) : null;
     if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
@@ -2008,7 +2020,7 @@ export function explainMove({
       );
     }
     if (replyUci) {
-      const trade = winsMaterialAfterTrades(fenAfter, replyUci, replyPv);
+      const trade = winningCaptureSequence(fenAfter, replyUci, replyPv);
       if (trade && !isEqualOrBetterRecapture(fenBefore, uci, replyUci)) {
         return explainAlso(`This allows the opponent to capture a ${trade} and win material after the follow-up trades.`);
       }

@@ -776,3 +776,17 @@ test('a pawn capture does not headline an exchange that actually wins a queen', 
     fenBefore, fenAfter, replyUci: 'd4e5', replyPv });
   assert.doesNotMatch(explanation, /capture a pawn and win material after the follow-up trades/);
 });
+
+test('a material gain survives a delayed recapture only after the trades settle', () => {
+  const fenBefore = 'r5k1/2p1qppp/3bn3/2n1p3/1pN1P2P/1P4PB/1BP1QP2/3R2K1 w - - 2 27';
+  const replyPv = ['e6g5', 'h4g5', 'd6e5', 'b2e5', 'e7e5'];
+  const move = { label: 'best', san: 'Nxe5', uci: 'c4e5', color: 'white', fenBefore, replyPv };
+  assert.equal(explainMove(move), 'Capturing that pawn wins material after the follow-up trades.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv: replyPv.slice(0, 4) }), /follow-up trades/);
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: fenBefore.replace('2p1qppp', '2p1qp1p')
+    .replace('2n1p3', '2n1p1p1') }), /follow-up trades/);
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: fenBefore.replace('r5k1', 'r4nk1')
+    .replace('3bn3', '3b4') }), /follow-up trades/);
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: fenBefore.replace('2n1p3/1pN1P2P/1P4PB',
+    '2n1p1P1/1pN1P2P/1P5B') }), /follow-up trades/);
+});
