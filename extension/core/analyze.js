@@ -258,6 +258,8 @@ export function labelPlies(input, params, { openingName = null } = {}) {
       secondScore: input[i].second?.score ?? null,
       replyUci: p.reply, replyScore: input[i].replyScore ?? null, replyPv: input[i].replyPv ?? null,
       prevLabel: i > 0 ? plies[i - 1].label : null,
+      prevUci: i > 0 ? plies[i - 1].uci : null,
+      prevCaptured: i > 0 ? Boolean(input[i - 1].captured) : false,
       openingName,
     }),
   }));
