@@ -509,7 +509,7 @@ function describeMaterialSwing(beforeLoser, afterLoser, beforeWinner, afterWinne
   if (netLost('r') > 0 && (netLost('b') + netLost('n')) < 0 && netSwing <= 2) {
     return 'the exchange';
   }
-  const minNetFor = { q: 7, r: 4, b: 2, n: 2, p: 1 };
+  const minNetFor = { q: 7, r: 4, b: 1, n: 1, p: 1 };
   for (const t of ['q', 'r', 'b', 'n', 'p']) {
     if (netLost(t) > 0 && netSwing >= minNetFor[t]) return `a ${NAMES[t]}`;
   }
@@ -552,7 +552,7 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
     for (let k = 0; k < moves.length; k++) {
       const m = chess.move(toMoveObj(moves[k]));
       if (!m) break;
-      if (k === 0 && !m.captured && !chess.inCheck()) return null;
+      if (k === 0 && !m.captured && !chess.inCheck() && !detectPieceAttack(fenAfter, moves[0])) return null;
       const next = moves[k + 1];
       const nextIsCapture = Boolean(next && chess.get(next.slice(2, 4)));
       const pendingRecapture = !next && Boolean(m.captured) &&
@@ -564,7 +564,12 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
     const bOpp = countPieces(fenBefore, oppColor);
     const aOpp = countPieces(lastQuietFen, oppColor);
     const netLoss = (matScore(bMe) - matScore(bOpp)) - (matScore(aMe) - matScore(aOpp));
+    // For quiet ply-0 attacks (like b5 kicking/trapping a queen), require losing a non-pawn piece
+    const firstQuiet = (() => {
+      try { const c0 = new Chess(fenAfter); const m0 = c0.move(toMoveObj(moves[0])); return m0 && !m0.captured && !c0.inCheck(); } catch { return false; }
+    })();
     if (netLoss < 1) return null;
+    if (firstQuiet && !['q', 'r', 'b', 'n'].some((t) => (bMe[t] - aMe[t]) > (bOpp[t] - aOpp[t]))) return null;
     return describeMaterialSwing(bMe, aMe, bOpp, aOpp, netLoss);
   } catch { return null; }
 }
@@ -792,7 +797,7 @@ function detectDefendsPiece(fenBefore, uci) {
     const turn = before.turn();
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
-    if (!m || after.inCheck()) return null;
+    if (!m) return null;
     const board = before.board();
     const afterBoard = after.board();
     const opp = turn === 'w' ? 'b' : 'w';
@@ -986,15 +991,20 @@ function detectIgnoredThreat(fenBefore, uci, me) {
   if (!fenBefore || !uci) return null;
   try {
     const movedFrom = uci.slice(0, 2);
+    const movedTo = uci.slice(2, 4);
     const opp = me === 'w' ? 'b' : 'w';
     const f = fenBefore.split(' ');
     f[1] = opp;
     f[3] = '-';
     const oppProbe = new Chess(f.join(' '));
     const before = new Chess(fenBefore);
+    const after = new Chess(fenBefore);
+    if (!after.move(toMoveObj(uci))) return null;
+    const afterBoard = after.board();
     const threatened = oppProbe.moves({ verbose: true })
-      .filter((x) => x.captured && x.captured !== 'p' && x.captured !== 'k' && x.to !== movedFrom)
-      .filter((x) => VAL[x.captured] > VAL[x.piece] || !isSquareDefendedBy(before.board(), x.to, me))
+      .filter((x) => x.captured && x.captured !== 'p' && x.captured !== 'k' && x.to !== movedFrom && x.from !== movedTo)
+      .filter((x) => (VAL[x.captured] > VAL[x.piece] || !isSquareDefendedBy(before.board(), x.to, me))
+        && !isSquareDefendedBy(afterBoard, x.to, me))
       .sort((a, b) => VAL[b.captured] - VAL[a.captured]);
     if (!threatened.length) return null;
     const piece = before.get(threatened[0].to);
@@ -1126,7 +1136,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     const defended = detectDefendsPiece(fenBefore, bestUci);
     if (defended) return `Defending the ${defended} was better.`;
-    if (m.piece === 'p' && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
+    if (m.piece === 'p' && !m.captured && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       if (!played || played.from !== m.from) return 'Pushing the passed pawn was better.';
     }
     if (m.captured === 'q' && m.piece === 'q' && !(played?.piece === 'q' && played?.captured === 'q')) {
@@ -1135,11 +1145,11 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (m.captured && m.captured !== 'p' && doublesOpponentPawnsOnRecapture(c, m.to, oppColor)) {
       return "Damaging the opponent's pawn structure was better.";
     }
-    if (m.captured && m.captured !== 'p' && bestCp != null && bestCp >= 200) {
+    if (m.captured && m.captured !== 'p' && VAL[m.captured] >= VAL[m.piece] && bestCp != null && bestCp >= 200) {
       return 'Simplifying the position was better.';
     }
     const target = detectPieceAttack(fenBefore, bestUci);
-    if (target) {
+    if (target && detectPieceAttack(fenBefore, uci) !== target) {
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
     const addedAtt = detectAddsAttacker(fenBefore, bestUci);
@@ -1181,7 +1191,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (preparesFianchetto(board, m)) {
       return 'Preparing to fianchetto the bishop was better.';
     }
-    if (isKingLuft(board, m)) {
+    if (isKingLuft(board, m) && !(played && cPlayed && isKingLuft(cPlayed.board(), played))) {
       return 'Giving the king an escape square was better.';
     }
     if (safe && nonPawnCount(fenBefore) > 4 && entersKingZone(board, m)) {
@@ -1194,9 +1204,10 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       return 'Doubling rooks was better.';
     }
     if (m.piece === 'r' && m.from[0] !== m.to[0] && isOpenOrSemiOpenFile(board, toFile, m.color)) {
-      return played?.from === m.from
-        ? 'Putting the rook on a better file was better.'
-        : 'Activating the rook on an open file was better.';
+      if (played?.from === m.from) return 'Putting the rook on a better file was better.';
+      return isCompletelyOpenFile(board, toFile)
+        ? 'Activating the rook on an open file was better.'
+        : 'Activating the rook on a semi-open file was better.';
     }
     if (m.piece === 'r' && m.from[1] === backRank && 'abgh'.includes(m.from[0]) && 'cde'.includes(m.to[0])) {
       return 'Centralizing the rook was better.';
@@ -1250,7 +1261,7 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
     if (r.captured && c.inCheck()) {
       return r.captured === 'p' ? 'This exposes the king.' : 'This allows a strong check.';
     }
-    if (r.piece === 'p' && isPassedPawn(board, r.to.charCodeAt(0) - 97, 8 - Number(r.to[1]), r.color)) {
+    if (r.piece === 'p' && !r.captured && isPassedPawn(board, r.to.charCodeAt(0) - 97, 8 - Number(r.to[1]), r.color)) {
       return 'This allows the passed pawn to advance.';
     }
     if (r.captured === 'q' && r.piece === 'q') return 'This allows a queen trade.';
@@ -1463,7 +1474,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (saved) return `This moves the ${saved} to safety.`;
     const defended = detectDefendsPiece(fenBefore, uci);
     if (defended) return `This defends the attacked ${defended}.`;
-    if (m.piece === 'p' && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
+    if (m.piece === 'p' && !m.captured && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       return 'This pushes the passed pawn.';
     }
     if (m.piece === 'p') {
@@ -1561,10 +1572,13 @@ export function explainMove({
     if (counter === 'zwischenzug') return 'Great in-between move!';
     if (counter === 'counterthreat') return 'Great counterthreat!';
     if (secondScore && 'mate' in secondScore && secondScore.mate < 0) return 'This stops checkmate.';
+    if (detectMateThreat(fenBefore, uci)) return 'Great move! Threatens checkmate.';
     const chkResp = classifyCheckResponse(fenBefore, uci);
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';
     if (chkResp === 'block') return 'Only move! Blocks the check.';
     if (chkResp === 'evade') return 'Only move! Evades the check.';
+    const freeGreat = detectFreeCapture(fenBefore, uci, { includePawns: true });
+    if (freeGreat) return `This captures a free ${freeGreat}.`;
     const saved = detectSavesPiece(fenBefore, uci);
     if (saved) return `This saves the ${saved}.`;
     const defended = detectDefendsPiece(fenBefore, uci);

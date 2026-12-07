@@ -4,6 +4,8 @@
 //   npm run bench:coach -- --save-baseline  # Snapshot current explanations to calibration/coach-baseline.json
 //   npm run bench:coach -- --diff           # Show every changed ply side-by-side with Chess.com
 //   npm run bench:coach -- --html           # Generate filterable calibration/coach-report.html
+//   npm run bench:coach -- --export-judge   # Export error/tactical batches for LLM nuance grading
+//   npm run bench:coach -- --score-judge    # Summarize calibration/judge-log.jsonl by version & split
 import fs from 'node:fs';
 import { Chess } from '../extension/vendor/chess.js';
 import { preparePlies, classificationInput, labelPlies } from '../extension/core/analyze.js';
@@ -13,13 +15,60 @@ const args = new Set(process.argv.slice(2));
 const SAVE_BASELINE = args.has('--save-baseline');
 const SHOW_DIFF = args.has('--diff');
 const WRITE_HTML = args.has('--html');
+const EXPORT_JUDGE = args.has('--export-judge');
+const SCORE_JUDGE = args.has('--score-judge');
 
 const BASELINE_PATH = 'calibration/coach-baseline.json';
 const HTML_PATH = 'calibration/coach-report.html';
+const JUDGE_LOG_PATH = 'calibration/judge-log.jsonl';
+const JUDGE_BATCH_DIR = 'calibration/judge-batches';
 
 function loadJsonl(path) {
   if (!fs.existsSync(path)) return [];
   return fs.readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+if (SCORE_JUDGE) {
+  const entries = loadJsonl(JUDGE_LOG_PATH);
+  if (!entries.length) {
+    console.log(`No judge entries found at ${JUDGE_LOG_PATH}.`);
+    process.exit(0);
+  }
+  const byVer = new Map();
+  for (const e of entries) {
+    const v = String(e.version ?? 'unknown');
+    if (!byVer.has(v)) byVer.set(v, []);
+    byVer.get(v).push(e);
+  }
+  for (const [ver, list] of byVer) {
+    console.log(`\n=== LLM Nuance Scorecard (v${ver}) — ${list.length} graded plies ===`);
+    for (const split of ['dev', 'held-out']) {
+      const sub = list.filter((x) => x.split === split);
+      if (!sub.length) continue;
+      const c = { ours_better: 0, tie: 0, cc_better: 0, ours_wrong: 0 };
+      for (const x of sub) if (x.verdict in c) c[x.verdict]++;
+      const n = sub.length;
+      const parity = ((100 * (c.ours_better + c.tie)) / n).toFixed(1);
+      const wrong = ((100 * c.ours_wrong) / n).toFixed(1);
+      console.log(`  ${split.padEnd(8)} (n=${String(n).padStart(3)}): parity ${parity}% (ours_better:${c.ours_better} tie:${c.tie}) | cc_better:${c.cc_better} | ours_wrong:${c.ours_wrong} (${wrong}%)`);
+    }
+    const causes = new Map();
+    for (const x of list) {
+      if (x.split === 'dev' && (x.verdict === 'ours_wrong' || x.verdict === 'cc_better') && x.root_cause) {
+        if (!causes.has(x.root_cause)) causes.set(x.root_cause, []);
+        causes.get(x.root_cause).push(x);
+      }
+    }
+    const top = [...causes.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 12);
+    if (top.length) {
+      console.log('  Top Dev root_causes (ours_wrong + cc_better):');
+      for (const [tag, arr] of top) {
+        const ex = arr[0];
+        console.log(`    ${String(arr.length).padStart(3)}x ${tag.padEnd(26)} e.g. [${ex.key} ${ex.san}] "${ex.ours}" vs CC "${ex.theirs}"`);
+      }
+    }
+  }
+  process.exit(0);
 }
 
 const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
@@ -125,7 +174,10 @@ for (let gi = 0; gi < ccGames.length; gi++) {
     rows.push({
       key, gid, split, ply: p.ply, san: p.san,
       ourLabel: p.label, ccLabel: m.label,
+      fenBefore: inp[i].fenBefore, fenAfter: inp[i].fenAfter,
       bestSan: p.bestSan, replySan: p.replySan,
+      bestPv: (inp[i].best?.pv || []).slice(0, 4).join(' '),
+      replyPv: (inp[i].replyPv || []).slice(0, 4).join(' '),
       ours, prev, theirs,
       changed: prev !== null && prev !== ours,
       generic: isErr && GENERIC_ERR_RE.test(ours),
@@ -165,6 +217,30 @@ if (SHOW_DIFF) {
 if (SAVE_BASELINE) {
   fs.writeFileSync(BASELINE_PATH, JSON.stringify(snapshot, null, 2));
   console.log(`\nSaved baseline snapshot (${Object.keys(snapshot).length} plies) to ${BASELINE_PATH}`);
+}
+
+if (EXPORT_JUDGE) {
+  fs.mkdirSync(JUDGE_BATCH_DIR, { recursive: true });
+  // Export all error plies (blunder/mistake/miss/inaccuracy) + brilliant/great moves for nuance grading
+  const targets = rows.filter((r) =>
+    ['blunder', 'mistake', 'miss', 'inaccuracy', 'brilliant', 'great'].includes(r.ourLabel)
+    && r.theirs
+  );
+  const batchSize = 80;
+  let bIdx = 0;
+  for (let i = 0; i < targets.length; i += batchSize) {
+    const chunk = targets.slice(i, i + batchSize).map((r) => ({
+      version: CONFIG_VERSION,
+      key: r.key, split: r.split, san: r.san,
+      ourLabel: r.ourLabel, ccLabel: r.ccLabel,
+      fenBefore: r.fenBefore, bestSan: r.bestSan, replySan: r.replySan,
+      bestPv: r.bestPv, replyPv: r.replyPv,
+      ours: r.ours, theirs: r.theirs,
+    }));
+    const outPath = `${JUDGE_BATCH_DIR}/v${CONFIG_VERSION}-batch-${String(++bIdx).padStart(2, '0')}.jsonl`;
+    fs.writeFileSync(outPath, chunk.map((x) => JSON.stringify(x)).join('\n') + '\n');
+  }
+  console.log(`\nExported ${targets.length} high-signal plies into ${bIdx} batches in ${JUDGE_BATCH_DIR}/`);
 }
 
 if (WRITE_HTML) {

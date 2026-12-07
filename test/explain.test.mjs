@@ -396,3 +396,37 @@ test('explainMove v39 nuances (adds attacker, counterthreat, check block, semi-o
     'Brilliant sacrifice capturing the knight!',
   );
 });
+
+test('explainMove v40 LLM-loop regressions (quiet-attack PV loss, passed-pawn capture, great check-defense)', () => {
+  // 15. Qa4?? -> 15...b5 16. Nxb5 axb5 17. Qxb5 loses a knight (quiet ply-0 pawn attack on queen)
+  const qa4Before = 'r2qkb1r/1p3pp1/p1n1p2p/3pP3/3Q1PPP/2N1B3/PPP5/2KR3R w kq - 1 15';
+  const qa4After = 'r2qkb1r/1p3pp1/p1n1p2p/3pP3/Q4PPP/2N1B3/PPP5/2KR3R b kq - 2 15';
+  assert.equal(
+    explainMove({
+      ply: 29, label: 'blunder', san: 'Qa4', uci: 'd4a4', color: 'white', tacticalError: true,
+      fenBefore: qa4Before, fenAfter: qa4After,
+      replyUci: 'b7b5', replyPv: ['b7b5', 'c3b5', 'a6b5', 'a4b5'],
+    }),
+    'This gives away a knight.',
+  );
+
+  // Pawn capture (cxd4) must NOT say "This pushes the passed pawn."
+  const capPawnFen = '4k3/8/8/2p5/3P4/8/8/4K3 b - - 0 1';
+  assert.notEqual(
+    explainMove({
+      ply: 30, label: 'best', san: 'cxd4', uci: 'c5d4', color: 'black',
+      fenBefore: capPawnFen,
+    }),
+    'This pushes the passed pawn.',
+  );
+
+  // Great move capturing a free pawn says "This captures a free pawn."
+  const freePawnGreat = 'rnbqkbnr/ppppp1pp/8/5p2/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+  assert.equal(
+    explainMove({
+      ply: 3, label: 'great', san: 'exf5', uci: 'e4f5', color: 'white',
+      fenBefore: freePawnGreat,
+    }),
+    'This captures a free pawn.',
+  );
+});
