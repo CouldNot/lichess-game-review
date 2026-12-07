@@ -280,13 +280,17 @@ function isBackRankMate(fenAfter, replyUci, replyScore, moverColor) {
   } catch { return false; }
 }
 
+function formatForkTargets(pieces) {
+  return pieces[0] === pieces[1] ? `two ${pieces[0]}s` : `the ${pieces[0]} and ${pieces[1]}`;
+}
+
 /** Detect if playing `uci` on `fen` traps an attacked enemy non-pawn piece (zero safe escapes). */
 export function detectTrappedPiece(fen, uci) {
   if (!fen || !uci) return null;
   try {
     const chess = new Chess(fen);
     const m = chess.move(toMoveObj(uci));
-    if (!m || isHangingAfter(chess, m.to)) return null;
+    if (!m || chess.inCheck() || isHangingAfter(chess, m.to)) return null;
     // Find enemy non-pawn pieces directly attacked by the moved piece on `m.to`
     const f = chess.fen().split(' ');
     f[1] = m.color;
@@ -568,8 +572,8 @@ function detectSavesPiece(fenBefore, uci) {
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
     if (!m || isHangingAfter(after, m.to)) return null;
-    // Reject if opponent can immediately trade/capture it on `m.to` for equal/less value
-    if (after.moves({ verbose: true }).some((x) => x.to === m.to && x.captured && VAL[x.piece] <= VAL[m.piece])) {
+    // Reject if opponent can immediately capture it on `m.to` (e.g. Rxe8+ Qxe8)
+    if (after.moves({ verbose: true }).some((x) => x.to === m.to && x.captured)) {
       return null;
     }
     return NAMES[piece.type];
@@ -932,7 +936,7 @@ function explainMissedTactic(fenBefore, uci, bestUci, bestScore, bestPv, me) {
   }
   if (!bestUci) return '';
   const fork = detectFork(fenBefore, bestUci);
-  if (fork) return `This misses a fork on the ${fork.pieces[0]} and ${fork.pieces[1]}.`;
+  if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
   const ps = detectPinOrSkewer(fenBefore, bestUci);
   if (ps) return `This misses a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
   const disc = detectDiscoveredAttack(fenBefore, bestUci);
@@ -1051,7 +1055,7 @@ export function explainMove({
 
   if (label === 'great') {
     const fork = detectFork(fenBefore, uci);
-    if (fork) return `Great fork on the ${fork.pieces[0]} and ${fork.pieces[1]}!`;
+    if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
     const ps = detectPinOrSkewer(fenBefore, uci);
     if (ps) return `Great ${ps.kind} on the ${ps.front} and ${ps.back}!`;
     const disc = detectDiscoveredAttack(fenBefore, uci);
@@ -1074,7 +1078,7 @@ export function explainMove({
     }
     if (replyUci) {
       const fork = detectFork(fenAfter, replyUci);
-      if (fork) return `This allows a fork on the ${fork.pieces[0]} and ${fork.pieces[1]}.`;
+      if (fork) return `This allows a fork on ${formatForkTargets(fork.pieces)}.`;
       const ps = detectPinOrSkewer(fenAfter, replyUci);
       if (ps) return `This allows a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
       const disc = detectDiscoveredAttack(fenAfter, replyUci);
