@@ -1,6 +1,7 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
 import { ladderMateInLine } from './ladder.js';
+import { queenLossAfterEvasion } from './evasion.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
 
 const ERRORS = new Set(['mistake', 'blunder', 'miss']);
@@ -68,6 +69,12 @@ export function classifyPlies(plies, P = CLASSIFY) {
     if (!isTop && p.best.score?.mate === 1 && p.played?.mate !== 1
       && ladderMateInLine(p.fenBefore, [p.best.uci])) {
       return out.push({ label: 'miss', loss, gap });
+    }
+
+    if (!isTop && !ERRORS.has(label) && p.san?.startsWith('K') && !p.allowsMate && !(p.best.score?.mate > 0)
+      && queenLossAfterEvasion({ fenBefore: p.fenBefore, uci: p.uci, bestUci: p.best.uci, bestPv: p.best.pv,
+        replyUci: p.reply, replyPv: p.replyPv, bestScore: p.best.score, playedScore: p.played })) {
+      return out.push({ label: 'mistake', loss, gap, losesQueenAfterEvasion: true });
     }
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,

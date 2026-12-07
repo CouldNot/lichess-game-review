@@ -213,7 +213,8 @@ export function labelPlies(input, params, { openingName = null } = {}) {
     const bestUci = p.best ? p.best.uci : null;
     const replyUci = p.reply ?? null;
     const tacticalError = labels[i].label === 'blunder'
-      || (labels[i].label === 'mistake' && ((p.deepMaterial ?? p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate) || Boolean(p.allowsFork)));
+      || (labels[i].label === 'mistake' && ((p.deepMaterial ?? p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate) || Boolean(p.allowsFork)
+        || Boolean(labels[i].losesQueenAfterEvasion)));
     return {
       ply: p.ply, color: p.color, san: p.san, uci: p.uci,
       from: p.uci.slice(0, 2), to: p.to,

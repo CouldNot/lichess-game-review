@@ -946,8 +946,31 @@ test('a rook capture can threaten a ladder mate before the opponent allows it', 
     assert.equal(explainMove({ label, san: 'Rxc7', uci: 'g7c7', color: 'white', fenBefore: before, fenAfter: after }),
       'This captures a free rook. This threatens to deliver a ladder mate.');
   }
-  assert.equal(explainMove({ label: 'good', san: 'Rxg2', uci: 'f2g2', color: 'black',
+  const rookCapture = { label: 'good', san: 'Rxg2', uci: 'f2g2', color: 'black',
     fenBefore: after, fenAfter: '5k2/1pR4p/p3p3/4p2p/8/2P1P3/PP4r1/2KR4 w - - 0 28',
-    replyUci: 'd1d8', replyPv: ['d1d8'], replyScore: { mate: 1 } }),
-    'This allows the opponent to deliver a ladder mate.');
+    replyUci: 'd1d8', replyPv: ['d1d8'], replyScore: { mate: 1 } };
+  assert.equal(explainMove(rookCapture), 'This allows the opponent to deliver a ladder mate.');
+  assert.doesNotMatch(explainMove({ ...rookCapture, bestScore: { mate: -1 } }), /allows.*ladder mate/);
+});
+
+test('which king evasion loses the queen depends on the compensation', () => {
+  const fenBefore = '2k2r2/pp6/n1p4p/6p1/2nq4/PP1P1PPN/2PQ1K1P/7R w - - 6 30';
+  const move = { label: 'best', san: 'Kg2', uci: 'f2g2', color: 'white', fenBefore,
+    bestUci: 'f2e1', bestPv: ['f2e1', 'f8e8', 'e1d1', 'c4d2', 'd1d2'],
+    replyUci: 'c4d2', replyPv: ['c4d2', 'h3f2'] };
+  assert.equal(explainMove(move), 'This gives away a free queen.');
+  assert.equal(explainMove({ ...move, bestPv: ['f2e1'] }), 'This evades the check.');
+  assert.equal(explainMove({ ...move,
+    fenBefore: '2k2r2/pp6/2p4p/6pR/2nq4/PP1P1PPN/2PQ1K1P/1n6 w - - 6 30',
+    bestPv: ['f2e1', 'c4d2', 'e1e2'] }), 'This evades the check.');
+});
+
+test('a king evasion can expose a discovered check that wins the queen', () => {
+  const fenBefore = '2k2r2/pp6/n1p4p/6p1/3q4/PP1PnPPN/2PQ2KP/7R w - - 4 29';
+  const move = { label: 'excellent', san: 'Kf2', uci: 'g2f2', color: 'white', fenBefore,
+    bestUci: 'd2e3', bestPv: ['d2e3', 'd4e3', 'h1f1'], bestScore: { cp: -956 },
+    playedScore: { cp: -1268 }, replyUci: 'e3c4',
+    replyPv: ['e3c4', 'f2e2', 'f8e8', 'e2d1', 'c4d2', 'd1d2'] };
+  assert.equal(explainMove(move), 'This allows the opponent to win a queen through a discovered check.');
+  assert.equal(explainMove({ ...move, playedScore: { cp: -987 } }), 'This evades the check.');
 });

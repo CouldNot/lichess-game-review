@@ -2,6 +2,7 @@
 import { Chess } from '../vendor/chess.js';
 import { MATERIAL } from './config.js';
 import { exchangeGain } from './exchange.js';
+import { queenLossAfterEvasion } from './evasion.js';
 import { createsLadderThreat, ladderMateInLine } from './ladder.js';
 import { positionKey } from './position.js';
 
@@ -2163,6 +2164,7 @@ export function explainMove({
   if (label === 'forced') return 'Only legal move.';
   if (san?.endsWith('#')) return ladderMateInLine(fenBefore, [uci]) ? 'This delivers a ladder mate.' : 'Checkmate.';
   if (replyScore?.mate > 0 && replyUci
+    && (!(bestScore?.mate < 0) || ERRORS.has(label) || label === 'inaccuracy')
     && ladderMateInLine(fenAfter, replyPv?.[0] === replyUci ? replyPv : [replyUci])) {
     return addMissedOpportunity('This allows the opponent to deliver a ladder mate.', { fenBefore, uci, bestUci, bestScore });
   }
@@ -2170,6 +2172,12 @@ export function explainMove({
     && (!(playedScore?.mate > 0) || playedScore.mate > bestScore.mate)
     && ladderMateInLine(fenBefore, bestPv?.[0] === bestUci ? bestPv : [bestUci])) {
     return 'This misses an opportunity to deliver a ladder mate.';
+  }
+
+  if (san?.startsWith('K') && !(replyScore?.mate > 0) && !(bestScore?.mate > 0)) {
+    const queenLoss = queenLossAfterEvasion({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, bestScore, playedScore });
+    if (queenLoss?.discoveredCheck) return 'This allows the opponent to win a queen through a discovered check.';
+    if (queenLoss) return queenLoss.freeQueen ? 'This gives away a free queen.' : 'This loses a queen.';
   }
 
   if (label === 'brilliant') {
