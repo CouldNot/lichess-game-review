@@ -1,4 +1,4 @@
-// Deterministic 4-tier tactical & positional coach explainer (notation-free, no LLM, <1 ms/game).
+// Deterministic 4-tier tactical & positional coach explainer (notation-free, no LLM).
 import { Chess } from '../vendor/chess.js';
 import { MATERIAL } from './config.js';
 
@@ -231,6 +231,11 @@ export function detectPinOrSkewer(fen, uci) {
 
 /** Detect if moving a piece uncovers a check, a higher-value target, or an undefended piece. */
 export function detectDiscoveredAttack(fen, uci) {
+  const motif = detectedDiscovery(fen, uci);
+  return motif?.kind === 'attack' ? { kind: motif.kind, target: motif.target } : motif;
+}
+
+function detectedDiscovery(fen, uci) {
   if (!fen || !uci) return null;
   try {
     const chess = new Chess(fen);
@@ -242,6 +247,7 @@ export function detectDiscoveredAttack(fen, uci) {
     for (const [df, dr] of [...DIAG, ...ORTH]) {
       const isDiag = df !== 0 && dr !== 0;
       let slider = null;
+      let sliderSq;
       for (let step = 1; step < 8; step++) {
         const f = f0 - df * step, r = r0 - dr * step;
         if (f < 0 || f > 7 || r < 0 || r > 7) break;
@@ -249,6 +255,7 @@ export function detectDiscoveredAttack(fen, uci) {
         if (!sq) continue;
         if (sq.color === m.color && (sq.type === 'q' || (isDiag ? sq.type === 'b' : sq.type === 'r'))) {
           slider = sq;
+          sliderSq = sqName(f, r);
         }
         break;
       }
@@ -262,13 +269,15 @@ export function detectDiscoveredAttack(fen, uci) {
           if (sq.type === 'k') return { kind: 'check' };
           if (VAL[sq.type] >= 3) {
             const targetSq = sqName(f, r);
-            // Reject if target piece immediately captures the moving piece on `m.to` (e.g. Re8+ Rxe8)
-            if (chess.moves({ square: targetSq, verbose: true }).some((x) => x.to === m.to)) break;
-            // Reject equal slider faceoffs (e.g. Q vs Q or R vs R opening a trade, not a discovered attack)
-            if (VAL[sq.type] > VAL[slider.type]
-              || (sq.type !== slider.type && !isSquareDefendedBy(board, targetSq, sq.color))) {
-              return { kind: 'attack', target: NAMES[sq.type] };
+            // Equal slider faceoffs usually offer a trade instead of a gain.
+            if (VAL[sq.type] <= VAL[slider.type]
+              && (sq.type === slider.type || isSquareDefendedBy(board, targetSq, sq.color))) break;
+            if (chess.attackers(m.to, sq.color).includes(targetSq)) {
+              const escape = chess.moves({ square: targetSq, verbose: true }).find((move) => move.to === m.to);
+              // A more valuable target cannot safely escape by capturing a defended blocker.
+              if (escape && (VAL[escape.piece] <= VAL[m.piece] || isUndefendedCapture(chess, escape))) break;
             }
+            return { kind: 'attack', target: NAMES[sq.type], targetSq, sliderSq };
           }
         }
         break;
@@ -279,7 +288,7 @@ export function detectDiscoveredAttack(fen, uci) {
 }
 
 /** Detect if `uci` on `fen` captures a free/undefended piece (or higher-value piece with lower-value). */
-export function detectFreeCapture(fen, uci, { includePawns = false } = {}) {
+export function detectFreeCapture(fen, uci, { includePawns = false, allowTrade = true } = {}) {
   if (!fen || !uci) return null;
   try {
     const chess = new Chess(fen);
@@ -288,7 +297,7 @@ export function detectFreeCapture(fen, uci, { includePawns = false } = {}) {
     if (!includePawns && m.captured === 'p') return null;
     const recaptures = chess.moves({ verbose: true }).filter((x) => x.to === m.to && x.captured);
     if (recaptures.length === 0) return NAMES[m.captured];
-    if (VAL[m.captured] > VAL[m.piece]) return NAMES[m.captured];
+    if (allowTrade && VAL[m.captured] > VAL[m.piece]) return NAMES[m.captured];
     return null;
   } catch { return null; }
 }
@@ -510,35 +519,49 @@ function describeMaterialSwing(beforeLoser, afterLoser, beforeWinner, afterWinne
     return 'the exchange';
   }
   const minNetFor = { q: 7, r: 4, b: 1, n: 1, p: 1 };
+  const lostMinor = netLost('b') + netLost('n') > 0;
   for (const t of ['q', 'r', 'b', 'n', 'p']) {
+    if ((t === 'b' || t === 'n') && !lostMinor) continue;
     if (netLost(t) > 0 && netSwing >= minNetFor[t]) return `a ${NAMES[t]}`;
   }
   return 'material';
 }
 
-function pvNetMaterialChange(fenStart, pv, forColor) {
+function pvNetMaterialChange(fenStart, pv, forColor, { targetSq, sliderSq, fenBefore = fenStart } = {}) {
   if (!fenStart || !pv?.length) return null;
   const oppColor = forColor === 'w' ? 'b' : 'w';
   try {
     const chess = new Chess(fenStart);
     let lastQuietFen = fenStart;
+    let targetPresent = Boolean(targetSq);
+    let sliderPresent = Boolean(sliderSq);
+    let targetCaptured = false;
+    let settledTargetCapture = false;
     const moves = pv.slice(0, MATERIAL.plies);
     for (let k = 0; k < moves.length; k++) {
       const m = chess.move(toMoveObj(moves[k]));
       if (!m) break;
-      if (k === 0 && !m.captured && !chess.inCheck()) return null;
+      if (k === 0 && !m.captured && !chess.inCheck() && !targetSq) return null;
+      if (targetPresent && (m.from === targetSq || m.to === targetSq)) {
+        targetCaptured = sliderPresent && m.from === sliderSq && m.to === targetSq && Boolean(m.captured);
+        targetPresent = false;
+      }
+      if (m.from === sliderSq || m.to === sliderSq) sliderPresent = false;
       const next = moves[k + 1];
       const nextIsCapture = Boolean(next && chess.get(next.slice(2, 4)));
       const pendingRecapture = !next && Boolean(m.captured) &&
         chess.moves({ verbose: true }).some((x) => x.to === m.to && x.captured);
-      if (!nextIsCapture && !pendingRecapture) lastQuietFen = chess.fen();
+      if (!nextIsCapture && !pendingRecapture) {
+        lastQuietFen = chess.fen();
+        settledTargetCapture = targetCaptured;
+      }
     }
-    const bMe = countPieces(fenStart, forColor);
+    const bMe = countPieces(fenBefore, forColor);
     const aMe = countPieces(lastQuietFen, forColor);
-    const bOpp = countPieces(fenStart, oppColor);
+    const bOpp = countPieces(fenBefore, oppColor);
     const aOpp = countPieces(lastQuietFen, oppColor);
     const netDelta = (matScore(aMe) - matScore(aOpp)) - (matScore(bMe) - matScore(bOpp));
-    return { netDelta, bMe, aMe, bOpp, aOpp };
+    return { netDelta, bMe, aMe, bOpp, aOpp, settledTargetCapture };
   } catch { return null; }
 }
 
@@ -789,7 +812,7 @@ function detectSavesPiece(fenBefore, uci) {
 }
 
 /** Detect if `uci` defends a friendly non-pawn piece that was hanging before the move. */
-function detectDefendsPiece(fenBefore, uci) {
+function detectDefendsPiece(fenBefore, uci, { pawnOnly = false } = {}) {
   if (!fenBefore || !uci) return null;
   try {
     const before = new Chess(fenBefore);
@@ -804,12 +827,14 @@ function detectDefendsPiece(fenBefore, uci) {
     for (let r = 0; r < 8; r++) {
       for (let f = 0; f < 8; f++) {
         const sq = board[r][f];
-        if (!sq || sq.color !== turn || sq.type === 'p' || sq.type === 'k') continue;
+        if (!sq || sq.color !== turn || sq.type === 'k' || (sq.type === 'p') !== pawnOnly) continue;
         const name = sqName(f, r);
         if (name === m.from) continue;
         if (isSquareDefendedBy(board, name, opp)
           && !isSquareDefendedBy(board, name, turn)
-          && isSquareDefendedBy(afterBoard, name, turn)) {
+          && isSquareDefendedBy(afterBoard, name, turn)
+          && isSquareDefendedBy(afterBoard, name, opp)
+          && (!pawnOnly || !isHangingAfter(after, name))) {
           return NAMES[sq.type];
         }
       }
@@ -1293,7 +1318,7 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
 }
 
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
-function explainMissedTactic(fenBefore, uci, bestUci, bestScore, bestPv, me) {
+function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, replyUci, replyPv, me }) {
   if (bestScore && 'mate' in bestScore && bestScore.mate > 0) {
     return 'This misses forced checkmate.';
   }
@@ -1302,9 +1327,28 @@ function explainMissedTactic(fenBefore, uci, bestUci, bestScore, bestPv, me) {
   if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
   const ps = detectPinOrSkewer(fenBefore, bestUci);
   if (ps) return `This misses a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
-  const disc = detectDiscoveredAttack(fenBefore, bestUci);
-  if (disc) return disc.kind === 'check' ? 'This misses a discovered check.' : `This misses a discovered attack on the ${disc.target}.`;
-  const free = detectFreeCapture(fenBefore, bestUci, { includePawns: true });
+  const disc = detectedDiscovery(fenBefore, bestUci);
+  if (disc?.kind === 'check') return 'This misses a discovered check.';
+  const playedDiscovery = disc ? detectedDiscovery(fenBefore, uci) : null;
+  const repeatsDiscovery = disc && playedDiscovery?.targetSq === disc.targetSq
+    && playedDiscovery.sliderSq === disc.sliderSq;
+  if (disc) {
+    if (bestPv?.[0] === bestUci) {
+      const discovery = { targetSq: disc.targetSq, sliderSq: disc.sliderSq, fenBefore };
+      const bestLine = pvNetMaterialChange(fenBefore, bestPv, me, discovery);
+      if (bestLine?.settledTargetCapture && bestLine.netDelta > 0) {
+        const playedLine = repeatsDiscovery && replyUci && replyPv?.[0] === replyUci
+          ? pvNetMaterialChange(fenAfter, replyPv, me, discovery)
+          : null;
+        // Both moves can uncover the same attack but only one can win the target.
+        if (!repeatsDiscovery || (playedLine && (!playedLine.settledTargetCapture || playedLine.netDelta <= 0))) {
+          return `This misses an opportunity to win a ${disc.target} through a discovered attack.`;
+        }
+      }
+    }
+    if (!repeatsDiscovery) return `This misses a discovered attack on the ${disc.target}.`;
+  }
+  const free = detectFreeCapture(fenBefore, bestUci, { includePawns: true, allowTrade: false });
   if (free) return `This misses a free ${free}.`;
   const trapped = detectTrappedPiece(fenBefore, bestUci);
   if (trapped) return `This misses a chance to trap the ${trapped}.`;
@@ -1339,7 +1383,7 @@ function outcomeFallback(label, isPunish, bestScore, playedScore) {
       if (bestCp >= 150 && playedCp < 80) return 'This gives away the advantage.';
       if (bestCp >= -80 && playedCp <= -200) return 'This gives the opponent a winning edge.';
     }
-    return isPunish ? 'This allows a strong reply.' : 'A more active move was available.';
+    return isPunish ? 'This allows a strong reply.' : 'A more accurate move was available.';
   }
   return 'A slightly more accurate move was available.';
 }
@@ -1455,7 +1499,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
       return 'A clean recapture.';
     }
-    const free = detectFreeCapture(fenBefore, uci);
+    const free = detectFreeCapture(fenBefore, uci, { allowTrade: false });
     if (free) return `This captures a free ${free}.`;
     const fork = detectFork(fenBefore, uci);
     if (fork) return `This forks ${formatForkTargets(fork.pieces)}.`;
@@ -1474,6 +1518,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (saved) return `This moves the ${saved} to safety.`;
     const defended = detectDefendsPiece(fenBefore, uci);
     if (defended) return `This defends the attacked ${defended}.`;
+    if (detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'This defends the attacked pawn.';
     if (m.piece === 'p' && !m.captured && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       return 'This pushes the passed pawn.';
     }
@@ -1511,15 +1556,57 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     const attTarget = detectPieceAttack(fenBefore, uci);
     if (attTarget) return `This attacks the ${attTarget}.`;
-    const freePawn = detectFreeCapture(fenBefore, uci, { includePawns: true });
+    const freePawn = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
     if (freePawn === 'pawn') return 'This captures a free pawn.';
     const addedAtt = detectAddsAttacker(fenBefore, uci);
     if (addedAtt) return `This adds an attacker on the ${addedAtt}.`;
-    if (pieceMobilityGain(fenBefore, uci) >= 3) {
+    if (safe && pieceMobilityGain(fenBefore, uci) >= 3) {
       return `This moves the ${NAMES[m.piece]} to a more active square.`;
     }
     return '';
   } catch { return ''; }
+}
+
+function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me }) {
+  if (!fenBefore || !uci) return '';
+  if (detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'This defends the attacked pawn.';
+  try {
+    const chess = new Chess(fenBefore);
+    const before = chess.board();
+    const move = chess.move(toMoveObj(uci));
+    if (!move.captured) {
+      const pressure = detectAddsAttacker(fenBefore, uci);
+      return pressure ? `This adds an attacker on the ${pressure}.` : '';
+    }
+    const file = (sq) => sq.charCodeAt(0) - 97;
+    const rank = (sq) => 8 - Number(sq[1]);
+    if (move.piece === 'p' && !move.promotion
+      && !isPassedPawn(before, file(move.from), rank(move.from), me)
+      && isPassedPawn(chess.board(), file(move.to), rank(move.to), me)
+      && !isHangingAfter(chess, move.to)) return 'This creates a passed pawn.';
+    const pv = bestUci === uci && bestPv?.[0] === uci ? bestPv
+      : replyUci && replyPv?.[0] === replyUci ? [uci, ...replyPv] : null;
+    if (!pv || pv.length < 3) return '';
+    const material = pvNetMaterialChange(fenBefore, pv, me);
+    if (material?.netDelta > 0 && pv[1].slice(2, 4) === move.to) {
+      const captured = move.captured;
+      return `Capturing that ${NAMES[captured]} wins material after the follow-up trades.`;
+    }
+    if (material?.netDelta === 0 && pv[1].slice(2, 4) === move.to
+      && VAL[move.captured] === VAL[move.piece]) return 'This is an equal trade.';
+  } catch {}
+  return '';
+}
+
+function addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore }) {
+  if (!bestUci || !uci || uci.slice(2, 4) === bestUci.slice(2, 4)) return primary;
+  if (bestScore?.mate > 0) return primary + ' This misses an opportunity to force eventual checkmate.';
+  const free = detectFreeCapture(fenBefore, bestUci, { includePawns: true, allowTrade: false });
+  if (!free) return primary;
+  const playedFree = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
+  const pieceType = (name) => Object.keys(NAMES).find((type) => NAMES[type] === name);
+  if (playedFree && VAL[pieceType(playedFree)] >= VAL[pieceType(free)]) return primary;
+  return primary + ' This misses an opportunity to capture a free ' + free + '.';
 }
 
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
@@ -1542,6 +1629,9 @@ export function explainMove({
     if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
       return 'Brilliant sacrifice forcing checkmate!';
     }
+    const checkResponse = classifyCheckResponse(fenBefore, uci);
+    if (checkResponse === 'block') return 'This blocks the check.';
+    if (checkResponse === 'capture') return 'This captures the checking piece.';
     const ignored = detectIgnoredThreat(fenBefore, uci, me);
     if (ignored) return `Brilliant! Ignoring the threat on the ${ignored}!`;
     if (fenBefore && uci) {
@@ -1577,7 +1667,7 @@ export function explainMove({
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';
     if (chkResp === 'block') return 'Only move! Blocks the check.';
     if (chkResp === 'evade') return 'Only move! Evades the check.';
-    const freeGreat = detectFreeCapture(fenBefore, uci, { includePawns: true });
+    const freeGreat = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
     if (freeGreat) return `This captures a free ${freeGreat}.`;
     const saved = detectSavesPiece(fenBefore, uci);
     if (saved) return `This saves the ${saved}.`;
@@ -1592,6 +1682,8 @@ export function explainMove({
         }
       } catch {}
     }
+    const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me });
+    if (followUp) return followUp;
     if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';
     return 'Only move that holds the position.';
   }
@@ -1599,18 +1691,30 @@ export function explainMove({
   // Red/Blue arrow: Blunder or tactical Mistake -> explain `replyUci`
   const isPunish = label === 'blunder' || (label === 'mistake' && tacticalError);
   if (isPunish) {
+    const explainAlso = (primary) => addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore });
     if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
-      if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return 'This allows a back-rank checkmate.';
-      return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
+      if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return explainAlso('This allows a back-rank checkmate.');
+      return explainAlso(
+        replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`,
+      );
     }
     if (replyUci) {
       const fork = detectFork(fenAfter, replyUci);
-      if (fork) return `This allows a fork on ${formatForkTargets(fork.pieces)}.`;
+      if (fork) return explainAlso(`This allows a fork on ${formatForkTargets(fork.pieces)}.`);
       const ps = detectPinOrSkewer(fenAfter, replyUci);
       if (ps) return `This allows a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
-      const disc = detectDiscoveredAttack(fenAfter, replyUci);
-      if (disc) return disc.kind === 'check' ? 'This allows a discovered check.' : `This allows a discovered attack on the ${disc.target}.`;
-      const free = detectFreeCapture(fenAfter, replyUci);
+      const disc = detectedDiscovery(fenAfter, replyUci);
+      if (disc?.kind === 'check') return 'This allows a discovered check.';
+      if (disc) {
+        const opponent = me === 'w' ? 'b' : 'w';
+        const line = replyPv?.[0] === replyUci
+          ? pvNetMaterialChange(fenAfter, replyPv, opponent, { targetSq: disc.targetSq, sliderSq: disc.sliderSq, fenBefore })
+          : null;
+        return line?.settledTargetCapture && line.netDelta > 0
+          ? `This allows the opponent to win a ${disc.target} through a discovered attack.`
+          : `This allows a discovered attack on the ${disc.target}.`;
+      }
+      const free = detectFreeCapture(fenAfter, replyUci, { allowTrade: false });
       if (free) {
         // Don't call an equal/favorable trade recapture "leaves X hanging" (e.g. Bxe2+ Nxe2)
         const played = fenBefore && uci ? (() => { try { return new Chess(fenBefore).move(toMoveObj(uci)); } catch { return null; } })() : null;
@@ -1619,14 +1723,14 @@ export function explainMove({
           const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
           if (abandoned) return `Moving the ${abandoned} leaves the ${free} undefended.`;
           if (detectIgnoredHangingPiece(fenBefore, uci, replyUci, me)) return `This ignores the threat on the ${free}.`;
-          return `This leaves a ${free} hanging.`;
+          return explainAlso(`This leaves a ${free} hanging.`);
         }
       }
       const trapped = detectTrappedPiece(fenAfter, replyUci);
       if (trapped) return `This allows the ${trapped} to be trapped.`;
+      const lost = replyPv?.[0] === replyUci ? detectLostPieceInPv(fenBefore, fenAfter, replyPv, me) : null;
+      if (lost) return explainAlso(`This loses ${lost}.`);
       if (detectMateThreat(fenAfter, replyUci)) return 'This allows a checkmate threat.';
-      const lost = detectLostPieceInPv(fenBefore, fenAfter, replyPv, me);
-      if (lost) return `This gives away ${lost}.`;
       const replyAct = explainReplyAction(fenBefore, fenAfter, uci, replyUci, me);
       if (replyAct) return replyAct;
       return outcomeFallback(label, true, bestScore, playedScore);
@@ -1650,12 +1754,14 @@ export function explainMove({
         }
       } catch {}
     }
-    const tactic = explainMissedTactic(fenBefore, uci, bestUci, bestScore, bestPv, me);
+    const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, replyUci, replyPv, me });
     if (tactic) return tactic;
     const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured);
     if (action) return action;
     const proph = detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci);
     if (proph) return proph;
+    if (detectDefendsPiece(fenBefore, bestUci, { pawnOnly: true })
+      && !detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'The better move was to defend a pawn that was under attack.';
     if (replyUci && detectFreeCapture(fenAfter, replyUci, { includePawns: true }) === 'pawn') {
       const played = fenBefore && uci ? (() => { try { return new Chess(fenBefore).move(toMoveObj(uci)); } catch { return null; } })() : null;
       const isPawnTradeRecap = Boolean(played?.captured && replyUci.slice(2, 4) === played.to);

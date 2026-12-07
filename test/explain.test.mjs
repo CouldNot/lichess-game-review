@@ -114,7 +114,7 @@ test('explainMove avoids false material or ply-3 pin claims on real regression p
       fenBefore: qb7Before, fenAfter: qb7After, replyUci: 'd2c4',
       replyPv: ['d2c4', 'f6d5', 'e2f3'],
     }),
-    'This gives away a pawn.',
+    'This loses a pawn.',
   );
   // 24...a4 in LC4zNBOG: 25.Na5 is quiet; Black voluntarily plays 25...Bf8 26.Bxb8 in the 200k-node PV
   const a4Before = '1nr3k1/3qbpp1/5np1/pp6/3P1B2/1NP2B1P/P2Q1PP1/1R2R1K1 b - - 1 24';
@@ -407,7 +407,7 @@ test('explainMove v40 LLM-loop regressions (quiet-attack PV loss, passed-pawn ca
       fenBefore: qa4Before, fenAfter: qa4After,
       replyUci: 'b7b5', replyPv: ['b7b5', 'c3b5', 'a6b5', 'a4b5'],
     }),
-    'This gives away a knight.',
+    'This loses a knight.',
   );
 
   // Pawn capture (cxd4) must NOT say "This pushes the passed pawn."
@@ -429,4 +429,74 @@ test('explainMove v40 LLM-loop regressions (quiet-attack PV loss, passed-pawn ca
     }),
     'This captures a free pawn.',
   );
+});
+
+
+test('a discovered attack remains when the valuable target cannot capture the blocker safely', () => {
+  const before = 'rnb1k2r/pp1p1ppp/2p1pn2/q7/1bPP4/P1N2N2/1P1BPPPP/R2QKB1R b KQkq - 2 6';
+  const after = 'rnb1k2r/pp1p1ppp/2pbpn2/q7/2PP4/P1N2N2/1P1BPPPP/R2QKB1R w KQkq - 3 7';
+  assert.deepEqual(detectDiscoveredAttack(after, 'c3b5'), { kind: 'attack', target: 'queen' });
+  assert.equal(detectDiscoveredAttack(after.replace('/2PP4/', '/3P4/'), 'c3b5'), null);
+  const move = {
+    label: 'blunder', san: 'Bd6', uci: 'b4d6', color: 'black',
+    fenBefore: before, fenAfter: after, replyUci: 'c3b5',
+  };
+  assert.equal(explainMove({ ...move, replyPv: ['c3b5', 'c6b5', 'd2a5', 'b8c6'] }),
+    'This allows the opponent to win a queen through a discovered attack.');
+  assert.equal(explainMove({ ...move, replyPv: ['c3b5'] }),
+    'This allows a discovered attack on the queen.');
+  assert.equal(explainMove({ ...move, replyPv: ['c3a4'] }),
+    'This allows a discovered attack on the queen.');
+  const miss = {
+    label: 'miss', san: 'Ne4', uci: 'c3e4', color: 'white',
+    fenBefore: after, bestUci: 'c3b5', bestPv: ['c3b5', 'c6b5', 'd2a5', 'b8c6'],
+    fenAfter: 'rnb1k2r/pp1p1ppp/2pbpn2/q7/2PPN3/P4N2/1P1BPPPP/R2QKB1R b KQkq - 4 7',
+    replyUci: 'a5c7', replyPv: ['a5c7', 'e4f6', 'g7f6', 'e2e4'],
+  };
+  assert.equal(explainMove(miss),
+    'This misses an opportunity to win a queen through a discovered attack.');
+  assert.doesNotMatch(explainMove({ ...miss, bestPv: ['c3b5', 'a5b5', 'c4b5'] }),
+    /misses? .*discovered attack/);
+});
+
+
+test('an inaccuracy does not miss a discovery already made by the played move', () => {
+  const move = {
+    label: 'inaccuracy', san: 'Nh5', uci: 'f6h5', color: 'black',
+    fenBefore: '5r1r/pppq2k1/2nb1np1/6B1/8/2PB1Q2/PP3PPP/RN2K2R b KQ - 4 16',
+    bestUci: 'f6g4', bestPv: ['f6g4', 'f3d5', 'f8e8', 'd3e4'],
+  };
+  assert.deepEqual(detectDiscoveredAttack(move.fenBefore, move.uci), { kind: 'attack', target: 'queen' });
+  assert.deepEqual(detectDiscoveredAttack(move.fenBefore, move.bestUci), { kind: 'attack', target: 'queen' });
+  assert.doesNotMatch(explainMove(move), /misses? .*discovered attack/);
+});
+
+
+test('coaching distinguishes taking a free piece from a favorable trade', () => {
+  const args = { label: 'miss', color: 'white', bestUci: 'a2b3' };
+  const free = '4k3/8/8/8/8/1q6/P1P5/4K3 w - - 0 1';
+  const defended = '4k3/8/8/8/2p5/1q6/P1P5/4K3 w - - 0 1';
+  assert.equal(explainMove({ ...args, fenBefore: free }), 'This misses a free queen.');
+  assert.doesNotMatch(explainMove({ ...args, fenBefore: defended }), /free queen/);
+});
+
+
+test('the arrow consequence leads when a blunder also misses a free capture', () => {
+  const fenBefore = '6k1/8/8/8/4r3/8/4Pp2/4R1K1 w - - 0 1';
+  const fenAfter = '6k1/8/8/8/4r3/8/4Pp1K/4R3 b - - 1 1';
+  const move = { label: 'blunder', san: 'Kh2', uci: 'g1h2', color: 'white', fenBefore, fenAfter,
+    bestUci: 'g1f2', replyUci: 'e4e2', replyScore: { mate: 2 } };
+  assert.equal(explainMove(move),
+    'This allows checkmate in 2. This misses an opportunity to capture a free pawn.');
+  assert.equal(explainMove({ ...move, bestUci: 'g1h2' }), 'This allows checkmate in 2.');
+});
+
+test('a great capture describes the resulting material only when the line settles the exchange', () => {
+  const fenBefore = 'r1b1k1nr/pp1pppbp/1qn3p1/1Bp5/3PP3/N1P2N2/PP3PPP/R1BQK2R b KQkq - 2 6';
+  const move = {
+    label: 'great', color: 'black', san: 'cxd4', uci: 'c5d4', fenBefore, bestUci: 'c5d4', prevLabel: 'mistake',
+  };
+  assert.equal(explainMove({ ...move, bestPv: ['c5d4', 'c3d4', 'c6d4', 'c1e3', 'd4f3'] }),
+    'Capturing that pawn wins material after the follow-up trades.');
+  assert.equal(explainMove({ ...move, bestPv: ['c5d4', 'c3d4'] }), 'This punishes the mistake.');
 });
