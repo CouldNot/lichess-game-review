@@ -120,30 +120,93 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
+  function detectLightTheme() {
+    if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
+    if (document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')
+      || document.documentElement.classList.contains('transp') || document.body.classList.contains('transp')) return false;
+    const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+    return m && m.length >= 3 ? (0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2]) > 140 : false;
+  }
+
   function showPill() {
+    if (document.getElementById('lgr-entry-host')) return;
+    const sidebar = document.querySelector('.analyse__tools, .round__app__table');
+    const isLight = detectLightTheme();
     const host = document.createElement('div');
+    host.id = 'lgr-entry-host';
+    const root = host.attachShadow({ mode: 'open' });
+    if (sidebar) {
+      root.innerHTML = `<style>
+        :host { all: initial; display: block; width: 100%; flex: 0 0 auto; box-sizing: border-box;
+          padding: 8px 10px; background: ${isLight ? '#f0eeec' : '#1f1d1a'};
+          border-bottom: 1px solid ${isLight ? '#dcd9d5' : '#35322e'}; }
+        button { width: 100%; height: 36px; display: flex; align-items: center; justify-content: center; gap: 7px;
+          border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #fff;
+          font: 600 13px/1 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
+          box-shadow: 0 2px 5px rgba(0,0,0,${isLight ? '.18' : '.38'}), inset 0 1px 0 rgba(255,255,255,.16), inset 0 -2px 0 rgba(0,0,0,.22);
+          transition: background .12s, transform .06s; }
+        button:hover { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
+        button:active { transform: translateY(1px); }
+      </style><button type="button"><span>★</span><span>Game Review</span></button>`;
+      sidebar.prepend(host);
+    } else {
+      root.innerHTML = `<style>
+        button { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; border: 0; border-radius: 6px;
+          padding: 10px 16px; font: 700 13px/1 "Noto Sans", system-ui, sans-serif; color: #fff;
+          background: linear-gradient(to bottom, #4e9235 0%, #3c7726 100%);
+          box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: pointer; }
+        button:hover { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
+      </style><button type="button">★ Game Review</button>`;
+      document.body.append(host);
+    }
+    root.querySelector('button').addEventListener('click', () => {
+      host.remove();
+      // On the Analysis Board, open Game Review directly (with Summary tab) instead of an intermediate popup.
+      startReview(false, { autoOpenReview: isAnalysisPage() });
+    });
+  }
+
+  function createInlineLoader() {
+    const sidebar = document.querySelector('.analyse__tools, .round__app__table');
+    if (!sidebar) return null;
+    const isLight = detectLightTheme();
+    const host = document.createElement('div');
+    host.id = 'lgr-loading-host';
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>
-      button { position: fixed; right: 20px; bottom: 20px; z-index: 2147483000; border: 0; border-radius: 999px;
-        padding: 10px 16px; font: 600 14px/1 system-ui, sans-serif; color: #fff; background: #3f7a2b;
-        box-shadow: 0 4px 14px rgba(0,0,0,.35); cursor: pointer; }
-      button:hover { background: #4a8d33; }
-    </style><button type="button">★ Game summary</button>`;
-    root.querySelector('button').addEventListener('click', () => { host.remove(); startReview(false); });
-    document.body.append(host);
+      :host { all: initial; display: block; width: 100%; flex: 0 0 auto; box-sizing: border-box;
+        padding: 10px 12px; background: ${isLight ? '#f0eeec' : '#1f1d1a'};
+        border-bottom: 1px solid ${isLight ? '#dcd9d5' : '#35322e'};
+        color: ${isLight ? '#474440' : '#c7c5c1'}; font: 700 12px/1.3 "Noto Sans", system-ui, sans-serif; }
+      .row { display: flex; justify-content: space-between; margin-bottom: 6px; }
+      .bar { height: 5px; border-radius: 3px; background: ${isLight ? '#dcd9d5' : '#3a3835'}; overflow: hidden; }
+      .fill { height: 100%; width: 0; background: #5fae3e; transition: width .15s linear; }
+    </style><div class="row"><span>★ Reviewing game…</span><span class="pct"></span></div><div class="bar"><div class="fill"></div></div>`;
+    sidebar.prepend(host);
+    return {
+      setProgress(done, total) {
+        const pct = total ? Math.round((100 * done) / total) : 0;
+        root.querySelector('.fill').style.width = `${pct}%`;
+        root.querySelector('.pct').textContent = total ? `${pct}%` : '';
+      },
+      remove() { host.remove(); },
+    };
   }
 
   function startReview(justEnded, { autoOpenReview = false } = {}) {
     const card = autoOpenReview ? null : createCard();
+    const loader = autoOpenReview ? createInlineLoader() : null;
     let autoMeta = null;
     const p = connect();
     const onMessage = (msg) => {
       log('message', msg.type, msg.type === 'progress' ? `${msg.done}/${msg.total}` : (msg.reason ?? msg.detail ?? ''));
-      if (msg.type === 'ineligible') { card?.remove(); if (!justEnded) showPill(); }
+      if (msg.type === 'ineligible') { card?.remove(); loader?.remove(); if (!justEnded) showPill(); }
       else if (msg.type === 'meta') { autoMeta = msg.meta; card?.setMeta(msg.meta); }
-      else if (msg.type === 'progress') card?.setProgress(msg.done, msg.total);
+      else if (msg.type === 'progress') { card?.setProgress(msg.done, msg.total); loader?.setProgress(msg.done, msg.total); }
       else if (msg.type === 'result') {
         p.onMessage.removeListener(onMessage);
+        loader?.remove();
         if (autoOpenReview && typeof window.__lgrOpenReview === 'function') {
           window.__lgrOpenReview({ review: msg.review, meta: autoMeta, onClose: () => showPill() });
         } else {
@@ -152,6 +215,7 @@
       }
       else if (msg.type === 'error') {
         console.warn('[lichess-game-review]', msg.reason, msg.detail ?? '');
+        loader?.remove();
         if (card) card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected);
         else showPill();
         p.onMessage.removeListener(onMessage);
@@ -166,13 +230,7 @@
     const host = document.createElement('div');
     host.id = 'lgr-card-host';
     const root = host.attachShadow({ mode: 'open' });
-    const isLight = (() => {
-      if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
-      if (document.documentElement.classList.contains('dark') || document.body.classList.contains('dark')
-        || document.documentElement.classList.contains('transp') || document.body.classList.contains('transp')) return false;
-      const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
-      return m && m.length >= 3 ? (0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2]) > 140 : false;
-    })();
+    const isLight = detectLightTheme();
     root.innerHTML = `<style>${CSS_TEXT}</style>
       <div class="card${isLight ? ' light' : ''}" role="dialog" aria-label="Game summary" hidden>
         <button class="close" type="button" aria-label="Close">×</button>

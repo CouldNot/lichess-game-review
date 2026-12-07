@@ -24,7 +24,7 @@
     blue:   '#4b8fd6',
     orange: '#e58f2a',
   };
-  const SUMMARY_CATS = ['brilliant', 'great', 'best', 'miss', 'blunder'];
+  const TABLE_ORDER = ['brilliant', 'great', 'book', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
 
   function arrowForPly(p, viewerColor) {
     if (!p) return null;
@@ -183,6 +183,15 @@
       .cg-wrap svg.cg-shapes {
         opacity: 0 !important;
       }
+      .lgr-summary-mode > :not(#lgr-review-bar-host) {
+        display: none !important;
+      }
+      .lgr-summary-mode > #lgr-review-bar-host {
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        display: flex !important;
+        flex-direction: column !important;
+      }
     `;
     document.head.append(inlineStyle);
 
@@ -261,24 +270,70 @@
     panelHost.id = 'lgr-review-bar-host';
     const docked = Boolean(sidebar);
     const root = panelHost.attachShadow({ mode: 'open' });
+
+    const wName = meta?.white?.name || 'White';
+    const bName = meta?.black?.name || 'Black';
+    const wAcc = review.summary?.white?.accuracy;
+    const bAcc = review.summary?.black?.accuracy;
+    const wCounts = review.summary?.white?.counts || {};
+    const bCounts = review.summary?.black?.counts || {};
+
+    const tableRowsHtml = TABLE_ORDER.map((cat) => {
+      const info = META_LABELS[cat];
+      const wc = wCounts[cat] || 0;
+      const bc = bCounts[cat] || 0;
+      const iconHtml = info.svg || info.glyph;
+      const wide = !info.svg && info.glyph.length > 1 ? ' wide' : '';
+      return `<div class="trow">
+        <span class="tlabel">${info.name}</span>
+        <span class="tval" style="color:${info.color}">${wc}</span>
+        <span class="ticon${wide}" style="background:${info.color}">${iconHtml}</span>
+        <span class="tval" style="color:${info.color}">${bc}</span>
+      </div>`;
+    }).join('');
+
     root.innerHTML = `<style>${BAR_CSS}</style>
       <section class="bar ${docked ? 'docked' : 'floating'}${isLight ? ' light' : ''}" aria-label="Game Review">
         <header class="head">
-          <div class="head-title"><span class="star">★</span> Game Review</div>
+          <div class="head-title"><span class="star">★</span> Review</div>
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-tab="summary" type="button" role="tab" aria-selected="true">Summary</button>
+            <button class="tab" data-tab="review" type="button" role="tab" aria-selected="false">Moves</button>
+          </div>
           <button class="close" type="button" title="Close Game Review (Esc)">×</button>
         </header>
-        <div class="coach">
-          <span class="coach-icon">★</span>
-          <span class="coach-move">Start</span>
-          <span class="eval-pill">0.00</span>
+        <div class="summary-view">
+          <div class="sum-graph-slot"></div>
+          <div class="players-grid">
+            <span class="pg-label">Accuracy</span>
+            <div class="player-col">
+              <span class="pname" title="${wName}">${wName}</span>
+              <span class="acc-box white">${wAcc != null ? wAcc.toFixed(1) : '—'}</span>
+            </div>
+            <div class="player-col">
+              <span class="pname" title="${bName}">${bName}</span>
+              <span class="acc-box black">${bAcc != null ? bAcc.toFixed(1) : '—'}</span>
+            </div>
+          </div>
+          <div class="count-table">${tableRowsHtml}</div>
+          <div class="sum-foot">
+            <button class="btn key-next start-review" type="button">Start Review →</button>
+          </div>
         </div>
-        <div class="controls">
-          <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
-          </button>
-          <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
-          </button>
+        <div class="review-view" hidden>
+          <div class="coach">
+            <span class="coach-icon">★</span>
+            <span class="coach-move">Start</span>
+            <span class="eval-pill">0.00</span>
+          </div>
+          <div class="controls">
+            <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+            </button>
+            <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+            </button>
+          </div>
         </div>
       </section>`;
     if (sidebar) sidebar.prepend(panelHost);
@@ -445,9 +500,47 @@
       tipEl.hidden = true;
     });
 
+    // Mini preview eval graph inside the Summary tab (clicking jumps straight into Moves tab at that ply)
+    const sumGraphSlot = root.querySelector('.sum-graph-slot');
+    if (sumGraphSlot) {
+      sumGraphSlot.innerHTML = `<div class="sum-gwrap" title="Click anywhere to jump to that move">
+        <svg viewBox="0 0 ${GW} ${GH}" preserveAspectRatio="none">
+          <rect x="0" y="0" width="${GW}" height="${GH}" fill="#464442" />
+          <polygon points="${polyPts}" fill="#ffffff" />
+          <line x1="0" y1="${GH / 2}" x2="${GW}" y2="${GH / 2}" stroke="#c0bfbd" stroke-width="1.2" />
+          ${keyDotsSvg}
+        </svg>
+      </div>`;
+      sumGraphSlot.querySelector('.sum-gwrap').addEventListener('click', (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        const ply = r.width && plies.length ? Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * plies.length) : 0;
+        setTab('review');
+        goToPly(ply, true);
+      });
+    }
+
     const $ = (s) => root.querySelector(s);
 
     const myColor = meta?.color || 'white';
+    let activeTab = 'summary';
+
+    function setTab(tab) {
+      activeTab = tab;
+      const isSum = tab === 'summary';
+      $('.summary-view').hidden = !isSum;
+      $('.review-view').hidden = isSum;
+      root.querySelectorAll('.tab').forEach((btn) => {
+        const on = btn.dataset.tab === tab;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', String(on));
+      });
+      if (sidebar) sidebar.classList.toggle('lgr-summary-mode', isSum);
+      if (!isSum) {
+        decorateLichessMoves();
+        syncBoardOverlay();
+        syncGraph();
+      }
+    }
 
     function syncBoardOverlay() {
       const board = document.querySelector('cg-board');
@@ -521,6 +614,7 @@
         coachIcon.style.background = '#3f7a2b';
         coachMove.textContent = 'Start';
         coachMove.style.color = isLight ? '#33302d' : '#e8e6e3';
+        evalPill.hidden = false;
         evalPill.textContent = '+0.2';
       } else {
         const info = META_LABELS[p.label] || META_LABELS.best;
@@ -529,13 +623,15 @@
         coachIcon.style.background = info.color;
         coachMove.textContent = info.name;
         coachMove.style.color = info.color;
-        evalPill.textContent = formatEval(p.evalAfter) || '—';
+        const ev = formatEval(p.evalAfter);
+        evalPill.hidden = !ev;
+        if (ev) evalPill.textContent = ev;
       }
 
       const nextKey = keyIndices.find((k) => k > currentPly);
       const prevKey = [...keyIndices].reverse().find((k) => k < currentPly);
-      $('.key-prev').disabled = isAnimating || prevKey == null;
-      $('.key-next').disabled = isAnimating || nextKey == null;
+      $('.review-view .key-prev').disabled = isAnimating || prevKey == null;
+      $('.review-view .key-next').disabled = isAnimating || nextKey == null;
 
       decorateLichessMoves();
       syncBoardOverlay();
@@ -607,8 +703,13 @@
     }
 
     $('.close').addEventListener('click', () => destroy());
-    $('.key-next').addEventListener('click', nextKeyMoment);
-    $('.key-prev').addEventListener('click', prevKeyMoment);
+    root.querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => setTab(btn.dataset.tab)));
+    $('.start-review').addEventListener('click', () => {
+      setTab('review');
+      goToPly(0, true);
+    });
+    $('.review-view .key-next').addEventListener('click', nextKeyMoment);
+    $('.review-view .key-prev').addEventListener('click', prevKeyMoment);
 
     const onKeyDown = (e) => {
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -656,6 +757,7 @@
       window.removeEventListener('scroll', syncBoardOverlay, true);
       window.removeEventListener('hashchange', syncFromLichess);
       clearLichessMoves();
+      if (sidebar) sidebar.classList.remove('lgr-summary-mode');
       document.documentElement.style.removeProperty('--lgr-move-tint');
       inlineStyle.remove();
       boardHost.remove();
@@ -666,7 +768,8 @@
     }
 
     activeInstance = { destroy };
-    // Start cleanly at ply 0 (beginning of the game)
+    // Open on Summary tab (overview + Accuracy + 10-row table) while positioning board cleanly at ply 0
+    setTab('summary');
     goToPly(0, true);
     setTimeout(() => { if (activeInstance && currentPly === 0 && readLichessActivePly() !== 0) goToPly(0, true); }, 250);
     return activeInstance;
@@ -674,27 +777,57 @@
 
   const BAR_CSS = `
     :host { all: initial; display: block; width: 100%; }
-    .bar { background: #262421; color: #e8e6e3; font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+    .bar { background: #262421; color: #e8e6e3; font: 400 13px/1.35 "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       border-bottom: 1px solid #3a3733; box-sizing: border-box; }
     .bar.docked { width: 100%; border-radius: 4px 4px 0 0; }
     .bar.floating { position: fixed; right: 16px; top: 64px; width: 320px; z-index: 2147483000;
       border-radius: 10px; border: 1px solid #3a3733; box-shadow: 0 12px 32px rgba(0,0,0,.5); overflow: hidden; }
-    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; background: #1f1d1a;
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; background: #1f1d1a;
       border-bottom: 1px solid #35322e; }
-    .head-title { font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .head-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
     .star { color: #5fae3e; }
+    .tabs { display: inline-flex; background: #2d2a26; border-radius: 5px; padding: 2px; gap: 2px; }
+    .tab { border: 0; outline: none; background: transparent; color: #a7a5a1; padding: 5px 11px; border-radius: 4px;
+      font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; letter-spacing: 0.01em; cursor: pointer; }
+    .tab:hover { color: #fff; }
+    .tab.active { background: #3f7a2b; color: #fff; font-weight: 600; }
     .close { border: 0; background: none; color: #9a9894; font-size: 19px; line-height: 1; cursor: pointer; padding: 0 4px; }
     .close:hover { color: #fff; }
+    .summary-view[hidden], .review-view[hidden] { display: none; }
+    .summary-view { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px; gap: 10px; }
+    .sum-gwrap { width: 100%; height: 64px; border-radius: 5px; overflow: hidden; cursor: pointer; flex-shrink: 0; }
+    .sum-gwrap svg { display: block; width: 100%; height: 100%; }
+    .players-grid { display: grid; grid-template-columns: 78px 1fr 1fr; gap: 8px; align-items: end; padding-bottom: 8px;
+      border-bottom: 1px solid #35322e; }
+    .pg-label { font-size: 12px; font-weight: 400; color: #a7a5a1; padding-bottom: 7px; }
+    .player-col { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+    .pname { font-size: 11px; font-weight: 500; color: #c7c5c1; max-width: 100%;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .acc-box { width: 100%; text-align: center; padding: 5px 4px; border-radius: 5px;
+      font-size: 15px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .acc-box.white { background: #ffffff; color: #1f1d1a; }
+    .acc-box.black { background: #1a1816; color: #f0eeeb; border: 1px solid #3d3a36; }
+    .count-table { display: flex; flex-direction: column; gap: 4px; }
+    .trow { display: grid; grid-template-columns: 82px 1fr 26px 1fr; align-items: center; padding: 2px 0; }
+    .tlabel { font-size: 12px; font-weight: 400; color: #d7d5d1; }
+    .tval { text-align: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .ticon { width: 20px; height: 20px; margin: 0 auto; border-radius: 50%; color: #fff;
+      font: 900 12px/1 system-ui, sans-serif; letter-spacing: -0.04em;
+      display: inline-flex; align-items: center; justify-content: center; }
+    .ticon.wide { font-size: 10px; }
+    .sum-foot { margin-top: auto; padding-top: 6px; }
+    .start-review { width: 100%; font-family: inherit; font-size: 13.5px; font-weight: 600; line-height: 1; letter-spacing: 0.01em; }
     .coach { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: #2e2b27; }
     .coach-icon { width: 30px; height: 30px; flex-shrink: 0; border-radius: 50%; color: #fff;
-      font-size: 14px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; }
-    .coach-move { flex: 1; font-size: 16px; font-weight: 800; letter-spacing: -0.01em; }
+      font: 900 14px/1 system-ui, sans-serif; display: inline-flex; align-items: center; justify-content: center; }
+    .coach-move { flex: 1; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
     .eval-pill { padding: 3px 7px; border-radius: 5px; background: #1e1c1a; color: #e8e6e3;
-      font: 700 13px/1.2 "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .eval-pill[hidden] { display: none; }
     .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
     .btn { display: inline-flex; align-items: center; justify-content: center; height: 40px;
-      border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
+      font-family: inherit; border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
       background: linear-gradient(to bottom, #3d3a36 0%, #302d2a 100%);
       box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.08), inset 0 -2px 0 rgba(0,0,0,.28);
       transition: background .12s, transform .06s, box-shadow .12s; }
@@ -708,9 +841,18 @@
     .key-next:hover:not(:disabled) { background: linear-gradient(to bottom, #5aa43e 0%, #44852b 100%); }
     /* Lichess Light theme */
     .bar.light { background: #ffffff; color: #33302d; border-bottom-color: #dcd9d5; }
+    .bar.docked { width: 100%; border-radius: 4px 4px 0 0; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
     .bar.light.floating { border-color: #d4d1cd; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
     .bar.light .head { background: #f0eeec; border-bottom-color: #dcd9d5; }
-    .bar.light .chip { color: #474440; }
+    .bar.light .tabs { background: #e2dfdb; }
+    .bar.light .tab { color: #5c5853; }
+    .bar.light .tab:hover { color: #1f1d1a; }
+    .bar.light .tab.active { background: #44852b; color: #fff; }
+    .bar.light .players-grid { border-bottom-color: #e2dfdb; }
+    .bar.light .pg-label, .bar.light .pname { color: #6e6a64; }
+    .bar.light .acc-box.white { background: #f4f2f0; color: #1f1d1a; border: 1px solid #dcd9d5; }
+    .bar.light .acc-box.black { background: #33302d; color: #ffffff; border: 0; }
+    .bar.light .tlabel { color: #3d3a36; }
     .bar.light .close { color: #78746e; }
     .bar.light .close:hover { color: #1f1d1a; }
     .bar.light .coach { background: #ffffff; }

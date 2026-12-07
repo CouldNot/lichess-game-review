@@ -2,6 +2,7 @@
 import { Chess } from '../vendor/chess.js';
 import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
+import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments, explainPly } from './keymoments.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
@@ -264,10 +265,11 @@ export async function analyzeGame({ sans, book, evaluate, ratings = {}, onProgre
   const evals = await evaluate(fens, (done) => onProgress(done, fens.length));
   const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: ratings[p.color] }));
   const plies = labelPlies(input);
+  const accuracy = gameAccuracy(plies);
   const summary = {};
   for (const color of ['white', 'black']) {
     const counts = countLabels(plies.filter((p) => p.color === color).map((p) => p.label));
-    summary[color] = { counts, popup: popupCounters(counts) };
+    summary[color] = { counts, popup: popupCounters(counts), accuracy: accuracy[color] };
   }
   return { configVersion: CONFIG_VERSION, engine: { ...ENGINE }, positions: fens.length, plies, summary };
 }
