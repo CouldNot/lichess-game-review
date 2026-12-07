@@ -744,13 +744,13 @@ function preparesCastling(fenBefore, fenAfter, color) {
   } catch { return false; }
 }
 
-/** True if moving a minor/major piece from `m.from` to `m.to` increases its square mobility by >= 3. */
+/** True if moving a minor/major piece from `m.from` to `m.to` (off back rank) increases mobility by >= 3. */
 function pieceMobilityGain(fenBefore, uci) {
   if (!fenBefore || !uci) return 0;
   try {
     const before = new Chess(fenBefore);
     const m = before.move(toMoveObj(uci));
-    if (!m || !'nbrq'.includes(m.piece) || isHangingAfter(before, m.to)) return 0;
+    if (!m || !'nbrq'.includes(m.piece) || m.to[1] === '1' || m.to[1] === '8' || isHangingAfter(before, m.to)) return 0;
     const b0 = new Chess(fenBefore);
     const mobBefore = b0.moves({ square: m.from }).length;
     const f = before.fen().split(' ');
@@ -1216,7 +1216,11 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, me, prevLabel, pre
     if (m.piece === 'r' && m.from[0] !== m.to[0] && isOpenOrSemiOpenFile(board, m.to.charCodeAt(0) - 97, m.color)) {
       return 'This brings the rook to an open file.';
     }
-    if (m.captured && VAL[m.captured] === VAL[m.piece]) return 'This is an equal trade.';
+    if (m.captured && VAL[m.captured] === VAL[m.piece]) {
+      const hasRecap = c.moves({ verbose: true }).some((x) => x.to === m.to && x.captured);
+      if (hasRecap) return 'This is an equal trade.';
+      if (m.captured === 'p') return 'This wins a free pawn.';
+    }
     if (ply <= 24 && (m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank) {
       return 'cdef'.includes(m.to[0]) && '3456'.includes(m.to[1])
         ? `This develops the ${NAMES[m.piece]} toward the center.`
@@ -1343,8 +1347,12 @@ export function explainMove({
     const proph = detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci);
     if (proph) return proph;
     if (replyUci && detectFreeCapture(fenAfter, replyUci, { includePawns: true }) === 'pawn') {
-      const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
-      return abandoned ? `Moving the ${abandoned} leaves a pawn undefended.` : 'This leaves a pawn undefended.';
+      const played = fenBefore && uci ? (() => { try { return new Chess(fenBefore).move(toMoveObj(uci)); } catch { return null; } })() : null;
+      const isPawnTradeRecap = Boolean(played?.captured && replyUci.slice(2, 4) === played.to);
+      if (!isPawnTradeRecap) {
+        const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
+        return abandoned ? `Moving the ${abandoned} leaves a pawn undefended.` : 'This leaves a pawn undefended.';
+      }
     }
     return outcomeFallback(label, false, bestScore, playedScore);
   }
