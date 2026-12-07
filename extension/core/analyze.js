@@ -249,10 +249,12 @@ export function labelPlies(input, params, { openingName = null } = {}) {
     ...p,
     keyMoment: keys[i],
     explanation: explainMove({
+      ply: p.ply,
       label: p.label, san: p.san, uci: p.uci, color: p.color,
       keyMoment: keys[i], tacticalError: p.tacticalError,
       fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
       bestUci: p.best, bestScore: input[i].best?.score ?? null, bestPv: input[i].best?.pv ?? null,
+      playedScore: input[i].played ?? null,
       secondScore: input[i].second?.score ?? null,
       replyUci: p.reply, replyScore: input[i].replyScore ?? null, replyPv: input[i].replyPv ?? null,
       prevLabel: i > 0 ? plies[i - 1].label : null,

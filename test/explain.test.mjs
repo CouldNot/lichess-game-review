@@ -4,9 +4,9 @@ import {
   detectFork, detectPinOrSkewer, detectDiscoveredAttack, detectFreeCapture, explainMove,
 } from '../extension/core/explain.js';
 
-test('detectFork identifies piece forks and piece+undefended-pawn forks', () => {
-  // White knight e5 -> g6 forks Black queen on e7 and rook on f8
-  const fen = 'r4rk1/3bq1pp/p2npp2/1p1pN3/3P4/1QP2N2/PP3PPP/R3R1K1 w - - 0 19';
+test('detectFork identifies safe piece forks and piece+undefended-pawn forks', () => {
+  // White knight e5 -> g6 forks Black queen on e7 and rook on f8 (no pawn on f7/h7)
+  const fen = 'r4rk1/3bq1p1/p2npp1p/1p1pN3/3P4/1QP2N2/PP3PPP/R3R1K1 w - - 0 19';
   assert.deepEqual(detectFork(fen, 'e5g6'), { pieces: ['queen', 'rook'] });
 
   // White knight c3 -> d5 forks Black bishop on e7 and undefended pawn on c7
@@ -14,7 +14,7 @@ test('detectFork identifies piece forks and piece+undefended-pawn forks', () => 
   assert.deepEqual(detectFork(pawnForkFen, 'c3d5'), { pieces: ['bishop', 'pawn'] });
 });
 
-test('detectPinOrSkewer distinguishes pins and skewers', () => {
+test('detectPinOrSkewer distinguishes valid new pins and skewers', () => {
   const pinFen = '4k3/8/2n5/8/2B5/8/8/4K3 w - - 0 1';
   assert.deepEqual(detectPinOrSkewer(pinFen, 'c4b5'), { kind: 'pin', front: 'knight', back: 'king' });
 
@@ -22,8 +22,7 @@ test('detectPinOrSkewer distinguishes pins and skewers', () => {
   assert.deepEqual(detectPinOrSkewer(skewerFen, 'e3c5'), { kind: 'skewer', front: 'king', back: 'rook' });
 });
 
-test('detectDiscoveredAttack detects discovered checks and attacks', () => {
-  // White rook e1 behind White bishop e4; moving bishop e4->b7 uncovers check on Black king e8
+test('detectDiscoveredAttack detects discovered checks and meaningful attacks', () => {
   const discCheck = '4k3/8/8/8/4B3/8/8/4R1K1 w - - 0 1';
   assert.deepEqual(detectDiscoveredAttack(discCheck, 'e4b7'), { kind: 'check' });
 });
@@ -33,8 +32,8 @@ test('detectFreeCapture catches undefended piece captures', () => {
   assert.equal(detectFreeCapture(fen, 'a2b3'), 'knight');
 });
 
-test('explainMove produces notation-free, motif-specific coach messages', () => {
-  const forkFen = 'r4rk1/3bq1pp/p2npp2/1p1pN3/3P4/1QP2N2/PP3PPP/R3R1K1 w - - 0 19';
+test('explainMove produces notation-free, arrow-aligned coach messages across all 4 tiers', () => {
+  const forkFen = 'r4rk1/3bq1p1/p2npp1p/1p1pN3/3P4/1QP2N2/PP3PPP/R3R1K1 w - - 0 19';
   assert.equal(
     explainMove({ label: 'blunder', san: 'f6', color: 'black', tacticalError: true, fenAfter: forkFen, replyUci: 'e5g6' }),
     'This allows a fork on the queen and rook.',
@@ -57,6 +56,24 @@ test('explainMove produces notation-free, motif-specific coach messages', () => 
     explainMove({ label: 'miss', san: 'Nb1', color: 'white', fenBefore: pawnForkFen, bestUci: 'c3d5' }),
     'This misses a fork on the bishop and pawn.',
   );
+  // Tier 2: Castling
+  const castleFen = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  assert.equal(
+    explainMove({ ply: 9, label: 'inaccuracy', san: 'h3', color: 'white', fenBefore: castleFen, bestUci: 'e1g1' }),
+    'Castling was better.',
+  );
+  // Tier 3: Opening development
+  const devFen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+  assert.equal(
+    explainMove({ ply: 3, label: 'inaccuracy', san: 'a3', color: 'white', fenBefore: devFen, bestUci: 'g1f3' }),
+    'Developing the knight was better.',
+  );
+  // Tier 3: Endgame king activation
+  const egFen = '8/5pk1/6p1/8/8/8/5PP1/6K1 w - - 0 40';
+  assert.equal(
+    explainMove({ ply: 79, label: 'mistake', san: 'g3', color: 'white', fenBefore: egFen, bestUci: 'g1f1' }),
+    'Activating the king was better.',
+  );
   assert.equal(
     explainMove({ label: 'brilliant', san: 'Bxf7+', color: 'white' }),
     'Brilliant bishop sacrifice!',
@@ -71,24 +88,24 @@ test('explainMove produces notation-free, motif-specific coach messages', () => 
   );
 });
 
-test('explainMove does not report equal piece trades or quiet voluntary sacrifices as losing material', () => {
-  // Equal bishop trade: Bb4+ Bd2 Bxd2+ Qxd2 (net material = 0)
-  const fenBefore = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P4/4P3/PPP2PPP/RNBQKBNR w KQkq - 0 4';
-  const fenAfter = 'rnbqkb1r/ppp2ppp/4pn2/3p4/3P1P2/4P3/PPP3PP/RNBQKBNR b KQkq - 0 4';
+test('explainMove avoids false material or ply-3 pin claims on real regression positions', () => {
+  // 18...Qb7?? in LC4zNBOG: blue arrow is 19.Nxc4 (captures pawn), must NOT say ply-3 Bf3 pin!
+  const qb7Before = 'rn1r2k1/4bpp1/pq3np1/1p6/2pP1B2/2P4P/P2NBPP1/1R1Q1RK1 b - - 1 18';
+  const qb7After = 'rn1r2k1/1q2bpp1/p4np1/1p6/2pP1B2/2P4P/P2NBPP1/1R1Q1RK1 w - - 2 19';
   assert.equal(
     explainMove({
-      label: 'mistake', san: 'f4', uci: 'f2f4', color: 'white', tacticalError: true,
-      fenBefore, fenAfter, replyUci: 'f8b4',
-      replyPv: ['f8b4', 'c1d2', 'b4d2', 'd1d2'],
+      ply: 36, label: 'blunder', san: 'Qb7', uci: 'b6b7', color: 'black', tacticalError: true,
+      fenBefore: qb7Before, fenAfter: qb7After, replyUci: 'd2c4',
+      replyPv: ['d2c4', 'f6d5', 'e2f3'],
     }),
-    'This allows a strong reply.',
+    'This gives away a pawn.',
   );
   // 24...a4 in LC4zNBOG: 25.Na5 is quiet; Black voluntarily plays 25...Bf8 26.Bxb8 in the 200k-node PV
   const a4Before = '1nr3k1/3qbpp1/5np1/pp6/3P1B2/1NP2B1P/P2Q1PP1/1R2R1K1 b - - 1 24';
   const a4After = '1nr3k1/3qbpp1/5np1/1p6/p2P1B2/1NP2B1P/P2Q1PP1/1R2R1K1 w - - 0 25';
   assert.equal(
     explainMove({
-      label: 'mistake', san: 'a4', uci: 'a5a4', color: 'black', tacticalError: true,
+      ply: 48, label: 'mistake', san: 'a4', uci: 'a5a4', color: 'black', tacticalError: true,
       fenBefore: a4Before, fenAfter: a4After, bestUci: 'b8c6', replyUci: 'b3a5',
       replyPv: ['b3a5', 'e7f8', 'f4b8', 'f6d5', 'f3d5', 'd7d5'],
     }),
