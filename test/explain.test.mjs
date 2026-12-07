@@ -523,3 +523,38 @@ test('a pinned versus mobile defender changes a free piece into an equal trade',
   assert.equal(explainMove({ ...common, fenBefore: '4k2r' + rest }), 'This captures a free knight.');
   assert.equal(explainMove({ ...common, fenBefore: '5k1r' + rest }), 'This trades a bishop for a knight.');
 });
+
+test('a king can evade check by taking a piece that was not giving check', () => {
+  const fenBefore = '4r2k/8/8/8/8/8/5n2/4K3 w - - 0 1';
+  const move = { label: 'best', san: 'Kxf2', uci: 'e1f2', color: 'white', fenBefore };
+  assert.equal(explainMove(move), 'This evades the check.');
+});
+
+test('a checking rook move can offer a supported trade without forcing the capture', () => {
+  const move = { label: 'best', san: 'Rd1+', uci: 'd7d1', color: 'black' };
+  const fen = '3r2k1/3r1p1p/pb2p1p1/1p2B3/1Pp1P3/P1P2R1P/6P1/1R5K b - - 8 29';
+  assert.equal(explainMove({ ...move, fenBefore: fen }), 'This offers to exchange pieces of equal value.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: fen.replace('3r2k1/', '6k1/') }),
+    /offers to exchange/);
+});
+
+test('a free capture can also create a passed pawn', () => {
+  const move = { label: 'best', san: 'dxc6', uci: 'd5c6', color: 'white' };
+  const passed = 'r1bqk2r/5ppp/p1np4/3Pp1b1/1p2P3/8/PPN2PPP/R2QKB1R w KQkq - 0 14';
+  const blocked = 'r1bqk2r/2p2ppp/p1np4/3Pp1b1/4P3/8/PPN2PPP/R2QKB1R w KQkq - 0 14';
+  assert.equal(explainMove({ ...move, fenBefore: passed }),
+    'This captures a free knight. This makes a passed pawn.');
+  assert.equal(explainMove({ ...move, fenBefore: blocked }), 'This captures a free knight.');
+});
+
+test('a drawn line that repeats the position with checks has a repetition explanation', () => {
+  const move = {
+    label: 'great', san: 'Qe8+', uci: 'g6e8', color: 'white',
+    fenBefore: '6k1/p2r2r1/1p4Q1/3Pp1p1/2P5/2P1q3/PKR4P/8 w - - 5 33',
+    fenAfter: '4Q1k1/p2r2r1/1p6/3Pp1p1/2P5/2P1q3/PKR4P/8 b - - 6 33',
+    replyUci: 'g8h7', replyPv: ['g8h7', 'e8h5', 'h7g8', 'h5e8'], replyScore: { cp: 0 },
+  };
+  assert.equal(explainMove(move), 'This can draw by repetition.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv: move.replyPv.slice(0, 3) }), /repetition/);
+  assert.doesNotMatch(explainMove({ ...move, replyScore: { cp: 220 } }), /repetition/);
+});

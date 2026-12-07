@@ -1,6 +1,7 @@
 // Deterministic 4-tier tactical & positional coach explainer (notation-free, no LLM).
 import { Chess } from '../vendor/chess.js';
 import { MATERIAL } from './config.js';
+import { positionKey } from './position.js';
 
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
@@ -22,6 +23,28 @@ function scoreToCp(score) {
   if (!score) return null;
   if ('mate' in score) return score.mate > 0 ? 10000 : -10000;
   return score.cp;
+}
+
+// A drawn line must return to the same legal position with checks on the mover's turns.
+function perpetualCheck(fenAfter, replyUci, replyScore, replyPv) {
+  if (!fenAfter || replyScore?.cp !== 0 || !replyUci || replyPv?.[0] !== replyUci || replyPv.length < 4) {
+    return false;
+  }
+  try {
+    const chess = new Chess(fenAfter);
+    if (!chess.inCheck()) return false;
+    const start = positionKey(fenAfter);
+    const moves = replyPv.slice(0, 8);
+    for (let i = 0; i < moves.length; i++) {
+      const move = chess.move(toMoveObj(moves[i]));
+      if (move.captured || move.piece === 'p') return false;
+      if (i % 2 === 1) {
+        if (!chess.inCheck()) return false;
+        if (positionKey(chess.fen()) === start) return true;
+      }
+    }
+  } catch {}
+  return false;
 }
 
 /** True if `sq` (occupied by the side that just moved) can be captured profitably or for free. */
@@ -618,6 +641,14 @@ function isPassedPawn(board, file, rankIdx, color) {
   return true;
 }
 
+function createsPassedPawn(before, after, move) {
+  if (move.piece !== 'p' || move.promotion) return false;
+  const file = (square) => square.charCodeAt(0) - 97;
+  const rank = (square) => 8 - Number(square[1]);
+  return !isPassedPawn(before, file(move.from), rank(move.from), move.color)
+    && isPassedPawn(after, file(move.to), rank(move.to), move.color);
+}
+
 function isOpenOrSemiOpenFile(board, file, color) {
   for (let r = 0; r < 8; r++) {
     const sq = board[r][file];
@@ -1038,11 +1069,14 @@ function classifyCheckResponse(fenBefore, uci) {
   try {
     const before = new Chess(fenBefore);
     if (!before.inCheck()) return null;
+    const turn = before.turn();
+    const king = before.findPiece({ type: 'k', color: turn })[0];
+    const checkingPieces = before.attackers(king, turn === 'w' ? 'b' : 'w');
     const m = before.move(toMoveObj(uci));
     if (!m) return null;
-    if (m.piece === 'k') return 'evade';
-    if (m.captured) return 'capture';
-    return 'block';
+    const capturedSquare = m.flags.includes('e') ? m.to[0] + m.from[1] : m.to;
+    if (m.captured && checkingPieces.includes(capturedSquare)) return 'capture';
+    return m.piece === 'k' ? 'evade' : 'block';
   } catch { return null; }
 }
 
@@ -1195,6 +1229,9 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
       }
       return `Moving the ${saved} to safety was better.`;
     }
+    const doublesRooks = m.piece === 'r' && m.from[0] !== m.to[0]
+      && hasFriendlyRookOnFile(board, m.to.charCodeAt(0) - 97, m.color, 8 - Number(m.to[1]));
+    if (doublesRooks && safe) return 'Doubling rooks was better.';
     const defended = detectDefendsPiece(fenBefore, bestUci);
     if (defended) return `Defending the ${defended} was better.`;
     const block = blocksAttackOn(fenBefore, bestUci);
@@ -1234,7 +1271,6 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     const backRank = m.color === 'w' ? '1' : '8';
     const seventhRank = m.color === 'w' ? '7' : '2';
     const toFile = m.to.charCodeAt(0) - 97;
-    const toRankIdx = 8 - Number(m.to[1]);
     if (ply <= 30 && (m.piece === 'n' || m.piece === 'b') && m.from[1] === backRank && played?.from !== m.from) {
       return `Developing the ${NAMES[m.piece]} was better.`;
     }
@@ -1264,9 +1300,6 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     if (m.piece === 'r' && m.from[1] !== seventhRank && m.to[1] === seventhRank) {
       return 'Bringing the rook to the 7th rank was better.';
-    }
-    if (m.piece === 'r' && m.from[0] !== m.to[0] && hasFriendlyRookOnFile(board, toFile, m.color, toRankIdx)) {
-      return 'Doubling rooks was better.';
     }
     if (m.piece === 'r' && m.from[0] !== m.to[0] && isOpenOrSemiOpenFile(board, toFile, m.color)) {
       if (played?.from === m.from) return 'Putting the rook on a better file was better.';
@@ -1518,6 +1551,21 @@ function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prev
   }
 }
 
+function offersEqualExchange(fen, uci) {
+  if (!fen || !uci) return false;
+  try {
+    const board = new Chess(fen);
+    const move = board.move(toMoveObj(uci));
+    if (move.captured || !board.inCheck() || !['r', 'q'].includes(move.piece)) return false;
+    return board.moves({ verbose: true }).some((reply) => {
+      if (reply.to !== move.to || reply.piece !== move.piece || !reply.captured) return false;
+      const recapture = new Chess(board.fen());
+      recapture.move({ from: reply.from, to: reply.to });
+      return recapture.moves({ verbose: true }).some((m) => m.to === move.to && m.captured);
+    });
+  } catch { return false; }
+}
+
 /** Concise, factual description for positive moves (Best / Excellent / Good) when something concrete occurred. */
 function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv }) {
   if (!fenBefore || !uci) return '';
@@ -1532,15 +1580,21 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     const board = c.board();
     const safe = !isHangingAfter(c, m.to);
     if (wasInCheck) {
-      if (m.captured) return 'This captures the checking piece.';
-      if (m.piece === 'k') return 'This evades the check.';
+      const response = classifyCheckResponse(fenBefore, uci);
+      if (response === 'capture') return 'This captures the checking piece.';
+      if (response === 'evade') return 'This evades the check.';
       return 'This blocks the check.';
     }
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
       return 'A clean recapture.';
     }
     const free = detectFreeCapture(fenBefore, uci, { allowTrade: false });
-    if (free) return `This captures a free ${free}.`;
+    if (free) {
+      const capture = `This captures a free ${free}.`;
+      return m.piece === 'p' && createsPassedPawn(new Chess(fenBefore).board(), board, m)
+        ? capture + ' This makes a passed pawn.'
+        : capture;
+    }
     const fork = detectFork(fenBefore, uci);
     if (fork) return `This forks ${formatForkTargets(fork.pieces)}.`;
     const ps = detectPinOrSkewer(fenBefore, uci);
@@ -1556,6 +1610,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       && replyPv?.[0] === replyUci && pvNetMaterialChange(fenBefore, [uci, ...replyPv], me)?.netDelta === 0) {
       return `This trades a ${NAMES[m.piece]} for a ${NAMES[m.captured]}.`;
     }
+    if (offersEqualExchange(fenBefore, uci)) return 'This offers to exchange pieces of equal value.';
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -1622,12 +1677,9 @@ function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, reply
       const pressure = detectAddsAttacker(fenBefore, uci);
       return pressure ? `This adds an attacker on the ${pressure}.` : '';
     }
-    const file = (sq) => sq.charCodeAt(0) - 97;
-    const rank = (sq) => 8 - Number(sq[1]);
-    if (move.piece === 'p' && !move.promotion
-      && !isPassedPawn(before, file(move.from), rank(move.from), me)
-      && isPassedPawn(chess.board(), file(move.to), rank(move.to), me)
-      && !isHangingAfter(chess, move.to)) return 'This creates a passed pawn.';
+    if (createsPassedPawn(before, chess.board(), move) && !isHangingAfter(chess, move.to)) {
+      return 'This creates a passed pawn.';
+    }
     const pv = bestUci === uci && bestPv?.[0] === uci ? bestPv
       : replyUci && replyPv?.[0] === replyUci ? [uci, ...replyPv] : null;
     if (!pv || pv.length < 3) return '';
@@ -1691,6 +1743,7 @@ export function explainMove({
   }
 
   if (label === 'great') {
+    if (perpetualCheck(fenAfter, replyUci, replyScore, replyPv)) return 'This can draw by repetition.';
     if (playedScore && 'mate' in playedScore && playedScore.mate > 0) {
       return 'Great move forcing checkmate!';
     }
@@ -1726,6 +1779,7 @@ export function explainMove({
         }
       } catch {}
     }
+    if (offersEqualExchange(fenBefore, uci)) return 'This offers to exchange pieces of equal value.';
     const block = blocksAttackOn(fenBefore, uci);
     if (block) return `This blocks an attack on a ${block.piece}.`;
     const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me });
@@ -1778,6 +1832,12 @@ export function explainMove({
       if (lost) return explainAlso(`This loses ${lost}.`);
       if (detectMateThreat(fenAfter, replyUci)) return 'This allows a checkmate threat.';
       const replyAct = explainReplyAction(fenBefore, fenAfter, uci, replyUci, me);
+      if (replyAct === 'This allows a strong check.' && bestUci && bestUci !== uci) {
+        const target = detectPieceAttack(fenBefore, bestUci);
+        if (target && target !== detectPieceAttack(fenBefore, uci)) {
+          return replyAct + ` This misses an opportunity to threaten the ${target}.`;
+        }
+      }
       if (replyAct) return replyAct;
       return outcomeFallback(label, true, bestScore, playedScore);
     }
@@ -1824,6 +1884,7 @@ export function explainMove({
 
   // Positive moves (Best / Excellent / Good): concise factual description when something concrete occurred
   if (label === 'best' || label === 'excellent' || label === 'good') {
+    if (perpetualCheck(fenAfter, replyUci, replyScore, replyPv)) return 'This can draw by repetition.';
     return explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, prevLabel, prevUci, prevCaptured, replyUci, replyPv });
   }
   return '';
