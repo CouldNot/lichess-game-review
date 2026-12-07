@@ -8,7 +8,7 @@
   "host_permissions": ["https://lichess.org/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
-    { "matches": ["https://lichess.org/*"], "js": ["content.js"], "run_at": "document_idle" }
+    { "matches": ["https://lichess.org/*"], "js": ["review-overlay.js", "content.js"], "run_at": "document_idle" }
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

@@ -2,6 +2,7 @@
 import { Chess } from '../vendor/chess.js';
 import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
+import { markKeyMoments, explainPly } from './keymoments.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
 import { CONFIG_VERSION, ENGINE, MATERIAL } from './config.js';
@@ -162,14 +163,38 @@ export function buildReview(prepared, evals, params) {
   return labelPlies(classificationInput(prepared, evals), params);
 }
 
+function uciToSan(fen, uci) {
+  if (!fen || !uci) return null;
+  try {
+    const c = new Chess(fen);
+    const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+    return m ? m.san : null;
+  } catch { return null; }
+}
+
 export function labelPlies(input, params) {
   const labels = classifyPlies(input, params);
-  return input.map((p, i) => ({
-    ply: p.ply, color: p.color, san: p.san, uci: p.uci,
-    best: p.best ? p.best.uci : null,
-    label: labels[i].label,
-    loss: round(labels[i].loss),
-    gap: round(labels[i].gap),
+  const plies = input.map((p, i) => {
+    const isTop = Boolean(p.best && p.uci === p.best.uci);
+    const moverScore = isTop ? p.best.score : p.played;
+    const evalAfter = moverScore ? (p.color === 'white' ? moverScore : negate(moverScore)) : null;
+    const bestUci = p.best ? p.best.uci : null;
+    return {
+      ply: p.ply, color: p.color, san: p.san, uci: p.uci,
+      from: p.uci.slice(0, 2), to: p.to,
+      best: bestUci,
+      bestSan: bestUci ? (isTop ? p.san : uciToSan(p.fenBefore, bestUci)) : null,
+      evalAfter,
+      label: labels[i].label,
+      loss: round(labels[i].loss),
+      gap: round(labels[i].gap),
+    };
+  });
+  const keys = markKeyMoments(plies, params);
+  return plies.map((p, i) => ({
+    ...p,
+    keyMoment: keys[i],
+    explanation: explainPly(p, i > 0 ? plies[i - 1] : null),
   }));
 }
 

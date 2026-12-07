@@ -2,9 +2,14 @@
 // summary card. It never sends anything to the engine itself: the service worker checks
 // with lichess's API that the game is finished and yours before any analysis runs.
 (() => {
-  // lichess game URLs (conf/routes): /game/{gameId}, /game/{gameId}/{white|black}, /game/{fullId}
-  // where fullId = 8-char game id + 4-char player id (your own link while playing).
-  const GAME_PATH = /^\/game\/([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4}|\/(?:white|black))?\/?$/;
+  // lichess game & analysis URLs:
+  //   /game/{gameId}, /game/{gameId}/{white|black}, /game/{fullId}
+  //   /{gameId}, /{gameId}/{white|black}, /{fullId}  (analysis board & direct game links)
+  const GAME_PATH = /^\/(?:game\/)?([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4}|\/(?:white|black))?\/?$/;
+  const NON_GAME_SLUGS = new Set([
+    'training', 'practice', 'analysis', 'settings', 'timeline', 'streamer',
+    'features', 'security', 'sponsors', 'messages', 'insights', 'calendar',
+  ]);
   // Step-by-step logging, off by default. Turn on from the extension's service-worker console:
   //   chrome.storage.local.set({ debug: true })
   const pending = [];
@@ -18,11 +23,14 @@
   const match = location.pathname.match(GAME_PATH);
   const colorHint = location.pathname.match(/\/(white|black)\/?$/)?.[1] ?? null;
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
-  log('loaded on', location.pathname, match ? '(game page)' : '(not a game page)');
-  if (!match) return;
+  const isBareSlug = match && !location.pathname.startsWith('/game/');
+  const isGamePage = Boolean(match) && (!isBareSlug || (!NON_GAME_SLUGS.has(match[1].toLowerCase()) && Boolean(document.querySelector('cg-board, .analyse__board, .round__app__board'))));
+  log('loaded on', location.pathname, isGamePage ? '(game/analysis page)' : '(not a game page)');
+  if (!isGamePage) return;
   if (!user) return log('not logged in (no body[data-user]); doing nothing');
   const gameId = match[1];
-  log('game page', gameId, 'user', user, 'playing:', document.body.classList.contains('playing'),
+  const isAnalysisPage = () => Boolean(document.querySelector('.analyse__board, .analyse__tools, .tview2'));
+  log('game page', gameId, 'user', user, 'analysis:', isAnalysisPage(), 'playing:', document.body.classList.contains('playing'),
     'finished at load:', Boolean(document.querySelector('.result-wrap')));
 
   const LABELS = {
@@ -70,7 +78,32 @@
     });
   }
 
-  if (resultShown()) {
+  // Check if we just navigated here from the post-game popup's "Game Review" button.
+  function consumeAutoOpen() {
+    try {
+      const raw = sessionStorage.getItem('lgr:autoOpen');
+      if (!raw) return false;
+      const data = JSON.parse(raw);
+      if (data.gameId !== gameId || Date.now() - data.ts > 30_000) return false;
+      sessionStorage.removeItem('lgr:autoOpen');
+      return true;
+    } catch { return false; }
+  }
+
+  function findAnalysisUrl(color) {
+    // Prefer Lichess's own "Analysis board" link on the post-game page if present.
+    const candidates = document.querySelectorAll('.follow-up a, .rcontrols a, a.fbt');
+    for (const a of candidates) {
+      if (a.href && a.href.includes(`/${gameId}`) && /analysis/i.test(a.textContent || '')) {
+        return a.href;
+      }
+    }
+    return `${location.origin}/${gameId}${color === 'black' ? '/black' : ''}`;
+  }
+
+  if (isAnalysisPage() && consumeAutoOpen()) {
+    startReview(false, { autoOpenReview: true });
+  } else if (resultShown() || isAnalysisPage()) {
     offerSummary();
   } else {
     if (playing()) connect().postMessage({ type: 'warm' }); // loads the engine; sends no position
@@ -99,19 +132,32 @@
     document.body.append(host);
   }
 
-  function startReview(justEnded) {
-    const card = createCard();
+  function startReview(justEnded, { autoOpenReview = false } = {}) {
+    const card = autoOpenReview ? null : createCard();
+    let autoMeta = null;
     const p = connect();
     const onMessage = (msg) => {
       log('message', msg.type, msg.type === 'progress' ? `${msg.done}/${msg.total}` : (msg.reason ?? msg.detail ?? ''));
-      if (msg.type === 'ineligible') { card.remove(); if (!justEnded) showPill(); }
-      else if (msg.type === 'meta') card.setMeta(msg.meta);
-      else if (msg.type === 'progress') card.setProgress(msg.done, msg.total);
-      else if (msg.type === 'result') { card.setResult(msg.review); p.onMessage.removeListener(onMessage); }
-      else if (msg.type === 'error') { console.warn('[lichess-game-review]', msg.reason, msg.detail ?? ''); card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected); p.onMessage.removeListener(onMessage); }
+      if (msg.type === 'ineligible') { card?.remove(); if (!justEnded) showPill(); }
+      else if (msg.type === 'meta') { autoMeta = msg.meta; card?.setMeta(msg.meta); }
+      else if (msg.type === 'progress') card?.setProgress(msg.done, msg.total);
+      else if (msg.type === 'result') {
+        p.onMessage.removeListener(onMessage);
+        if (autoOpenReview && typeof window.__lgrOpenReview === 'function') {
+          window.__lgrOpenReview({ review: msg.review, meta: autoMeta, onClose: () => showPill() });
+        } else {
+          card?.setResult(msg.review);
+        }
+      }
+      else if (msg.type === 'error') {
+        console.warn('[lichess-game-review]', msg.reason, msg.detail ?? '');
+        if (card) card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected);
+        else showPill();
+        p.onMessage.removeListener(onMessage);
+      }
     };
     p.onMessage.addListener(onMessage);
-    log('requesting review', { gameId, justEnded });
+    log('requesting review', { gameId, justEnded, autoOpenReview });
     p.postMessage({ type: 'review', gameId, user, justEnded, colorHint });
   }
 
@@ -128,15 +174,27 @@
         <div class="tiles"></div>
         <div class="progress" hidden><div class="bar"><div class="fill"></div></div><p class="ptext">Reviewing your game…</p></div>
         <p class="error" hidden></p>
-        <button class="review" type="button" disabled title="Coming in the next version">Game Review <small>coming soon</small></button>
+        <button class="review" type="button" disabled>Game Review</button>
       </div>`;
     const $ = (s) => root.querySelector(s);
     const card = $('.card');
     let myColor = null;
+    let lastMeta = null;
+    let lastReview = null;
 
     const remove = () => { host.remove(); document.removeEventListener('keydown', onKey); };
     const onKey = (e) => { if (e.key === 'Escape') remove(); };
     $('.close').addEventListener('click', remove);
+    $('.review').addEventListener('click', () => {
+      if (!lastReview || typeof window.__lgrOpenReview !== 'function') return;
+      remove();
+      if (isAnalysisPage()) {
+        window.__lgrOpenReview({ review: lastReview, meta: lastMeta, onClose: () => showPill() });
+      } else {
+        try { sessionStorage.setItem('lgr:autoOpen', JSON.stringify({ gameId, ts: Date.now() })); } catch {}
+        location.href = findAnalysisUrl(myColor || colorHint || 'white');
+      }
+    });
     document.addEventListener('keydown', onKey);
 
     function place() {
@@ -153,6 +211,7 @@
     return {
       remove,
       setMeta(meta) {
+        lastMeta = meta;
         myColor = meta.color;
         const won = meta.winner === meta.color;
         const side = meta.color === 'white' ? 'White' : 'Black';
@@ -179,6 +238,7 @@
         $('.ptext').textContent = `Reviewing your game… ${done}/${total}`;
       },
       setResult(review) {
+        lastReview = review;
         $('.progress').hidden = true;
         const counters = review.summary[myColor].popup;
         const tiles = $('.tiles');
@@ -196,6 +256,7 @@
           tile.querySelector('.name').textContent = l.name;
           tiles.append(tile);
         }
+        $('.review').disabled = false;
         card.hidden = false;
       },
       setError(text) {
@@ -242,7 +303,8 @@
     .ptext { margin: 8px 0 0; color: #a7a5a1; font-size: 13px; }
     .error { margin: 8px 0 0; color: #e0807c; }
     .review { margin-top: 16px; width: 100%; padding: 11px; border: 0; border-radius: 10px;
-      background: #3f7a2b; color: #fff; font: 700 16px/1.2 inherit; font-family: inherit; opacity: .55; cursor: not-allowed; }
-    .review small { display: block; font-size: 11px; font-weight: 600; opacity: .85; }
+      background: #3f7a2b; color: #fff; font: 700 16px/1.2 inherit; font-family: inherit; cursor: pointer; }
+    .review:hover:not(:disabled) { background: #4c9134; }
+    .review:disabled { opacity: .55; cursor: not-allowed; }
   `;
 })();
