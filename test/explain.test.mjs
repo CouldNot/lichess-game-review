@@ -558,3 +558,14 @@ test('a drawn line that repeats the position with checks has a repetition explan
   assert.doesNotMatch(explainMove({ ...move, replyPv: move.replyPv.slice(0, 3) }), /repetition/);
   assert.doesNotMatch(explainMove({ ...move, replyScore: { cp: 220 } }), /repetition/);
 });
+
+test('a quiet reply can win a pawn when its threat is present before the defense', () => {
+  const move = {
+    label: 'blunder', san: 'f4', uci: 'f2f4', color: 'white',
+    fenBefore: 'r1b1k2r/ppp5/5np1/Q2pq3/4P3/2PP4/PP3PPP/RNB2RK1 w - - 2 13',
+    fenAfter: 'r1b1k2r/ppp5/5np1/Q2pq3/4PP2/2PP4/PP4PP/RNB2RK1 b - - 0 13',
+    replyUci: 'e5h5', replyPv: ['e5h5', 'g1f2', 'h5h2'],
+  };
+  assert.equal(explainMove(move), 'This leads to losing a pawn.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv: move.replyPv.slice(0, 2) }), /leads to losing a pawn/);
+});

@@ -620,6 +620,28 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
   } catch { return null; }
 }
 
+// Require the quiet move to create the capture before the defender chooses a reply.
+function threatensFreePawn(fen, uci, pv) {
+  if (!fen || !uci || pv?.[0] !== uci || !pv[2]) return false;
+  try {
+    const chess = new Chess(fen);
+    const target = pv[2].slice(2, 4);
+    const victim = chess.get(target);
+    const origin = uci.slice(0, 2);
+    const mover = chess.get(origin);
+    if (victim?.type !== 'p' || !mover || victim.color === mover.color
+      || chess.attackers(target, mover.color).includes(origin)) return false;
+    const move = chess.move(toMoveObj(uci));
+    if (move.captured || move.to !== pv[2].slice(0, 2) || chess.inCheck() || isHangingAfter(chess, move.to)) return false;
+    const threat = chess.fen().split(' ');
+    threat[1] = move.color;
+    threat[3] = '-';
+    if (!detectFreeCapture(threat.join(' '), pv[2], { includePawns: true, allowTrade: false })) return false;
+    chess.move(toMoveObj(pv[1]));
+    return detectFreeCapture(chess.fen(), pv[2], { includePawns: true, allowTrade: false }) === 'pawn';
+  } catch { return false; }
+}
+
 function detectWonMaterialInPv(fenBefore, pv, moverColor) {
   const res = pvNetMaterialChange(fenBefore, pv, moverColor);
   if (!res || res.netDelta < 1) return null;
@@ -1831,6 +1853,7 @@ export function explainMove({
       const lost = replyPv?.[0] === replyUci ? detectLostPieceInPv(fenBefore, fenAfter, replyPv, me) : null;
       if (lost) return explainAlso(`This loses ${lost}.`);
       if (detectMateThreat(fenAfter, replyUci)) return 'This allows a checkmate threat.';
+      if (threatensFreePawn(fenAfter, replyUci, replyPv)) return explainAlso('This leads to losing a pawn.');
       const replyAct = explainReplyAction(fenBefore, fenAfter, uci, replyUci, me);
       if (replyAct === 'This allows a strong check.' && bestUci && bestUci !== uci) {
         const target = detectPieceAttack(fenBefore, bestUci);
