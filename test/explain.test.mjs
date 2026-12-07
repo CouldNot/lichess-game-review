@@ -819,3 +819,26 @@ test('a missed checking continuation identifies the rook won by the follow-up fo
   assert.equal(explainMove({ label: 'mistake', san: 'Qc2+', uci: 'c5c2', color: 'black',
     fenBefore, bestUci: 'c5d5', bestPv }), 'This misses an opportunity to win a rook through a fork.');
 });
+
+test('a pawn guard prevents an otherwise winning pin on the queen', () => {
+  const fenBefore = '2kr1b1r/pbpq2pp/1pnp4/5p2/4N2P/3P1QPB/PPP1NP2/R3K2R b KQ - 1 12';
+  const move = { label: 'best', san: 'g6', uci: 'g7g6', color: 'black', fenBefore };
+  assert.equal(explainMove(move),
+    'This stops the opponent from being able to win a queen by pinning a piece to the king.');
+  assert.doesNotMatch(explainMove({ ...move, fenBefore: fenBefore.replace('2kr1b1r', '1k1r1b1r') }),
+    /pinning a piece to the king/);
+  const fenAfter = '2kr1b1r/pbpq2p1/1pnp3p/5p2/4N2P/3P1QPB/PPP1NP2/R3K2R w KQ - 0 13';
+  assert.equal(explainMove({ ...move, label: 'blunder', san: 'h6', uci: 'h7h6', fenAfter, replyUci: 'h3f5' }),
+    'This allows the opponent to win a queen by pinning a piece to the king.');
+});
+
+test('a bishop can stop a fork that otherwise wins one of two pawns', () => {
+  const fenBefore = '6k1/2pn1ppp/8/4bPP1/1p2P3/1P1P2PB/6K1/2B5 w - - 1 40';
+  const move = { label: 'great', san: 'Be3', uci: 'c1e3', color: 'white', fenBefore };
+  assert.equal(explainMove(move), 'This stops the opponent from being able to win a pawn through a fork.');
+  assert.doesNotMatch(explainMove({ ...move,
+    fenBefore: fenBefore.replace('1P1P2PB/6K1', '3P2PB/1P4K1') }), /win a pawn through a fork/);
+  const fenAfter = '6k1/2pn1ppp/8/4bPP1/1p2P3/1P1P2PB/7K/2B5 b - - 2 40';
+  assert.equal(explainMove({ ...move, label: 'blunder', san: 'Kh2', uci: 'g2h2', fenAfter, replyUci: 'd7c5' }),
+    'This allows the opponent to win a pawn through a fork.');
+});

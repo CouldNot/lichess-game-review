@@ -580,6 +580,78 @@ function detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci) {
   } catch { return ''; }
 }
 
+function captureGain(chess, move) {
+  return VAL[move.captured] - (isUndefendedCapture(chess, move) ? 0 : VAL[move.piece]);
+}
+
+function pawnForkWins(chess, forker) {
+  const sameSide = chess.fen().split(' ');
+  sameSide[1] = forker.color;
+  sameSide[3] = '-';
+  const probe = new Chess(sameSide.join(' '));
+  const pawns = new Set(probe.moves({ square: forker.to, verbose: true })
+    .filter((move) => move.captured === 'p' && captureGain(probe, move) > 0).map((move) => move.to));
+  if (pawns.size < 2) return false;
+  const replies = chess.moves({ verbose: true });
+  return replies.length > 0 && replies.every((reply) => {
+    if (reply.captured) return false;
+    const after = new Chess(reply.after);
+    return after.moves({ square: forker.to, verbose: true }).some((move) =>
+      move.captured === 'p' && pawns.has(move.to) && captureGain(after, move) > 0);
+  });
+}
+
+function pinWins(chess, pin) {
+  const replies = chess.moves({ verbose: true });
+  return replies.length > 0 && replies.every((reply) => {
+    const target = reply.from === pin.firstSq ? reply.to : pin.firstSq;
+    const after = new Chess(reply.after);
+    return after.moves({ verbose: true }).some((move) =>
+      move.to === target && move.captured === pin.firstType && captureGain(after, move) > (VAL[reply.captured] ?? 0));
+  });
+}
+
+function winningAbsolutePin(chess, move) {
+  if (!RAYS[move.piece]) return null;
+  const file = move.to.charCodeAt(0) - 97;
+  const rank = 8 - Number(move.to[1]);
+  const pin = findPinOrSkewerFromSq(chess.board(), file, rank, move.piece, move.color);
+  return pin?.kind === 'pin' && pin.back === 'king' && pinWins(chess, pin) ? pin.front : null;
+}
+
+/** Check tactics that work before the defense but can be answered by the newly placed defender. */
+function detectPreventedTactic(after, move) {
+  if (move.captured || move.promotion || /[+#]$/.test(move.san) || move.flags.includes('k') || move.flags.includes('q')) return '';
+  try {
+    const earlier = new Chess(move.before);
+    if (earlier.inCheck()) return '';
+    const passFen = move.before.split(' ');
+    passFen[1] = after.turn();
+    passFen[3] = '-';
+    const before = new Chess(passFen.join(' '));
+    if (before.inCheck()) return '';
+    for (const threat of before.moves({ verbose: true })) {
+      if (!RAYS[threat.piece] && threat.piece !== 'n') continue;
+      if (!after.attackers(threat.to, move.color).includes(move.to)
+        || before.attackers(threat.to, move.color).includes(move.from)) continue;
+      const contested = moveOnBoard(after.fen(), threat.lan);
+      if (!contested) continue;
+      const defense = new Chess(contested.after);
+      if (!defense.moves({ square: move.to, verbose: true }).some((capture) =>
+        capture.to === threat.to && capture.captured && captureGain(defense, capture) > (VAL[contested.captured] ?? 0))) continue;
+
+      const tactical = new Chess(threat.after);
+      if (isHangingAfter(tactical, threat.to)) continue;
+      const pinned = winningAbsolutePin(tactical, threat);
+      if (pinned) return `This stops the opponent from being able to win a ${pinned} by pinning a piece to the king.`;
+      if (threat.piece === 'n' && pawnForkWins(tactical, threat)) {
+        return 'This stops the opponent from being able to win a pawn through a fork.';
+      }
+    }
+    return '';
+  } catch { return ''; }
+}
+
 /** Detect if playing `uci` on `fen` newly creates a direct mate-in-1 threat (not an immediate trade). */
 function detectMateThreat(fen, uci) {
   if (!fen || !uci) return false;
@@ -1883,6 +1955,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     const defended = detectDefendsPiece(fenBefore, uci);
     if (defended) return `This defends the attacked ${defended}.`;
     if (detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'This defends the attacked pawn.';
+    const prevented = detectPreventedTactic(c, m);
+    if (prevented) return prevented;
     if (m.piece === 'p' && !m.captured && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       return 'This pushes the passed pawn.';
     }
@@ -1942,6 +2016,8 @@ function explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, reply
     const before = chess.board();
     const move = chess.move(toMoveObj(uci));
     if (!move.captured) {
+      const prevented = detectPreventedTactic(chess, move);
+      if (prevented) return prevented;
       if (move.piece === 'p' && isPassedPawn(chess.board(), move.to.charCodeAt(0) - 97, 8 - Number(move.to[1]), me)
         && !isHangingAfter(chess, move.to)) return 'This pushes the passed pawn.';
       if (move.piece === 'r' && move.from[0] !== move.to[0] && isCompletelyOpenFile(chess.board(), move.to.charCodeAt(0) - 97)
@@ -2098,7 +2174,17 @@ export function explainMove({
       const fork = detectFork(fenAfter, replyUci);
       if (fork) return explainAlso(`This allows a fork on ${formatForkTargets(fork.pieces)}.`);
       const ps = detectPinOrSkewer(fenAfter, replyUci);
-      if (ps) return `This allows a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
+      const reply = fenAfter ? moveOnBoard(fenAfter, replyUci) : null;
+      if (ps) {
+        const pinned = ps.kind === 'pin' && ps.back === 'king' && reply
+          ? winningAbsolutePin(new Chess(reply.after), reply) : null;
+        return pinned
+          ? explainAlso(`This allows the opponent to win a ${pinned} by pinning a piece to the king.`)
+          : `This allows a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
+      }
+      if (reply?.piece === 'n' && !reply.captured && pawnForkWins(new Chess(reply.after), reply)) {
+        return explainAlso('This allows the opponent to win a pawn through a fork.');
+      }
       const disc = detectedDiscovery(fenAfter, replyUci);
       if (disc?.kind === 'check') return 'This allows a discovered check.';
       if (disc) {
