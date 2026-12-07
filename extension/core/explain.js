@@ -663,8 +663,81 @@ function isKingLuft(board, m) {
   return false;
 }
 
+function entersKingZone(board, m) {
+  if (!'qrbn'.includes(m.piece)) return false;
+  const opp = m.color === 'w' ? 'b' : 'w';
+  let kf = -1, kr = -1;
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const sq = board[r][f];
+      if (sq && sq.type === 'k' && sq.color === opp) { kf = f; kr = r; break; }
+    }
+    if (kf >= 0) break;
+  }
+  if (kf < 0) return false;
+  const f1 = m.from.charCodeAt(0) - 97, r1 = 8 - Number(m.from[1]);
+  const f2 = m.to.charCodeAt(0) - 97, r2 = 8 - Number(m.to[1]);
+  const d1 = Math.max(Math.abs(f1 - kf), Math.abs(r1 - kr));
+  const d2 = Math.max(Math.abs(f2 - kf), Math.abs(r2 - kr));
+  return d2 <= 2 && d1 > 2;
+}
+
+function invadesEnemyHalf(m) {
+  if (!'qrbn'.includes(m.piece)) return false;
+  const r1 = Number(m.from[1]), r2 = Number(m.to[1]);
+  return m.color === 'w' ? (r1 <= 4 && r2 >= 5) : (r1 >= 5 && r2 <= 4);
+}
+
+function supportsCentralPawn(board, m) {
+  if (m.piece !== 'p') return false;
+  const supRank = m.color === 'w' ? '3' : '6';
+  if (m.to[1] !== supRank || !'cdef'.includes(m.to[0])) return false;
+  const f = m.to.charCodeAt(0) - 97;
+  const aheadR = m.color === 'w' ? 4 : 3; // rank 4 for White (idx 4), rank 5 for Black (idx 3)
+  for (const df of [-1, 1]) {
+    const tf = f + df;
+    if (tf < 3 || tf > 4) continue; // d or e file
+    const sq = board[aheadR][tf];
+    if (sq && sq.type === 'p' && sq.color === m.color) return true;
+  }
+  return false;
+}
+
+function preparesFianchetto(board, m) {
+  if (m.piece !== 'p') return false;
+  const map = m.color === 'w'
+    ? { b2b3: [7, 2], g2g3: [7, 5] }
+    : { b7b6: [0, 2], g7g6: [0, 5] };
+  const bPos = map[m.from + m.to];
+  if (!bPos) return false;
+  const sq = board[bPos[0]][bPos[1]];
+  return Boolean(sq && sq.type === 'b' && sq.color === m.color);
+}
+
+function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
+  if (!fenBefore || !fenAfter || !bestUci || !replyUci) return '';
+  try {
+    const cAfter = new Chess(fenAfter);
+    const r = cAfter.move(toMoveObj(replyUci));
+    if (!r || r.captured !== 'p') return '';
+    const targetSq = r.to;
+    // The threatened pawn must have already been on `targetSq` before the played move
+    const before = new Chess(fenBefore);
+    const pawnBefore = before.get(targetSq);
+    if (!pawnBefore || pawnBefore.type !== 'p' || pawnBefore.color !== me) return '';
+    if (bestUci.slice(0, 2) === targetSq) return 'Saving the pawn was better.';
+    const cBest = new Chess(fenBefore);
+    if (!cBest.move(toMoveObj(bestUci))) return '';
+    const fenBest = cBest.fen();
+    if (!isDefendedBySide(fenBefore, targetSq, me) && isDefendedBySide(fenBest, targetSq, me)) {
+      return 'Defending the pawn was better.';
+    }
+    return '';
+  } catch { return ''; }
+}
+
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
-function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
+function explainBetterMoveAction(fenBefore, fenAfter, bestUci, replyUci, bestScore, ply, me) {
   if (!fenBefore || !bestUci) return '';
   try {
     const c = new Chess(fenBefore);
@@ -673,6 +746,7 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     const bestCp = scoreToCp(bestScore);
     const oppColor = m.color === 'w' ? 'b' : 'w';
     const board = c.board();
+    const safe = !isHangingAfter(c, m.to);
 
     // Tier 2: Concrete piece actions
     if (m.promotion) return 'Promoting the pawn was better.';
@@ -695,11 +769,13 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     }
     const target = detectPieceAttack(fenBefore, bestUci);
     if (target) return `Attacking the ${target} was better.`;
-    if (c.inCheck() && !isHangingAfter(c, m.to)) return 'Giving check was better.';
-    if (m.captured === 'p' && !isHangingAfter(c, m.to)) return 'Winning the pawn was better.';
-    if (m.captured && m.captured !== 'p' && !isHangingAfter(c, m.to)) {
+    if (c.inCheck() && safe) return 'Giving check was better.';
+    if (m.captured === 'p') return safe ? 'Winning the pawn was better.' : 'Capturing the pawn was better.';
+    if (m.captured && m.captured !== 'p' && safe) {
       return `Trading the ${NAMES[m.captured]} was better.`;
     }
+    const pawnDef = detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me);
+    if (pawnDef) return pawnDef;
 
     // Tier 3: Phase-aware positional principles
     const endgame = nonPawnCount(fenBefore) <= 6;
@@ -716,8 +792,17 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     if (isPawnBreak(c, m)) {
       return 'Pushing a pawn break was better.';
     }
+    if (supportsCentralPawn(board, m)) {
+      return 'Supporting the center was better.';
+    }
+    if (preparesFianchetto(board, m)) {
+      return 'Preparing to fianchetto the bishop was better.';
+    }
     if (isKingLuft(board, m)) {
       return 'Giving the king an escape square was better.';
+    }
+    if (safe && entersKingZone(board, m)) {
+      return `Bringing the ${NAMES[m.piece]} toward the king was better.`;
     }
     if (m.piece === 'r' && m.to[1] === seventhRank) {
       return 'Bringing the rook to the 7th rank was better.';
@@ -740,10 +825,16 @@ function explainBetterMoveAction(fenBefore, bestUci, bestScore, ply) {
     if (m.piece === 'k') {
       return endgame ? 'Activating the king was better.' : 'Moving the king to safety was better.';
     }
+    if (safe && invadesEnemyHalf(m)) {
+      return `Activating the ${NAMES[m.piece]} was better.`;
+    }
     if ((m.piece === 'n' || m.piece === 'b' || m.piece === 'q')
       && ('ah'.includes(m.from[0]) || m.from[1] === backRank)
       && 'cdef'.includes(m.to[0]) && '3456'.includes(m.to[1])) {
       return `Activating the ${NAMES[m.piece]} was better.`;
+    }
+    if (m.piece === 'p' && safe && '45'.includes(m.to[1])) {
+      return 'Gaining space with the pawn was better.';
     }
     return '';
   } catch { return ''; }
@@ -756,17 +847,24 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
     const c = new Chess(fenAfter);
     const r = c.move(toMoveObj(replyUci));
     if (!r) return '';
+    const board = c.board();
+    const safe = !isHangingAfter(c, r.to);
     if (r.promotion) return 'This allows pawn promotion.';
-    if (r.piece === 'p' && isPassedPawn(c.board(), r.to.charCodeAt(0) - 97, 8 - Number(r.to[1]), r.color)) {
+    if (r.captured && c.inCheck()) return 'This exposes the king.';
+    if (r.piece === 'p' && isPassedPawn(board, r.to.charCodeAt(0) - 97, 8 - Number(r.to[1]), r.color)) {
       return 'This allows the passed pawn to advance.';
     }
     if (r.captured === 'q' && r.piece === 'q') return 'This allows a queen trade.';
     const target = detectPieceAttack(fenAfter, replyUci);
     if (target) return `This allows an attack on the ${target}.`;
-    if (c.inCheck() && !isHangingAfter(c, r.to)) return 'This allows a strong check.';
-    if (r.captured === 'p' && !isHangingAfter(c, r.to)) return 'This gives up a pawn.';
+    if (c.inCheck() && safe) return 'This allows a strong check.';
+    if (r.captured === 'p' && safe) return 'This gives up a pawn.';
     if (r.flags.includes('k') || r.flags.includes('q')) return 'This lets the opponent castle safely.';
-    if (r.captured && r.captured !== 'p' && !isHangingAfter(c, r.to)) return 'This allows a favorable trade.';
+    if (r.captured && r.captured !== 'p') {
+      return safe ? 'This allows a favorable trade.' : `This allows the opponent to capture a ${NAMES[r.captured]}.`;
+    }
+    if (safe && entersKingZone(board, r)) return 'This allows an attack near the king.';
+    if (safe && invadesEnemyHalf(r)) return `This lets the opponent's ${NAMES[r.piece]} invade.`;
     if (uci && lostCastlingRights(fenBefore, fenAfter, me)) {
       const moved = new Chess(fenBefore).get(uci.slice(0, 2));
       if (moved?.type === 'k') return 'This gives up castling rights.';
@@ -895,7 +993,7 @@ export function explainMove({
     }
     const tactic = explainMissedTactic(fenBefore, bestUci, bestScore, bestPv, me);
     if (tactic) return tactic;
-    const action = explainBetterMoveAction(fenBefore, bestUci, bestScore, ply);
+    const action = explainBetterMoveAction(fenBefore, fenAfter, bestUci, replyUci, bestScore, ply, me);
     if (action) return action;
     const proph = detectProphylaxis(fenBefore, fenAfter, bestUci, replyUci);
     if (proph) return proph;

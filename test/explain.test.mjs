@@ -117,7 +117,7 @@ test('explainMove avoids false material or ply-3 pin claims on real regression p
       fenBefore: a4Before, fenAfter: a4After, bestUci: 'b8c6', replyUci: 'b3a5',
       replyPv: ['b3a5', 'e7f8', 'f4b8', 'f6d5', 'f3d5', 'd7d5'],
     }),
-    'This allows a strong reply.',
+    "This lets the opponent's knight invade.",
   );
 });
 
