@@ -67,7 +67,9 @@ try {
       const reply = continuation(branch.reply, { uci: input.reply, score: input.replyScore, pv: input.replyPv });
       output.aligned = {
         bestSan: reference.bestMove ?? bestSan,
+        bestSource: branch.best ? 'chess.com' : 'local',
         replySan: reference.replySan ?? replySan,
+        replySource: branch.reply ? 'chess.com' : 'local',
         label: reference.label,
         explanation: explainMove({ ...position, label: reference.label, keyMoment: true,
           tacticalError: Boolean(branch.reply) || (!branch.best && tacticalError),

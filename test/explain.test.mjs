@@ -583,3 +583,46 @@ test('a discovered check is not part of a fork by the moved piece', () => {
   assert.equal(detectFork(fen, 'e4c3'), null);
   assert.deepEqual(detectDiscoveredAttack(fen, 'e4c3'), { kind: 'check' });
 });
+
+test('a green alternative can explain the danger on a different played piece', () => {
+  const move = { label: 'mistake', san: 'Re3', uci: 'e1e3', bestUci: 'd3d4',
+    replyUci: 'g5e3', color: 'white',
+    fenBefore: 'r5k1/pp3ppp/2p5/6b1/8/P1PP1P2/1P4PP/4R1K1 w - - 0 1',
+    fenAfter: 'r5k1/pp3ppp/2p5/6b1/8/P1PPRP2/1P4PP/6K1 b - - 1 1',
+  };
+  assert.match(explainMove(move), /^This move places the rook on an unsafe square\./);
+  assert.doesNotMatch(explainMove({ ...move, bestUci: 'd2d4',
+    fenBefore: 'r5k1/pp3ppp/2p5/6b1/8/P1P2P2/1P1P2PP/4R1K1 w - - 0 1',
+    fenAfter: 'r5k1/pp3ppp/2p5/6b1/8/P1P1RP2/1P1P2PP/6K1 b - - 1 1',
+  }), /unsafe square/);
+});
+
+test('a rook taken for a bishop gives up the exchange', () => {
+  const move = { label: 'mistake', tacticalError: true, san: 'Re3', uci: 'e1e3',
+    replyUci: 'g5e3', replyPv: ['g5e3', 'd2e3'], color: 'white',
+    fenBefore: 'r5k1/pp3ppp/2p5/6b1/8/P1P2P2/1P1P2PP/4R1K1 w - - 0 1',
+    fenAfter: 'r5k1/pp3ppp/2p5/6b1/8/P1P1RP2/1P1P2PP/6K1 b - - 1 1',
+  };
+  assert.equal(explainMove(move), 'This moves the rook to an unsafe square and loses the exchange.');
+});
+
+test('the coach credits an open file when the king defends the back piece', () => {
+  const fenBefore = '8/8/kPr1p1p1/P4p1p/2PKpP1P/8/3B2P1/8 b - - 2 41';
+  const uci = 'c6d6';
+  assert.equal(detectPinOrSkewer(fenBefore, uci)?.back, 'bishop');
+  assert.equal(detectPinOrSkewer(fenBefore, uci, 'd4e3'), null);
+  assert.equal(explainMove({ label: 'great', san: 'Rd6+', uci, color: 'black', fenBefore, replyUci: 'd4e3' }),
+    'This brings the rook to an open file.');
+});
+
+test('a great pawn move can advance a pawn that was already passed', () => {
+  const fenBefore = '8/3rk2p/4p1p1/P4p2/1P2pP2/2B4P/2P2KP1/8 w - - 1 33';
+  assert.equal(explainMove({ label: 'great', san: 'b5', uci: 'b4b5', color: 'white', fenBefore }),
+    'This pushes the passed pawn.');
+});
+
+test('a bishop recaptured after taking a rook wins the exchange', () => {
+  const fenBefore = 'r4rk1/p5pp/bq2p3/5p2/4pP2/2B5/PPP2QPP/R4R1K b - - 5 19';
+  const move = { label: 'best', san: 'Bxf1', uci: 'a6f1', color: 'black', fenBefore, replyUci: 'f2f1', replyPv: ['f2f1'] };
+  assert.equal(explainMove(move), 'This wins the exchange.');
+});
