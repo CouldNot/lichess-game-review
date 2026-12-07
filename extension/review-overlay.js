@@ -147,13 +147,21 @@
     inlineStyle.textContent = `
       .lgr-inline-badge {
         display: inline-flex !important; align-items: center; justify-content: center;
-        width: 16px; height: 16px; margin-left: 4px; border-radius: 50%;
-        color: #fff !important; font: 900 9px/1 system-ui, -apple-system, "Segoe UI", sans-serif !important;
-        vertical-align: middle; pointer-events: none; flex-shrink: 0;
-        box-shadow: 0 1px 2px rgba(0,0,0,.35);
+        width: 20px; height: 20px; margin-left: 6px; border-radius: 50%;
+        color: #fff !important; font: 900 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif !important;
+        letter-spacing: -0.04em; align-self: center; vertical-align: -2px;
+        pointer-events: none; flex-shrink: 0;
+        box-shadow: 0 1px 3px rgba(0,0,0,.38);
+      }
+      .lgr-inline-badge.lgr-wide {
+        font-size: 11px !important;
       }
       .lgr-key-move {
         box-shadow: inset 2px 0 0 #5fae3e !important;
+        align-items: center !important;
+      }
+      cg-board square.last-move {
+        background-color: var(--lgr-move-tint, rgba(155, 199, 0, 0.41)) !important;
       }
     `;
     document.head.append(inlineStyle);
@@ -172,7 +180,7 @@
         if (!badge) {
           const info = META_LABELS[p.label] || META_LABELS.best;
           badge = document.createElement('span');
-          badge.className = 'lgr-inline-badge';
+          badge.className = `lgr-inline-badge${info.glyph.length > 1 ? ' lgr-wide' : ''}`;
           badge.textContent = info.glyph;
           badge.style.background = info.color;
           badge.title = `${info.name}: ${p.explanation || p.san}`;
@@ -196,11 +204,12 @@
       .overlay[hidden] { display: none; }
       svg.arrows { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
       .best-arrow[hidden] { display: none; }
-      .badge { position: absolute; width: 26px; height: 26px; border-radius: 50%;
+      .badge { position: absolute; border-radius: 50%;
         display: flex; align-items: center; justify-content: center;
-        color: #fff; font: 900 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-        box-shadow: 0 2px 6px rgba(0,0,0,.5), 0 0 0 2px rgba(255,255,255,.92);
-        transform: translate(-65%, -25%); transition: left .1s ease, top .1s ease; }
+        color: #fff; font: 900 22px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+        letter-spacing: -0.04em;
+        box-shadow: 0 2px 6px rgba(0,0,0,.42);
+        transform: translate(-55%, -35%); }
       .badge[hidden] { display: none; }
     </style>
     <div class="overlay" hidden>
@@ -280,6 +289,7 @@
 
       const p = currentPly > 0 ? plies[currentPly - 1] : null;
       if (!p || !p.to) {
+        document.documentElement.style.removeProperty('--lgr-move-tint');
         badgeEl.hidden = true;
         arrowEl.setAttribute('hidden', '');
         return;
@@ -288,11 +298,18 @@
       const wrap = board.closest('.cg-wrap');
       const flipped = Boolean(wrap?.classList.contains('orientation-black'));
       const info = META_LABELS[p.label] || META_LABELS.best;
+      document.documentElement.style.setProperty('--lgr-move-tint', `color-mix(in srgb, ${info.color} 48%, transparent)`);
       const { col, row } = squareToCoords(p.to, flipped);
 
+      const sqSize = r.width / 8;
+      const badgeSize = Math.round(sqSize * 0.42);
+      const fontSize = Math.round(badgeSize * (info.glyph.length > 1 ? 0.54 : 0.66));
       badgeEl.hidden = false;
       badgeEl.textContent = info.glyph;
       badgeEl.style.background = info.color;
+      badgeEl.style.width = `${badgeSize}px`;
+      badgeEl.style.height = `${badgeSize}px`;
+      badgeEl.style.fontSize = `${fontSize}px`;
       badgeEl.style.left = `${(col + 1) * 12.5}%`;
       badgeEl.style.top = `${row * 12.5}%`;
 
@@ -463,6 +480,7 @@
       window.removeEventListener('scroll', syncBoardOverlay, true);
       window.removeEventListener('hashchange', syncFromLichess);
       clearLichessMoves();
+      document.documentElement.style.removeProperty('--lgr-move-tint');
       inlineStyle.remove();
       boardHost.remove();
       panelHost.remove();

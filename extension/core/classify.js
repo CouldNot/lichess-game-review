@@ -30,8 +30,10 @@ export function classifyPlies(plies, P = CLASSIFY) {
   let carried = null;
   plies.forEach((p, i) => {
     // chess.com: expected points depend on the mover's rating. A stronger player converts the same
-    // advantage more surely, so the curve is steeper: k grows exponentially with rating.
-    const k = P.winK * Math.exp((P.winKPerKRating ?? 0) * ((p.rating ?? P.refRating) - P.refRating) / 1000);
+    // advantage more surely, so the curve is steeper: k grows exponentially with rating (clamped
+    // to [400, 2400] so 3000+ GM ratings don't blow up k and turn 50cp inaccuracies into Mistakes).
+    const rating = Math.max(400, Math.min(2400, p.rating ?? P.refRating));
+    const k = P.winK * Math.exp((P.winKPerKRating ?? 0) * (rating - P.refRating) / 1000);
     const expectedPoints = (score) => epOf(mapScore(score, P.evalMap), k);
     const prev = i > 0 ? plies[i - 1] : null;
     const prevLabel = i > 0 ? out[i - 1].label : null;
