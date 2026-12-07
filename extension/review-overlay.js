@@ -347,10 +347,11 @@
           </div>
           <div class="controls">
             <button class="btn key-prev" type="button" title="Previous key moment (P)" aria-label="Previous key moment">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
             </button>
             <button class="btn key-next" type="button" title="Next key moment (Space / N)" aria-label="Next key moment">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+              <span>Next Moment</span>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
             </button>
           </div>
         </div>
@@ -900,9 +901,9 @@
       font-size: 13px; font-weight: 600; line-height: 1.2;
       font-variant-numeric: tabular-nums; flex-shrink: 0; }
     .eval-pill[hidden] { display: none; }
-    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
-    .btn { display: inline-flex; align-items: center; justify-content: center; height: 40px;
-      font-family: inherit; border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
+    .controls { display: grid; grid-template-columns: 56px 1fr; gap: 8px; padding: 8px 10px 10px; background: #22201d; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 40px;
+      font-family: inherit; font-size: 14px; font-weight: 600; border: 0; outline: none; border-radius: 5px; cursor: pointer; color: #e8e6e3;
       background: linear-gradient(to bottom, #3d3a36 0%, #302d2a 100%);
       box-shadow: 0 2px 5px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.08), inset 0 -2px 0 rgba(0,0,0,.28);
       transition: background .12s, transform .06s, box-shadow .12s; }
