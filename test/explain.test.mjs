@@ -1068,3 +1068,35 @@ test('a recommended capture can sacrifice the piece that takes', () => {
     bestUci: 'e5f7', bestScore: { cp: 0 }, bestPv: ['e5f7', 'e8f7'], playedScore: { cp: -180 },
   }), /sacrifice/);
 });
+
+test('a setup move can allow a later skewer that wins the exchange', () => {
+  const move = {
+    san: 'h6', uci: 'h7h6', color: 'black', label: 'miss', ply: 40,
+    fenBefore: '2rr4/pp1q1pkp/5np1/3pb1B1/8/2P2B1P/PPQR1PP1/R5K1 b - - 5 20',
+    fenAfter: '2rr4/pp1q1pk1/5npp/3pb1B1/8/2P2B1P/PPQR1PP1/R5K1 w - - 0 21',
+    bestUci: 'd7c7', bestPv: ['d7c7', 'c2a4'], bestScore: { cp: -58 }, playedScore: { cp: -462 },
+    replyUci: 'g5f6', replyPv: ['g5f6', 'e5f6', 'f3g4', 'd7b5', 'g4c8', 'd8c8'],
+  };
+  assert.equal(explainMove(move), 'This allows the opponent to win material through an eventual skewer.');
+  assert.doesNotMatch(explainMove({
+    ...move,
+    fenBefore: move.fenBefore.replace('2rr4', '1r1r4'),
+    fenAfter: move.fenAfter.replace('2rr4', '1r1r4'),
+    replyPv: move.replyPv.slice(0, 5),
+  }), /skewer/);
+  assert.doesNotMatch(explainMove({ ...move, replyPv: move.replyPv.slice(0, 4) }), /skewer/);
+});
+
+test('a delayed skewer names the rear piece when it is won outright', () => {
+  const move = {
+    san: 'Ke8', uci: 'f8e8', color: 'black', label: 'inaccuracy', ply: 64,
+    fenBefore: 'r4k2/1pPR4/pb1P3p/3n4/PP4p1/2P3P1/3N1PP1/6K1 b - - 4 32',
+    fenAfter: 'r3k3/1pPR4/pb1P3p/3n4/PP4p1/2P3P1/3N1PP1/6K1 w - - 5 33',
+    bestUci: 'd5f6', bestPv: ['d5f6', 'd7e7'], bestScore: { cp: -414 }, playedScore: { cp: -551 },
+    replyUci: 'd7h7', replyPv: ['d7h7', 'b6c7', 'h7h8', 'e8d7', 'h8a8'],
+  };
+  assert.equal(explainMove(move), 'This allows the opponent to win a rook through an eventual skewer.');
+  assert.doesNotMatch(explainMove({
+    ...move, replyPv: ['d7h7', 'b6c7', 'd6c7', 'a8c8', 'd2e4'],
+  }), /skewer/);
+});

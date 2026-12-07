@@ -238,7 +238,7 @@ function findPinOrSkewerFromSq(board, f0, r0, pieceType, color, fen) {
 }
 
 /** Detect if playing slider move `uci` on `fen` creates a new, safe, meaningful pin or skewer. */
-export function detectPinOrSkewer(fen, uci, replyUci) {
+function detectNewPinOrSkewer(fen, uci, replyUci) {
   if (!fen || !uci) return null;
   try {
     const before = new Chess(fen);
@@ -264,8 +264,48 @@ export function detectPinOrSkewer(fen, uci, replyUci) {
       if (chess.attackers(res.secondSq, king.color).includes(king.to)
         && !detectFreeCapture(chess.fen(), m.to + res.secondSq, { allowTrade: false })) return null;
     }
-    return { kind: res.kind, front: res.front, back: res.back };
+    return res;
   } catch { return null; }
+}
+
+export function detectPinOrSkewer(fen, uci, replyUci) {
+  const detail = detectNewPinOrSkewer(fen, uci, replyUci);
+  return detail && { kind: detail.kind, front: detail.front, back: detail.back };
+}
+
+/** Follow the next turn's skewer and verify what the attacker gains. */
+function winningDelayedSkewer(fen, pv) {
+  if (!fen || !pv || pv.length < 5) return null;
+  const [setup, response, attack, evade, capture] = pv;
+  try {
+    const chess = new Chess(fen);
+    chess.move(toMoveObj(setup));
+    chess.move(toMoveObj(response));
+    const move = chess.move(toMoveObj(attack));
+    if (!RAYS[move.piece] || !capture.startsWith(move.to)) return null;
+    const skewer = detectNewPinOrSkewer(move.before, attack, evade);
+    if (skewer?.kind !== 'skewer' || !evade.startsWith(skewer.firstSq)
+      || capture !== move.to + skewer.secondSq) return null;
+
+    const already = detectNewPinOrSkewer(fen, attack);
+    if (already?.kind === 'skewer' && already.secondSq === skewer.secondSq) {
+      const early = moveOnBoard(fen, attack);
+      const canExchangeSlider = new Chess(early.after).moves({ verbose: true }).some((reply) =>
+        reply.to === early.to && reply.captured && VAL[reply.piece] <= VAL[early.piece]);
+      if (!canExchangeSlider) return null;
+    }
+    const retreat = chess.move(toMoveObj(evade));
+    const payoff = chess.move(toMoveObj(capture));
+    if (payoff.captured !== skewer.secondType) return null;
+    const cost = exchangeGain(chess, payoff.to);
+    const gain = VAL[payoff.captured] - cost - (VAL[retreat.captured] ?? 0);
+    return gain > 0 ? { gain, piece: cost ? null : skewer.back } : null;
+  } catch { return null; }
+}
+
+function explainDelayedSkewer(skewer, prefix) {
+  const target = skewer.piece ? `a ${skewer.piece}` : 'material';
+  return `${prefix} ${target} through an eventual skewer.`;
 }
 
 /** Detect if moving a piece uncovers a check, a higher-value target, or an undefended piece. */
@@ -1760,6 +1800,12 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
       return `This misses an opportunity to win ${gain} through a ${check.kind}.`;
     }
   }
+  if (bestUci !== uci && bestPv?.[0] === bestUci) {
+    const skewer = winningDelayedSkewer(fenBefore, bestPv);
+    if (skewer && skewer.gain > (winningDelayedSkewer(fenBefore, [uci, ...(replyPv ?? [])])?.gain ?? 0)) {
+      return explainDelayedSkewer(skewer, 'This misses an opportunity to win');
+    }
+  }
   if (bestUci !== uci && offersDecoy(fenBefore, bestUci) && !offersDecoy(fenBefore, uci)) {
     return 'This misses an opportunity to decoy a piece away from its post.';
   }
@@ -2055,6 +2101,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
     if (check) return `This will win material through a ${check.kind}.`;
+    const skewer = replyPv?.length && winningDelayedSkewer(fenBefore, [uci, ...replyPv]);
+    if (skewer) return explainDelayedSkewer(skewer, 'This will win');
     const equalTrade = equalCaptureSequence(m, replyPv);
     if (equalTrade) return equalTrade;
     const fork = detectFork(fenBefore, uci);
@@ -2258,6 +2306,8 @@ export function explainMove({
     }
     const check = replyPv?.length && winningCheckContinuation(fenBefore, uci, [uci, ...replyPv]);
     if (check) return `This will win material through a ${check.kind}.`;
+    const skewer = replyPv?.length && winningDelayedSkewer(fenBefore, [uci, ...replyPv]);
+    if (skewer) return explainDelayedSkewer(skewer, 'This will win');
     if (replyPv?.[0]?.slice(2, 4) === uci?.slice(2, 4) && fenBefore && uci) {
       const equalTrade = equalCaptureSequence(moveOnBoard(fenBefore, uci), replyPv);
       if (equalTrade) return equalTrade;
@@ -2368,6 +2418,8 @@ export function explainMove({
       }
       const trapped = detectTrappedPiece(fenAfter, replyUci);
       if (trapped) return `This allows the ${trapped} to be trapped.`;
+      const skewer = replyPv?.[0] === replyUci ? winningDelayedSkewer(fenAfter, replyPv) : null;
+      if (skewer) return explainAlso(explainDelayedSkewer(skewer, 'This allows the opponent to win'));
       const lost = replyPv?.[0] === replyUci ? detectLostPieceInPv(fenBefore, fenAfter, replyPv, me) : null;
       if (lost === 'the exchange' && san?.startsWith('R') && uci?.slice(2, 4) === replyUci.slice(2, 4)) {
         return explainAlso('This moves the rook to an unsafe square and loses the exchange.');
@@ -2431,6 +2483,17 @@ export function explainMove({
       }
     }
     if (action) return action;
+    if (replyPv?.[0] === replyUci && bestPv?.[0] === bestUci) {
+      const skewer = winningDelayedSkewer(fenAfter, replyPv);
+      if (skewer) {
+        const best = moveOnBoard(fenBefore, bestUci);
+        const bestReply = best && winningDelayedSkewer(best.after, bestPv.slice(1));
+        const sameLine = best && winningDelayedSkewer(best.after, replyPv);
+        if (best && skewer.gain > Math.max(bestReply?.gain ?? 0, sameLine?.gain ?? 0)) {
+          return explainDelayedSkewer(skewer, 'This allows the opponent to win');
+        }
+      }
+    }
     const transition = explainEvaluationTransition(bestScore, playedScore, me);
     if (transition && replyUci && replyPv?.[0] === replyUci
       && replyUci.slice(2, 4) === uci?.slice(2, 4)

@@ -39,9 +39,9 @@ const positions = cases.map(({ fenBefore, san, ply = 1 }) => {
     sacrifice: chess.isGameOver() ? 0 : newSacrifice(fenBefore, fenAfter, move, MATERIAL.values[move.captured] ?? 0),
   };
 });
-const branches = align ? cases.map(({ bestMove, replySan }, i) => ({
+const branches = align ? cases.map(({ bestMove, replySan, replyLine }, i) => ({
   best: follow(positions[i].fenBefore, bestMove),
-  reply: follow(positions[i].fenAfter, replySan),
+  reply: follow(positions[i].fenAfter, replySan ?? replyLine?.[0]),
 })) : [];
 const searchable = (branch) => branch && !branch.mate && !branch.draw ? branch.fen : null;
 const fens = [...new Set(positions.flatMap((p, i) => [
@@ -66,18 +66,25 @@ try {
     if (branch && (branch.best || branch.reply)) {
       const best = continuation(branch.best, input.best);
       const reply = continuation(branch.reply, { uci: input.reply, score: input.replyScore, pv: input.replyPv });
+      const alignedInput = { ...position, label: reference.label, keyMoment: true,
+        tacticalError: Boolean(branch.reply) || (!branch.best && tacticalError),
+        bestUci: best?.uci, bestScore: best?.score, bestPv: best?.pv,
+        playedScore: input.played, secondScore: best?.uci === input.best?.uci ? input.second?.score : undefined,
+        replyUci: reply.uci, replyScore: reply.score, replyPv: reply.pv };
       output.aligned = {
         bestSan: reference.bestMove ?? bestSan,
         bestSource: branch.best ? 'chess.com' : 'local',
-        replySan: reference.replySan ?? replySan,
+        replySan: reference.replySan ?? reference.replyLine?.[0] ?? replySan,
         replySource: branch.reply ? 'chess.com' : 'local',
         label: reference.label,
-        explanation: explainMove({ ...position, label: reference.label, keyMoment: true,
-          tacticalError: Boolean(branch.reply) || (!branch.best && tacticalError),
-          bestUci: best?.uci, bestScore: best?.score, bestPv: best?.pv,
-          playedScore: input.played, secondScore: best?.uci === input.best?.uci ? input.second?.score : undefined,
-          replyUci: reply.uci, replyScore: reply.score, replyPv: reply.pv }),
+        explanation: explainMove(alignedInput),
       };
+      if (reference.replyLine?.length) {
+        const chess = new Chess(position.fenAfter);
+        const replyPv = reference.replyLine.map((san) => chess.move(san).lan);
+        if (replyPv[0] !== reply.uci) throw new Error('Observed reply does not match the first move of its line');
+        output.observedReplyExplanation = explainMove({ ...alignedInput, replyPv });
+      }
     }
     console.log(JSON.stringify(output));
   }
