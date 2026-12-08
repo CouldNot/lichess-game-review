@@ -648,6 +648,71 @@
       }
     }
 
+    let typeTimer = null;
+    let typeToken = 0;
+    const revealedPlies = new Set();
+
+    function stopTypewriter() {
+      typeToken++;
+      if (typeTimer != null) {
+        clearTimeout(typeTimer);
+        typeTimer = null;
+      }
+    }
+
+    function streamCoachText(text, plyIdx, token) {
+      if (!text) {
+        coachNote.hidden = true;
+        coachNote.textContent = '';
+        return;
+      }
+      coachNote.hidden = false;
+      if (revealedPlies.has(plyIdx)) {
+        coachNote.textContent = text;
+        return;
+      }
+      const words = text.split(' ');
+      let i = 0;
+      coachNote.textContent = '';
+      const step = () => {
+        if (token !== typeToken) return;
+        i++;
+        coachNote.textContent = words.slice(0, i).join(' ');
+        if (i < words.length) {
+          typeTimer = setTimeout(step, 22);
+        } else {
+          typeTimer = null;
+          revealedPlies.add(plyIdx);
+        }
+      };
+      step();
+    }
+
+    function renderCoachNote(p, plyIdx) {
+      stopTypewriter();
+      if (!p || isAnimating) {
+        coachNote.hidden = true;
+        coachNote.textContent = '';
+        return;
+      }
+      const token = typeToken;
+      if (typeof p.explanation === 'string') {
+        streamCoachText(p.explanation, plyIdx, token);
+        return;
+      }
+      coachNote.hidden = true;
+      coachNote.textContent = '';
+      if (!p.explainArgs) return;
+      chrome.runtime.sendMessage({ type: 'explain', args: p.explainArgs }, (res) => {
+        if (chrome.runtime.lastError) return;
+        const text = typeof res?.text === 'string' ? res.text : '';
+        p.explanation = text;
+        if (token === typeToken && activeInstance) {
+          streamCoachText(text, plyIdx, token);
+        }
+      });
+    }
+
     function renderState() {
       document.documentElement.classList.toggle('lgr-in-variation', inVariation);
       const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
@@ -664,6 +729,7 @@
         coachMove.textContent = 'Variation';
         coachMove.style.color = isLight ? '#5c5853' : '#c7c5c1';
         evalPill.hidden = true;
+        stopTypewriter();
         coachNote.hidden = true;
         coachExtra.hidden = false;
       } else if (!p) {
@@ -674,6 +740,7 @@
         coachMove.style.color = isLight ? '#33302d' : '#e8e6e3';
         evalPill.hidden = false;
         evalPill.textContent = '+0.2';
+        stopTypewriter();
         coachNote.hidden = true;
         coachExtra.hidden = true;
       } else {
@@ -687,9 +754,7 @@
         const ev = formatEval(p.evalAfter);
         evalPill.hidden = !ev;
         if (ev) evalPill.textContent = ev;
-        const note = p.explanation || '';
-        coachNote.hidden = !note;
-        if (note) coachNote.textContent = note;
+        renderCoachNote(p, currentPly);
         coachExtra.hidden = true;
       }
 
@@ -874,6 +939,7 @@
       document.documentElement.classList.remove('lgr-in-variation');
       document.documentElement.style.removeProperty('--lgr-move-tint');
       inlineStyle.remove();
+      stopTypewriter();
       boardHost.remove();
       graphHost.remove();
       panelHost.remove();

@@ -35,6 +35,8 @@ async function run({ jobId, game }) {
       openingName: game.opening ?? null,
       evaluate: (fens, onDone, options) => getPool().evaluate(fens, onDone, options),
       onProgress: (done, total) => send({ type: 'progress', jobId, done, total }),
+      lazyExplanations: true,
+      verifyDeep: false,
     });
     review.ms = Math.round(performance.now() - started);
     review.workers = pool?.size;

@@ -1,6 +1,7 @@
 // Service worker: talks to lichess's API, enforces "own finished games only", caches results,
 // and relays work to the offscreen document that hosts the engine.
 import { FINISHED_STATUSES, CONFIG_VERSION } from './core/config.js';
+import { explainMove } from './core/explain.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
 // Step-by-step logging, off by default: chrome.storage.local.set({ debug: true }) in this console.
@@ -101,8 +102,13 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Messages from the offscreen document only.
-chrome.runtime.onMessage.addListener((msg, sender) => {
+// Messages from content scripts (on-demand coach explanation) and offscreen document.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'explain' && sender.tab && msg.args) {
+    try { sendResponse({ text: explainMove(msg.args) || '' }); }
+    catch { sendResponse({ text: '' }); }
+    return;
+  }
   if (msg.target !== 'background' || sender.url !== chrome.runtime.getURL(OFFSCREEN_URL)) return;
   const job = jobs.get(msg.jobId);
   if (msg.type !== 'progress') log('offscreen ->', msg.type, msg.reason ?? '', msg.detail ?? '');

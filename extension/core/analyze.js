@@ -314,7 +314,7 @@ function uciToSan(fen, uci) {
   } catch { return null; }
 }
 
-export function labelPlies(input, params, { openingName = null } = {}) {
+export function labelPlies(input, params, { openingName = null, lazyExplanations = false } = {}) {
   const labels = classifyPlies(input, params);
   const plies = input.map((p, i) => {
     const isTop = Boolean(p.best && p.uci === p.best.uci);
@@ -343,10 +343,8 @@ export function labelPlies(input, params, { openingName = null } = {}) {
     };
   });
   const keys = markKeyMoments(plies, params);
-  return plies.map((p, i) => ({
-    ...p,
-    keyMoment: keys[i],
-    explanation: explainMove({
+  return plies.map((p, i) => {
+    const explainArgs = {
       ply: p.ply,
       label: p.label, san: p.san, uci: p.uci, color: p.color,
       keyMoment: keys[i], tacticalError: p.tacticalError, exposesSkewer: labels[i].exposesSkewer, exposesQueen: labels[i].exposesQueen,
@@ -361,8 +359,10 @@ export function labelPlies(input, params, { openingName = null } = {}) {
       prevUci: i > 0 ? plies[i - 1].uci : null,
       prevCaptured: i > 0 ? Boolean(input[i - 1].captured) : false,
       openingName,
-    }),
-  }));
+    };
+    if (lazyExplanations) return { ...p, keyMoment: keys[i], explanation: null, explainArgs };
+    return { ...p, keyMoment: keys[i], explanation: explainMove(explainArgs) };
+  });
 }
 
 function round(x) { return Math.round(x * 1e4) / 1e4; }
@@ -374,16 +374,20 @@ function round(x) { return Math.round(x * 1e4) / 1e4; }
 /**
  * @param ratings  {white, black} on chess.com's scale (see chessComRating); missing means refRating.
  */
-export async function analyzeGame({ sans, book, evaluate, ratings = {}, openingName = null, onProgress = () => {} }) {
+export async function analyzeGame({
+  sans, book, evaluate, ratings = {}, openingName = null, onProgress = () => {},
+  lazyExplanations = false, verifyDeep = true,
+}) {
   const prepared = preparePlies(sans, book);
   const fens = positionsToSearch(prepared);
   onProgress(0, fens.length);
   const evals = await evaluate(fens, (done) => onProgress(done, fens.length));
   const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: ratings[p.color] }));
-  // Keep the primary review if the supplemental search fails.
-  const pressureChecked = await verifyPinnedPressure(input, evaluate).catch(() => input);
-  const checked = await verifyMissedMates(pressureChecked, evaluate).catch(() => pressureChecked);
-  const plies = labelPlies(checked, undefined, { openingName });
+  // Optional deeper verification passes (skipped in live browser UI so 100% finishes immediately).
+  const checked = verifyDeep
+    ? await verifyMissedMates(await verifyPinnedPressure(input, evaluate).catch(() => input), evaluate).catch(() => input)
+    : input;
+  const plies = labelPlies(checked, undefined, { openingName, lazyExplanations });
   const accuracy = gameAccuracy(plies);
   const summary = {};
   for (const color of ['white', 'black']) {
