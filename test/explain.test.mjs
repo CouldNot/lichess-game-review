@@ -1968,3 +1968,44 @@ test('taking a free rook can also create a verified checkmate threat', () => {
     ...args, fenBefore: withoutRook(args.fenBefore), fenAfter: withoutRook(args.fenAfter),
   }), 'This captures a free rook.');
 });
+
+test('a pawn gain can survive a trade on a different square after a short variation', () => {
+  const fenBefore = '7r/pp3pk1/1np1bqp1/4p3/2p1P1p1/2NP2P1/PPP1BPK1/R2Q4 w - - 0 25';
+  const bestLine = ['e2g4', 'c4d3'];
+  const missed = {
+    label: 'miss', color: 'white', san: 'dxc4', uci: 'd3c4', fenBefore,
+    fenAfter: '7r/pp3pk1/1np1bqp1/4p3/2P1P1p1/2N3P1/PPP1BPK1/R2Q4 b - - 0 25',
+    bestUci: bestLine[0], bestPv: bestLine, replyUci: 'b6c4', replyPv: ['b6c4', 'e2g4'],
+  };
+  const missedWin = 'This misses an opportunity to capture a pawn and win material after the follow-up trades.';
+  assert.equal(explainMove(missed), missedWin);
+  assert.equal(explainMove({ ...missed, bestPv: [...bestLine, 'c2d3'] }), missedWin);
+  // A queen recapture on the second square would leave the bishop hanging.
+  assert.doesNotMatch(explainMove({ ...missed, bestPv: [...bestLine, 'd1d3'] }), /win material after the follow-up trades/);
+
+  const capture = { label: 'best', color: 'white', san: 'Bxg4', uci: bestLine[0], fenBefore,
+    replyUci: bestLine[1], replyPv: bestLine.slice(1) };
+  assert.equal(explainMove(capture), 'Capturing that pawn wins material after the follow-up trades.');
+  const blockRecaptures = (fen) => fen.replace('PPP1BPK1', 'PP1PBPK1');
+  assert.equal(explainMove({ ...capture, fenBefore: blockRecaptures(fenBefore) }), 'This is an equal trade.');
+  assert.doesNotMatch(explainMove({
+    ...missed, fenBefore: blockRecaptures(fenBefore), fenAfter: blockRecaptures(missed.fenAfter),
+  }), /win material after the follow-up trades/);
+});
+
+test('a quiet rook move prevents mate when the rook can now take on the mating square', () => {
+  const args = {
+    label: 'great', color: 'black', san: 'Rh8', uci: 'f8h8',
+    fenBefore: 'r4r2/pp1n1pk1/2p1bqp1/2p1p1p1/4P3/2NP1BP1/PPP2PKQ/R6R b - - 7 19',
+    fenAfter: 'r6r/pp1n1pk1/2p1bqp1/2p1p1p1/4P3/2NP1BP1/PPP2PKQ/R6R w - - 8 20',
+    bestUci: 'f8h8', replyUci: 'h2g1', replyPv: ['h2g1', 'g5g4'],
+  };
+  assert.equal(explainMove(args), 'This prevents checkmate.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('R6R b', 'R7 b'), fenAfter: args.fenAfter.replace('R6R w', 'R7 w'),
+  }), /prevents checkmate/);
+  assert.doesNotMatch(explainMove({
+    ...args, san: 'Re8', uci: 'f8e8', fenAfter: args.fenAfter.replace('r6r/', 'r3r3/'),
+    replyUci: 'h2h7', replyPv: ['h2h7'],
+  }), /prevents checkmate/);
+});

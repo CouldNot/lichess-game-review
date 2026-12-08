@@ -96,22 +96,13 @@ const ccGames = loadJsonl('calibration/chesscom-coach-lines.jsonl');
 const extraGames = loadJsonl(EXTRA_PATH);
 const baseline = fs.existsSync(BASELINE_PATH) ? JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')) : null;
 
-// Build url -> full SANs lookup so key-moment-only records in chesscom-coach-extra.jsonl can be replayed cleanly
-const sansByUrl = new Map();
-for (const src of [
+const fallbackSources = [
   'calibration/chesscom-reviews.jsonl',
   'calibration/chesscom-reviews-2.jsonl',
   'chesscom-reviews-brilliant-balanced.jsonl',
-]) {
-  for (const g of loadJsonl(src)) {
-    if (!g.url || sansByUrl.has(g.url)) continue;
-    let sans = g.sans || (g.moves ? g.moves.map((m) => (typeof m === 'string' ? m : m.san)) : null);
-    if (!sans && g.pgn) {
-      try { const ch = new Chess(); ch.loadPgn(g.pgn); sans = ch.history(); } catch {}
-    }
-    if (sans?.length) sansByUrl.set(g.url, sans);
-  }
-}
+];
+let fallbackGames;
+const fallbackSans = new Map();
 
 const MOTIFS = [
   ['fork', /\bfork/i],
@@ -178,7 +169,26 @@ function extractSans(cc) {
     try { const ch = new Chess(); ch.loadPgn(cc.pgn); const h = ch.history(); if (h.length) return h; } catch {}
   }
   if (cc.moves?.length) return cc.moves.map((m) => m.san);
-  return sansByUrl.get(cc.url) || null;
+  if (!cc.url) return null;
+  if (fallbackSans.has(cc.url)) return fallbackSans.get(cc.url);
+  fallbackGames ??= fallbackSources.flatMap(loadJsonl);
+  for (const game of fallbackGames) {
+    if (game.url !== cc.url) continue;
+    let sans = game.sans || game.moves?.map((move) => typeof move === 'string' ? move : move.san);
+    if (!sans && game.pgn) {
+      try {
+        const chess = new Chess();
+        chess.loadPgn(game.pgn);
+        sans = chess.history();
+      } catch {}
+    }
+    if (sans?.length) {
+      fallbackSans.set(cc.url, sans);
+      return sans;
+    }
+  }
+  fallbackSans.set(cc.url, null);
+  return null;
 }
 
 if (CACHE_MISSING) {

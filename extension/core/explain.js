@@ -990,6 +990,23 @@ function winningAbsolutePin(chess, move) {
   return pin?.kind === 'pin' && pin.back === 'king' && pinWins(chess, pin) ? pin.front : null;
 }
 
+/** A quiet move can stop a direct mate by guarding the mating square. */
+function guardsAgainstImmediateMate(fen, uci) {
+  const move = moveOnBoard(fen, uci);
+  if (!move || move.captured || /[+#]$/.test(move.san)) return false;
+  const after = new Chess(move.after);
+  const pass = move.before.split(' ');
+  pass[1] = after.turn();
+  pass[3] = '-';
+  const threatened = new Chess(pass.join(' '));
+  const stopsMate = threatened.moves({ verbose: true }).some((mate) => {
+    if (!mate.san.endsWith('#')) return false;
+    const check = moveOnBoard(move.after, mate.lan);
+    return Boolean(check && moveOnBoard(check.after, move.to + check.to)?.captured);
+  });
+  return stopsMate && !after.moves().some((san) => san.endsWith('#'));
+}
+
 /** Check tactics that work before the defense but can be answered by the newly placed defender. */
 function detectPreventedTactic(after, move) {
   if (move.captured || move.promotion || /[+#]$/.test(move.san) || move.flags.includes('k') || move.flags.includes('q')) return '';
@@ -1181,9 +1198,34 @@ function winningCheckContinuation(fen, uci, pv) {
   } catch { return null; }
 }
 
+/** Resolve a pawn capture answered by a pawn capture on a different square. */
+function crossSquarePawnTrade(fen, pv) {
+  if (!pv?.[0] || !pv[1] || pv[0].slice(2, 4) === pv[1].slice(2, 4)) return null;
+  const first = moveOnBoard(fen, pv[0]);
+  if (first?.captured !== 'p' || first.promotion || netCaptureValue(first) !== VAL.p) return null;
+  const reply = moveOnBoard(first.after, pv[1]);
+  if (reply?.captured !== 'p' || reply.promotion) return null;
+
+  const recaptures = new Chess(reply.after).moves({ verbose: true })
+    .filter((move) => move.to === reply.to && move.captured && !move.promotion && netCaptureValue(move) === VAL.p);
+  for (const recapture of recaptures) {
+    if (pv[2] && pv[2] !== recapture.lan) continue;
+    if (recapture.from !== first.to && exchangeGain(new Chess(recapture.after), first.to) === 0) return 'win';
+  }
+
+  // An unresolved profitable recapture, or further material in the PV, is insufficient evidence of equality.
+  if (recaptures.length || pv[2]) return null;
+  const pass = reply.after.split(' ');
+  pass[1] = reply.color;
+  pass[3] = '-';
+  return exchangeGain(new Chess(pass.join(' ')), first.to) === 0 ? 'equal' : null;
+}
+
 /** Find a settled gain from a capture, including a recapture delayed by an in-between move. */
 function winningCaptureSequence(fen, uci, pv) {
-  if (!fen || !uci || pv?.[0] !== uci || pv.length < 3) return null;
+  if (!fen || !uci || pv?.[0] !== uci) return null;
+  if (crossSquarePawnTrade(fen, pv) === 'win') return 'pawn';
+  if (pv.length < 3) return null;
   const target = uci.slice(2, 4);
   const delayed = pv[1].slice(2, 4) !== target;
   const recaptureIndex = delayed ? 3 : 1;
@@ -2694,7 +2736,10 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
   }
   if (!bestUci) return '';
   const trade = bestUci !== uci ? winningCaptureSequence(fenBefore, bestUci, bestPv) : null;
-  if (trade) return `This misses an opportunity to capture a ${trade} and win material after the follow-up trades.`;
+  if (trade && (trade !== 'pawn' || crossSquarePawnTrade(fenBefore, bestPv) !== 'win'
+    || replyPv?.[0] !== replyUci || crossSquarePawnTrade(fenBefore, [uci, ...(replyPv ?? [])]) !== 'win')) {
+    return `This misses an opportunity to capture a ${trade} and win material after the follow-up trades.`;
+  }
   const check = bestUci !== uci ? winningCheckContinuation(fenBefore, bestUci, bestPv) : null;
   if (check) {
     const playedLine = replyUci && replyPv?.[0] === replyUci ? [uci, ...replyPv] : null;
@@ -3023,6 +3068,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (m.captured && replyPv?.length) {
       const trade = winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]);
       if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
+      if (crossSquarePawnTrade(fenBefore, [uci, ...replyPv]) === 'equal') return 'This is an equal trade.';
     }
     if (m.captured && VAL[m.captured] === VAL[m.piece] && replyUci && replyPv?.[0] === replyUci) {
       const doubled = moveDoublesPawns(m, replyUci);
@@ -3317,6 +3363,7 @@ export function explainMove({
     const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
     if (counter === 'zwischenzug') return 'Great in-between move!';
     if (counter === 'counterthreat') return 'Great counterthreat!';
+    if (san?.startsWith('R') && guardsAgainstImmediateMate(fenBefore, uci)) return 'This prevents checkmate.';
     if (secondScore && 'mate' in secondScore && secondScore.mate < 0) return 'This stops checkmate.';
     const chkResp = classifyCheckResponse(fenBefore, uci);
     if (chkResp === 'capture') return 'Only move! Captures the checking piece.';

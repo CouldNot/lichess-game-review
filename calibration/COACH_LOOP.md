@@ -4,6 +4,8 @@ Make the local coach a demonstrable near-replica of Chess.com Game Review's obse
 
 ## Iteration
 
+Group three to five independently verified fixes in one candidate when the evidence is available. During development, run the focused test or replay for each affected branch. Run the full tests, invariant replay, and blind check once for the combined candidate before release. Carry forward a grade when the label and explanation are identical.
+
 1. **Pick a mismatch.** Use a development review, a fresh game, or an observed contrast. Write down what you expect to change the reference's decision and what should stay the same.
 2. **Collect the smallest useful evidence.** Use the browser to review positions that isolate the factor. Keep a nearby negative control. Record the full FEN, played move, reference label and text, recommended move or reply if shown, URL, and relevant preceding moves or review context. Replay the moves legally before using the observation.
 3. **Explain the decision.** Compare the local recommendation, reply, and reason. When the engines choose different moves, compare the reasoning on the same branch when possible. Record which disagreement comes from move selection and which comes from the coach rule.
