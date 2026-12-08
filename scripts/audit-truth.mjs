@@ -16,6 +16,7 @@ import { classificationInput, labelPlies } from '../extension/core/analyze.js';
 import { CONFIG_VERSION } from '../extension/core/config.js';
 import { explainMoveDebug } from '../extension/core/explain.js';
 import { exchangeGain } from '../extension/core/exchange.js';
+import { arrowForPly } from '../extension/core/keymoments.js';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
 const args = process.argv.slice(2);
@@ -71,57 +72,27 @@ function findTrueDiscoveries(fenBefore, uci) {
   const moverColor = move.color;
   const oppColor = moverColor === 'w' ? 'b' : 'w';
   const before = new Chess(fenBefore);
-  const [ff, fr] = sqToCoords(move.from);
+  const vacated = move.isEnPassant() ? [move.from, move.to[0] + move.from[1]] : [move.from];
   const out = [];
-
-  const dirs = [
-    [1, 0, ['r', 'q']], [-1, 0, ['r', 'q']], [0, 1, ['r', 'q']], [0, -1, ['r', 'q']],
-    [1, 1, ['b', 'q']], [1, -1, ['b', 'q']], [-1, 1, ['b', 'q']], [-1, -1, ['b', 'q']],
-  ];
-
-  for (const [df, dr, sliderTypes] of dirs) {
-    // 1. Scan backward from m.from on the BEFORE board to find a friendly slider
-    //    that existed BEFORE the move and was blocked by m.from.
-    let sliderSq = null;
-    let sliderType = null;
-    for (let step = 1; step < 8; step++) {
-      const sq = coordsToSq(ff - df * step, fr - dr * step);
-      if (!sq) break;
-      const p = before.get(sq);
-      if (!p) continue;
-      if (p.color === moverColor && sliderTypes.includes(p.type)) {
-        sliderSq = sq;
-        sliderType = p.type;
-      }
-      break;
+  for (const slider of piecesOf(before, moverColor).filter(({ type }) => 'brq'.includes(type))) {
+    if (slider.square === move.from || after.get(slider.square)?.type !== slider.type) continue;
+    const [f, r] = sqToCoords(slider.square);
+    const oldTargets = directTargetsFrom(before, slider.square, moverColor);
+    for (const target of directTargetsFrom(after, slider.square, moverColor)) {
+      if (before.get(target.sq)?.color !== oppColor || before.get(target.sq)?.type !== target.type
+        || oldTargets.some(({ sq }) => sq === target.sq)) continue;
+      const [tf, tr] = sqToCoords(target.sq);
+      const df = Math.sign(tf - f), dr = Math.sign(tr - r);
+      const opened = vacated.filter((sq) => {
+        const [vf, vr] = sqToCoords(sq);
+        for (let step = 1; step < Math.max(Math.abs(tf - f), Math.abs(tr - r)); step++) {
+          if (f + step * df === vf && r + step * dr === vr) return true;
+        }
+        return false;
+      });
+      if (opened.length) out.push({ sliderSq: slider.square, sliderType: slider.type,
+        targetSq: target.sq, targetType: target.type, opened });
     }
-    if (!sliderSq) continue;
-    // The slider MUST still be at sliderSq after the move (obviously true since m.from != sliderSq),
-    // and m.to must NOT lie on the segment between sliderSq and targetSq (otherwise the mover
-    // stayed on the ray and didn't uncover anything!).
-    let targetSq = null;
-    let targetType = null;
-    for (let step = 1; step < 8; step++) {
-      const sq = coordsToSq(ff + df * step, fr + dr * step);
-      if (!sq) break;
-      const p = after.get(sq);
-      if (!p) continue;
-      if (p.color === oppColor) {
-        targetSq = sq;
-        targetType = p.type;
-      }
-      break;
-    }
-    if (!targetSq) continue;
-    // Also make sure m.to did not land between sliderSq and m.from
-    let blockedBack = false;
-    for (let step = 1; step < 8; step++) {
-      const sq = coordsToSq(ff - df * step, fr - dr * step);
-      if (sq === sliderSq) break;
-      if (after.get(sq)) { blockedBack = true; break; }
-    }
-    if (blockedBack) continue;
-    out.push({ sliderSq, sliderType, targetSq, targetType });
   }
   return out;
 }
@@ -452,6 +423,11 @@ function auditCoachFacts(args, debug, push) {
   const primary = debug.primary;
   const immediate = debug.candidates.some((fact) => fact.branch === 'played' && fact.plyDepth === 0);
   const plainAttack = debug.text.match(new RegExp(`^This attacks the (?:opposing )?${PIECE_RE}\\b`, 'i'));
+  if (primary?.id === 'attacks_piece' && primary.branch === 'played' && primary.meta.target === 'pawn'
+    && root?.after.inCheck() && debug.candidates.some((fact) =>
+      fact.id === 'forcing_checks' && fact.branch === 'played' && fact.plyDepth === 0)) {
+    push('CHECK_CONTEXT', 'a pawn attack displaces the played move’s check');
+  }
   if (root && plainAttack) {
     const named = NAME_PIECE[plainAttack[1].toLowerCase()];
     const targets = directTargetsFrom(root.after, root.move.to, root.move.color).filter((target) => target.type === named);
@@ -683,7 +659,7 @@ function auditCoachFacts(args, debug, push) {
     if (id === 'check_evasion') {
       const checkers = checkersOn(node);
       const method = checkers.includes(moveVictim(node.move)) ? 'capture' : node.move.piece === 'k' ? 'evade' : 'block';
-      if (!checkers.length || meta.method !== method) fail('check evasion has no matching legal witness');
+      if (!checkers.length || meta.method !== method || branch === 'allows') fail('check evasion is missing or framed as a concession');
     }
     if (id === 'king_luft' || id === 'back_rank_weakness') {
       const victim = id === 'king_luft' ? node.move.color : meta.victimColor;
@@ -826,8 +802,12 @@ function auditCoachFacts(args, debug, push) {
     if (id === 'discovered_attack' || id === 'discovered_check') {
       const expected = id === 'discovered_check' ? 'king' : meta.target;
       const rays = findTrueDiscoveries(node.before.fen(), node.uci);
-      if (!rays.some((ray) => ray.sliderSq === squares[0] && ray.targetSq === squares[2]
+      if (!rays.some((ray) => ray.sliderSq === squares[0] && ray.opened.includes(squares[1]) && ray.targetSq === squares[2]
         && PIECE_NAME[ray.targetType] === expected)) fail('slider did not uncover a clear ray to claimed target');
+      if (id === 'discovered_check' && (meta.enPassant !== node.move.isEnPassant()
+        || meta.doubleCheck !== (node.after.attackers(squares[2], node.move.color).length > 1))) {
+        fail('the discovered-check mechanism is missing from the replay');
+      }
     }
     if (id === 'pin' || id === 'skewer') {
       const { pins, skewers } = findTruePinsAndSkewers(node.after, node.move.color);
@@ -845,6 +825,11 @@ function auditCoachFacts(args, debug, push) {
           : args.bestUci === args.uci ? args.bestScore ?? args.playedScore : args.playedScore;
         if (score?.mate !== meta.mateIn) fail('mate count is missing from cached engine score');
       } else if (!line[meta.terminalPly]?.after.isCheckmate() || !(meta.mateIn > 0)) fail('mate line does not end in checkmate');
+    }
+    if (id === 'stalemate' && !node.after.isStalemate()) fail('stalemate has no terminal witness');
+    if (id === 'insufficient_material' && !node.after.isInsufficientMaterial()) fail('insufficient material has no terminal witness');
+    if (id === 'repetition_draw' && (branch !== 'played' || plyDepth !== 0 || !args.repeatedPosition)) {
+      fail('a draw by repetition needs actual game history');
     }
     if (id === 'prevents_material_loss') {
       const start = node.before.get(meta.targetId);
@@ -907,7 +892,51 @@ function auditPly(gid, p, inp, debug) {
 
   // 1. Surface invariants
   auditCoachFacts(p.explainArgs, debug, push);
+  if (p.label === 'forced' && !after.isGameOver()
+    && !['check_evasion', 'only_legal_move'].includes(debug.primary?.id)) {
+    push('FORCED_MOVE_CONTEXT', 'an only move is explained without its compulsory context');
+  }
+  if (debug.primary?.id === 'favorable_trade' && debug.primary.meta.settledPly < 5
+    && debug.primary.meta.capture?.netGain > 0 && /come(?:s)? out ahead in material/i.test(msg)) {
+    push('VAGUE_IMMEDIATE_TRADE', 'an immediate positive exchange omitted the known capture');
+  }
+  if (after.isInsufficientMaterial() && p.label !== 'book' && debug.primary?.id !== 'insufficient_material') {
+    push('TERMINAL_DRAW_CONTEXT', 'a move that leaves insufficient material is explained without the draw');
+  }
+  const branch = debug.primary?.branch;
+  if (branch === 'allows' && ['forced_mate', 'back_rank_mate', 'smothered_mate'].includes(debug.primary?.id)
+    && debug.secondary?.branch === 'misses' && debug.secondary.domain !== 'mate') {
+    push('MATE_PRIORITY', 'an allowed forced mate is paired with a lesser missed material opportunity');
+  }
+  if (branch === 'allows' && ['hanging_piece', 'ignored_hanging_threat'].includes(debug.primary?.id)
+    && debug.secondary?.id === 'free_capture' && debug.primary.meta.target === debug.secondary.meta.target
+    && debug.primary.meta.capture?.cost === 0 && !/\byour .*opponent’s\b/i.test(msg)) {
+    push('AMBIGUOUS_OWNERSHIP', 'opposite outcomes name the same piece type without saying whose pieces they are');
+  }
+  if (['blunder', 'mistake', 'miss', 'inaccuracy'].includes(p.label) && ['allows', 'misses'].includes(branch)) {
+    const arrow = arrowForPly({ ...p, explainBranch: branch });
+    const expected = branch === 'allows' ? p.reply : p.best !== p.uci ? p.best : null;
+    if ((arrow ? arrow.from + arrow.to : null) !== (expected?.slice(0, 4) ?? null)) {
+      push('ARROW_BRANCH', 'the arrow does not point to the line used by the primary explanation');
+    }
+  }
   if (sentences.length > 2) push('FORMAT', 'more than two sentences');
+  const normalized = sentences.map((sentence) => sentence.toLowerCase().replace(/[^a-z ]/g, '').trim());
+  if (new Set(normalized).size !== normalized.length || /\b(\w+)\s+\1\b/i.test(msg)) {
+    push('DUPLICATE_COPY', 'the explanation repeats a word or a full sentence');
+  }
+  if (debug.primary?.id === debug.secondary?.id && (debug.primary?.id === 'mate_threat'
+    || debug.primary?.id === 'material_gain' && normalized.every((sentence) => sentence.includes('win material')))) {
+    push('REDUNDANT_PAIR', 'the explanation pairs two unspecific versions of the same idea');
+  }
+  if (/\ba (?:open|opposing|escape|in-between)\b|\ban (?:pawn|rook|bishop|queen|knight|king|series|forcing)\b/i.test(msg)) {
+    push('ARTICLE_AGREEMENT', 'the article does not agree with the next word');
+  }
+  if (!debug.primary && /ending is balanced/i.test(msg) && Math.abs(p.explainArgs.playedScore?.cp ?? 0) > 65) {
+    push('FALLBACK_BALANCE', 'balance copy disagrees with the evaluation');
+  }
+  if (debug.primary?.id === 'fork' && debug.primary.meta.target === debug.primary.meta.otherTarget
+    && !/\bboth\b/i.test(sentences[0])) push('AMBIGUOUS_FORK', 'two same-type fork targets are not distinguished');
   if (/\bthe engine\b|\bengine prefers\b/i.test(msg)) push('ENGINE_WORDING', 'mentions the engine');
   if (msg.includes('—')) push('EM_DASH', 'contains em-dash');
   if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');

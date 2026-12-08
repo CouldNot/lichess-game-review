@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Chess } from '../extension/vendor/chess.js';
+import { buildReview, preparePlies } from '../extension/core/analyze.js';
+import { arrowForPly } from '../extension/core/keymoments.js';
 import { explainMove, explainMoveDebug } from '../extension/core/explain.js';
 import { extractFacts, safeMobility, settledMaterial, survivesImmediateReply, traceLine } from '../extension/core/coach/facts.js';
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
@@ -321,15 +323,14 @@ test('a pawn break names the verified target instead of generic pawn structure',
 test('a material-winning pin includes the price paid in the continuation', () => {
   const { text, primary } = explainMoveDebug(nuanceRegressions['188707428812-paid-pin']);
   assert.equal(primary.id, 'pin');
-  assert.match(text, /queen for a bishop/);
-  assert.match(text, /pinning/);
+  assert.match(text, /pin the queen to the king and win it for a bishop/);
 });
 
 
 test('a tactic that occurs later is attributed to the continuation', () => {
   const primary = { id: 'pin', domain: 'tactic', branch: 'played', plyDepth: 2,
     meta: { target: 'pawn', anchor: 'bishop' } };
-  assert.equal(renderCoach({ primary }, {}), 'The continuation can win the pawn by pinning the pawn to the bishop.');
+  assert.equal(renderCoach({ primary }, {}), 'The continuation can win the pawn by pinning it to the bishop.');
 });
 
 test('a deep king hunt highlights the checks instead of reading the final trade ratio', () => {
@@ -661,4 +662,142 @@ test('capturing a lone passed pawn in an endgame does not claim breaching the ki
     playedScore: { cp: -600 }, replyUci: 'f3e2', replyScore: { cp: 600 }, replyPv: ['f3e2', 'f1f2', 'e2f2'],
   });
   assert.doesNotMatch(res.text, /shelter/i);
+});
+
+test('discoveries account for en passant and name double check', () => {
+  const enPassant = { label: 'best', uci: 'e5d6', fenBefore: '8/8/8/R2pP2k/8/8/8/7K w - d6 0 1' };
+  const ep = explainMoveDebug(enPassant);
+  assert.match(ep.text, /discovered check with en passant/);
+  assert.deepEqual(ep.primary.squares, ['a5', 'e5', 'h5']);
+  const double = explainMoveDebug({ label: 'best', uci: 'e2b5', fenBefore: '4k3/8/8/8/8/8/4B3/4R2K w - - 0 1' });
+  assert.equal(double.text, 'This gives double check.');
+  const pinned = extractFacts({ ...enPassant, fenBefore: '4r2k/8/8/3pP3/8/8/8/4K3 w - d6 0 1' });
+  assert.equal(pinned.lines.played.length, 0);
+});
+
+test('dead positions lead with the draw and retain legal underpromotion context', () => {
+  const drawn = { label: 'best', uci: 'c2d3', fenBefore: '7k/8/8/8/8/3n4/2B5/6K1 w - - 0 1' };
+  assert.equal(explainMove(drawn), 'This draws by insufficient material.');
+  const check = { label: 'best', uci: 'e7e8n', fenBefore: '8/4P1k1/8/8/8/8/8/6K1 w - - 0 1' };
+  assert.match(explainMove(check), /knight with check, leaving insufficient material/);
+  const rook = explainMove({ ...check, uci: 'e7e8r' });
+  assert.match(rook, /promotes the pawn to a rook/);
+  assert.doesNotMatch(rook, /insufficient material/);
+});
+
+test('draw claims by repetition rely on actual game history', () => {
+  const prepared = preparePlies(['Nf3','Nf6','Ng1','Ng8','Nf3','Nf6','Ng1','Ng8'], {});
+  assert.equal(prepared.at(-2).repeatedPosition, false);
+  assert.equal(prepared.at(-1).repeatedPosition, true);
+  const evals = new Map(prepared.map((p) => [p.fenBefore, [{ uci: p.uci, score: { cp: 0 }, pv: [p.uci] }]]));
+  evals.set(prepared.at(-1).fenAfter, [{ uci: 'g1f3', score: { cp: 0 }, pv: ['g1f3'] }]);
+  const reviewed = buildReview(prepared, evals).at(-1);
+  assert.match(reviewed.explanation, /repeats the position.*draw can be claimed/);
+  assert.doesNotMatch(explainMove({ label: 'best', fenBefore: prepared.at(-1).fenBefore, uci: 'f6g8' }), /repeats the position/);
+});
+
+test('arrows follow the coached line for both a missed chance and an allowed reply', () => {
+  const ply = { color: 'white', uci: 'e1g1', best: 'd4e5', reply: 'e5d4' };
+  assert.deepEqual(arrowForPly({ ...ply, label: 'blunder', explainBranch: 'misses' }), { from: 'd4', to: 'e5', color: 'green' });
+  assert.deepEqual(arrowForPly({ ...ply, label: 'miss', explainBranch: 'allows' }), { from: 'e5', to: 'd4', color: 'red' });
+  assert.equal(arrowForPly({ ...ply, label: 'miss', explainBranch: 'allows', reply: null }), null);
+});
+
+test('check evasion is not presented as a concession, and a same-type fork names both targets', () => {
+  const evade = explainMoveDebug({
+    label: 'miss', uci: 'f6g6', fenBefore: '6k1/p2rr3/1p3Q2/3Pp1pp/2P5/2P1q3/PKR4P/8 w - - 3 32',
+    bestUci: 'c2f2', bestPv: ['c2f2', 'e3d3', 'f2f5'],
+    replyPv: ['g8f8', 'g6h6', 'e7g7', 'h6h8', 'f8f7', 'h8h5'],
+  });
+  assert.ok(!evade.candidates.some((fact) => fact.id === 'check_evasion' && fact.branch === 'allows'));
+  const fork = explainMove({
+    label: 'mistake', uci: 'b7b6', fenBefore: '1rbr2k1/pp3ppp/3n4/3N4/8/3B4/PPP2PPP/R4RK1 b - - 1 16',
+    replyPv: ['d5e7','g8f8','e7c6','c8f5','c6b8','f5d3','c2d3','d8b8','a1c1'],
+  });
+  assert.match(fork, /fork both rooks and win one of them/);
+});
+
+test('duplicated generic comparisons do not occupy both sentences', () => {
+  const mate = (branch) => ({ id: 'mate_threat', domain: 'mate', branch, pieces: [],
+    squares: [], plyDepth: 0, confidence: 1, materialDelta: 0, meta: {} });
+  const { secondary } = rankFacts([mate('allows'), mate('misses')], { label: 'mistake' });
+  assert.equal(secondary, null);
+  const result = renderCoach({
+    primary: { id: 'forced_mate', domain: 'mate', branch: 'misses', meta: { mateIn: 7 } },
+    secondary: { id: 'pawn_promotion', branch: 'misses', plyDepth: 0, meta: { promotedTo: 'queen' } },
+  }, {});
+  assert.equal(result, 'Promoting to a queen would force mate in 7.');
+});
+
+test('a direct check takes priority over an incidental pawn attack and fallback copy stays calibrated', () => {
+  const attack = { id: 'attacks_piece', domain: 'positional', branch: 'played', plyDepth: 0,
+    pieces: ['knight', 'pawn'], squares: [], materialDelta: 0, confidence: 1, meta: { target: 'pawn' } };
+  const check = { ...attack, id: 'forcing_checks', domain: 'king_safety', meta: { checkCount: 1 } };
+  assert.equal(rankFacts([attack, check], { label: 'best' }).primary.id, 'forcing_checks');
+  const fallback = (played) => renderCoach({ primary: null }, { label: 'good', ply: 79, playedScore: { cp: played } });
+  assert.match(fallback(30), /balanced/);
+  assert.doesNotMatch(fallback(85), /balanced/);
+  assert.match(fallback(-180), /difficult to hold/);
+});
+
+test('rare templates retain readable, role-specific copy outside the cached coverage', () => {
+  const samples = [
+    ['backs_piece_with_pawn', 'misses', 'positional', { target: 'knight' }, /give the knight pawn support/],
+    ['preserves_pawn_structure', 'misses', 'positional', { piece: 'rook', target: 'bishop', weakness: 'doubled_pawns' }, /avoid doubling the pawns/],
+    ['smothered_mate', 'played', 'mate', { mateIn: 1 }, /smothered mate/],
+    ['stalemate', 'played', 'mate', {}, /stalemate/],
+    ['promotion_stoppage', 'allows', 'tactic', { target: 'rook' }, /promotion costs the rook/],
+    ['attraction', 'played', 'tactic', { piece: 'king' }, /draws the king out/],
+    ['interference', 'played', 'tactic', { target: 'rook' }, /cuts off the defense of the rook/],
+    ['x_ray', 'allows', 'tactic', { target: 'bishop' }, /an X-ray/],
+    ['back_rank_weakness', 'played', 'king_safety', {}, /vulnerable on the back rank/],
+    ['clean_recapture', 'played', 'trade', { target: 'bishop' }, /recaptures the bishop/],
+    ['pawn_offer_with_attack', 'played', 'tactic', { target: 'knight' }, /attacks the knight and offers the pawn/],
+    ['isolated_pawn', 'played', 'positional', {}, /neighboring file/],
+    ['doubled_pawns', 'played', 'positional', {}, /doubles your pawns/],
+  ];
+  for (const [id, branch, domain, meta, expected] of samples) {
+    const text = renderCoach({ primary: { id, branch, domain, meta, plyDepth: 0 } }, { label: 'mistake' });
+    assert.match(text, expected, id);
+    assert.doesNotMatch(text, /undefined|null|\.\./, id);
+  }
+});
+
+test('castling respects lost rights and transit-square attacks while a legal castle can give check', () => {
+  const castle = { label: 'best', uci: 'e1g1', fenBefore: '5k2/8/8/8/8/8/8/4K2R w K - 0 1' };
+  assert.match(explainMove(castle), /castles kingside/);
+  assert.equal(traceLine(castle.fenBefore, [castle.uci])[0].after.inCheck(), true);
+  assert.equal(traceLine(castle.fenBefore.replace(' w K ', ' w - '), [castle.uci]).length, 0);
+  assert.equal(traceLine('k4r2/8/8/8/8/8/8/4K2R w K - 0 1', [castle.uci]).length, 0);
+});
+
+test('an only move leads with its compulsory context ahead of an independent later capture', () => {
+  const text = explainMove({
+    label: 'forced', uci: 'g8h7', fenBefore: '4R1k1/p5p1/2K3Nr/2P5/8/8/Pr6/5R2 b - - 5 35',
+    replyPv: ['e8e6', 'h6g6'],
+  });
+  assert.match(text, /moves the king out of check|Only legal move/);
+});
+
+test('an immediate favorable trade names its target when the compensation is not known', () => {
+  const { text } = explainMoveDebug({
+    label: 'best', uci: 'd4c5', fenBefore: 'r4rk1/p3qpp1/Qp3n1p/1Nnp4/2pP4/4P1B1/PP3PPP/2RR2K1 w - - 0 21',
+    replyPv: ['f8c8', 'c5c6', 'c8c6', 'a6a3'],
+  });
+  assert.match(text, /wins material by taking the knight/);
+});
+
+test('an allowed forced mate stands alone when the other line merely wins material', () => {
+  const mate = capture('forced_mate', 'allows', { domain: 'mate', plyDepth: 1, meta: { mateIn: 4 } });
+  const pawn = capture('free_capture', 'misses', { materialDelta: 3, plyDepth: 0 });
+  const { primary, secondary } = rankFacts([mate, pawn], { label: 'mistake' });
+  assert.equal(primary.id, 'forced_mate');
+  assert.equal(secondary, null);
+});
+
+test('opposite lines name who owns each piece when both captures involve rooks', () => {
+  const fact = (id, branch) => ({ id, branch, domain: 'tactic', plyDepth: 1,
+    meta: { target: 'rook', capture: { cost: 0 } } });
+  assert.equal(renderCoach({ primary: fact('hanging_piece', 'allows'), secondary: fact('free_capture', 'misses') }, {}),
+    'This gives away your rook. You could have taken the opponent’s rook for free.');
 });

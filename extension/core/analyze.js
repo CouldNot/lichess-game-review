@@ -242,6 +242,7 @@ export function preparePlies(sans, book) {
       bookOpening: isBook ? currentOpening : null,
       fenBefore,
       fenAfter,
+      repeatedPosition: chess.isThreefoldRepetition(),
       terminal: chess.isCheckmate() ? 'mate' : (chess.isStalemate() || chess.isInsufficientMaterial()) ? 'draw' : null,
       sacrifice: (chess.isGameOver() || (isBook && i < BOOK_MAX_PLY)) ? 0 : newSacrifice(fenBefore, fenAfter, m, m.captured ? MATERIAL.values[m.captured] : 0),
     };
@@ -360,6 +361,7 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
       keyMoment: keys[i], tacticalError: p.tacticalError, exposesSkewer: labels[i].exposesSkewer, exposesQueen: labels[i].exposesQueen,
       discoveredQueenLoss: labels[i].discoveredQueenLoss,
       fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
+      repeatedPosition: input[i].repeatedPosition,
       bestUci: p.best, bestScore: (input[i].verifiedMissedMate ?? input[i].best)?.score ?? null,
       bestPv: (input[i].verifiedMissedMate ?? input[i].best)?.pv ?? null,
       playedScore: input[i].played ?? null,

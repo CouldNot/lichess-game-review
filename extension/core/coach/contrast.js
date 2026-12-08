@@ -62,6 +62,8 @@ export function contrastFacts({ facts, comparison, lines }, args) {
   return facts.filter((fact) => {
     switch (fact.branch) {
       case 'allows':
+        // The opponent's obligation to answer a check is context, not a concession.
+        if (fact.id === 'check_evasion') return false;
         // Already facing the same forced mate is not a consequence of this move.
         if (MATES.has(fact.id) && args.bestScore?.mate < 0
           && -args.bestScore.mate <= fact.meta.mateIn + 2) return false;
@@ -86,7 +88,7 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         if (PAWN_WEAKNESSES.has(fact.id)) return error && fact.plyDepth === 0 && fact.meta.avoidedByBest;
         if (!error && fact.id === 'passive_retreat') return false;
         if (error) {
-          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat', 'stalemate'].includes(fact.id)
+          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat', 'stalemate', 'insufficient_material', 'repetition_draw'].includes(fact.id)
             && !missed.some((candidate) => shared(fact, candidate));
         }
         return true;

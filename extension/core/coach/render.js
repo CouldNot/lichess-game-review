@@ -52,12 +52,19 @@ function material(fact) {
     && ['exchange_win', 'favorable_trade', 'hanging_piece'].includes(fact.id)) {
     return `This gives up the ${capture.capturedPiece} for ${pieceList(capture.compensation)}`;
   }
+  if (!pieces && fact.id === 'favorable_trade' && capture?.netGain > 0) {
+    return tactic(fact, `win material by taking the ${capture.capturedPiece}`,
+      `wins material by taking the ${capture.capturedPiece}`);
+  }
   return pieces ? tactic(fact, `win ${pieces}`, `wins ${pieces}`)
     : tactic(fact, 'come out ahead in material', 'comes out ahead in material');
 }
 
 function mate(fact, args) {
   if (fact.id === 'prevents_mate') return 'This prevents an immediate checkmate';
+  if (fact.id === 'insufficient_material') return action(fact.branch,
+    'reach a draw by insufficient material', 'draws by insufficient material');
+  if (fact.id === 'repetition_draw') return 'This repeats the position, so a draw can be claimed';
   if (fact.id === 'stalemate') {
     if (fact.branch === 'allows') return 'This allows a stalemate';
     if (fact.branch === 'misses') return 'This misses a stalemate';
@@ -97,12 +104,14 @@ function checkDescription(fact) {
     `${thirdPerson} with ${checkingPhrase(fact.meta)}`);
 }
 
-function tacticalPrize(fact) {
-  const { target, capture } = fact.meta;
+function tacticalPrice(fact) {
+  const { capture } = fact.meta;
   const price = capture?.compensation ?? [];
-  return `the ${target}${!isDeepPayoff(fact) && capture?.cost > 0 && capture.netGain > 0 && price.length
-    ? ` for ${pieceList(price)}` : ''}`;
+  return !isDeepPayoff(fact) && capture?.cost > 0 && capture.netGain > 0 && price.length
+    ? ` for ${pieceList(price)}` : '';
 }
+
+const tacticalPrize = (fact) => `the ${fact.meta.target}${tacticalPrice(fact)}`;
 
 const POSITIONAL = {
   simplifies: ({ target, piece }) => [
@@ -145,7 +154,8 @@ const POSITIONAL = {
   blocks_attack: ({ target }) => [`cut off the attack on the ${target}`, `cuts off the attack on the ${target}`],
   defends_piece: ({ target }) => [`protect the threatened ${target}`, `protects the threatened ${target}`],
   saves_piece: ({ target }) => [`move the threatened ${target} to safety`, `moves the threatened ${target} to safety`],
-  changes_capturer: ({ piece, target }) => [`take the ${target} with the ${piece}`, ''],
+  changes_capturer: ({ piece, target }) => [piece === target
+    ? `use your ${piece} for the capture` : `take the ${target} with the ${piece}`, ''],
   gains_tempo: ({ piece, target, develops }) => develops
     ? [`develop the ${piece} with an attack on the ${target}`, `develops the ${piece} with an attack on the ${target}`]
     : (piece
@@ -240,7 +250,7 @@ function describe(fact, args) {
       if (branch === 'allows') return `This lets the opponent take the ${target} for free`;
       return tactic(fact, verb, `captures a free ${target}`);
     }
-    case 'clean_recapture': return action(branch, `regain the material by taking the ${target}`, `recaptures the ${target} and restores the material balance`);
+    case 'clean_recapture': return action(branch, `recapture the ${target}`, `recaptures the ${target}`);
     case 'equal_trade': {
       const compensation = meta.capture?.compensation;
       const [given] = compensation ?? [];
@@ -262,18 +272,30 @@ function describe(fact, args) {
     case 'hanging_piece': return meta.capture?.cost === 0
       ? `This gives away a free ${target}` : material(fact);
     case 'abandoned_defender': return `Moving the ${meta.defender} lets the opponent win the ${target}`;
-    case 'discovered_check': return tactic(fact, 'uncover a discovered check', 'gives a discovered check');
+    case 'discovered_check':
+      if (meta.doubleCheck) return tactic(fact, 'give double check', 'gives double check');
+      if (meta.enPassant) return tactic(fact, 'give a discovered check with en passant', 'gives a discovered check with en passant');
+      return tactic(fact, 'give a discovered check', 'gives a discovered check');
     case 'discovered_attack': {
       const payoff = `win ${tacticalPrize(fact)}`;
       return tactic(fact, `${payoff} with a discovered attack`, `${payoff.replace('win', 'wins')} with a discovered attack`);
     }
     case 'fork': {
+      if (meta.otherTarget === target) {
+        const forked = `both ${target}s`;
+        const result = `one of them${tacticalPrice(fact)}`;
+        return tactic(fact, `fork ${forked} and win ${result}`, `forks ${forked} and wins ${result}`);
+      }
       const prize = tacticalPrize(fact);
       const payoff = `win ${prize} with a fork on the ${meta.otherTarget} and ${target}`;
       return tactic(fact, payoff, `forks the ${target} and ${meta.otherTarget}, winning ${prize}`);
     }
-    case 'pin': return tactic(fact, `win ${tacticalPrize(fact)} by pinning the ${target} to the ${meta.anchor}`,
-      `pins the ${target} to the ${meta.anchor} and wins ${tacticalPrize(fact)}`);
+    case 'pin': {
+      const price = tacticalPrice(fact);
+      return tactic(fact, price ? `pin the ${target} to the ${meta.anchor} and win it${price}`
+        : `win the ${target} by pinning it to the ${meta.anchor}`,
+      `pins the ${target} to the ${meta.anchor} and wins it${price}`);
+    }
     case 'skewer': return tactic(fact, `skewer the ${meta.front} and win ${tacticalPrize(fact)}`,
       `skewers the ${meta.front} and wins ${tacticalPrize(fact)}`);
     case 'removes_defender': return tactic(fact, `remove the defender and win the ${target}`, `removes the defender and wins the ${target}`);
@@ -309,12 +331,12 @@ function fallback(args) {
     if (best >= -65 && played <= -120) return 'This tips the position in the opponent’s favor.';
     if (played <= -170) return 'This makes an already difficult position harder to hold.';
     if (best >= 75 && played >= 65) return 'The advantage is still there, but it’s harder to convert now.';
-    if (Math.abs(best) <= 65 && Math.abs(played) <= 100) return 'A more accurate move would have kept the balance.';
+    if (Math.abs(best) <= 65 && Math.abs(played) <= 100) return 'The position is still close, but this gives up some ground.';
     return endgame ? 'This makes the ending harder to play.' : 'This makes the position harder to play.';
   }
   if (played >= 100) return 'You have the advantage here.';
-  if (played <= -110) return 'This gives you a better chance to hold.';
-  if (endgame) return 'The ending is balanced.';
+  if (played <= -110) return 'The position is difficult to hold.';
+  if (endgame && Math.abs(played) <= 65) return 'The ending is balanced.';
   return ply <= 16 ? 'This is a sound opening move.' : 'This is a solid move.';
 }
 
@@ -330,6 +352,26 @@ export function renderCoach({ primary, secondary }, args) {
   const first = describe(primary, args);
   if (!first) return fallback(args);
   if (!secondary) return `${first}.`;
+  if (primary.branch === 'allows' && secondary.branch === 'misses' && primary.meta.target === secondary.meta.target
+    && secondary.id === 'free_capture' && secondary.meta.capture?.cost === 0) {
+    const target = primary.meta.target;
+    if (primary.id === 'ignored_hanging_threat') {
+      return `This ignores the threat to your ${target}. You could have taken the opponent’s ${target} for free.`;
+    }
+    if (primary.id === 'hanging_piece' && primary.meta.capture?.cost === 0) {
+      return `This gives away your ${target}. You could have taken the opponent’s ${target} for free.`;
+    }
+  }
+  if (primary.id === 'insufficient_material' && secondary.id === 'pawn_promotion') {
+    return `${describe(secondary, args)}, leaving insufficient material for checkmate.`;
+  }
+  if (primary.domain === 'mate' && primary.meta.mateIn && secondary.id === 'pawn_promotion') {
+    const { promotedTo, givesCheck } = secondary.meta;
+    if (primary.branch === 'misses' && secondary.plyDepth === 0) {
+      return `Promoting to ${article(promotedTo)} ${promotedTo} would force mate in ${primary.meta.mateIn}.`;
+    }
+    return `${first}. The line includes a promotion to ${article(promotedTo)} ${promotedTo}${givesCheck ? ' with check' : ''}.`;
+  }
   if (primary.id === 'check_evasion' && secondary.id === 'offers_trade') return `${first} and offers ${tradeOffer(secondary.meta)}.`;
   if (secondary.id === 'forcing_checks') {
     if (primary.id === 'breaches_king_shelter' && secondary.meta.checks?.[1]) {

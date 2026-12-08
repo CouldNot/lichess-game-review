@@ -41,15 +41,14 @@
   function arrowForPly(p, viewerColor) {
     if (!p) return null;
     const toArrow = (uci, color) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), color });
-    const isPunish = p.label === 'blunder'
-      || (p.label === 'mistake' && (p.explainBranch ? p.explainBranch === 'allows' : p.tacticalError))
-      || (p.label === 'inaccuracy' && p.explainBranch === 'allows');
-    if (isPunish && p.reply) {
-      return toArrow(p.reply, p.color === viewerColor ? 'red' : 'blue');
+    const error = ['blunder', 'mistake', 'miss', 'inaccuracy'].includes(p.label);
+    const isPunish = error && (p.explainBranch === 'allows' || (p.explainBranch !== 'misses'
+      && (p.label === 'blunder' || p.label === 'mistake' && !p.explainBranch && p.tacticalError)));
+    if (isPunish) {
+      if (p.reply) return toArrow(p.reply, p.color === viewerColor ? 'red' : 'blue');
+      if (p.explainBranch === 'allows') return null;
     }
-    if ((p.label === 'miss' || p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'blunder') && p.best && p.best !== p.uci) {
-      return toArrow(p.best, 'green');
-    }
+    if (error && p.best && p.best !== p.uci) return toArrow(p.best, 'green');
     if (p.label === 'brilliant' && p.reply && ((p.replySan && p.replySan.includes('x')) || (p.to && p.reply.slice(2, 4) === p.to))) {
       return toArrow(p.reply, 'orange');
     }

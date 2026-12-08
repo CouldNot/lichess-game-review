@@ -242,8 +242,9 @@ function collector(facts, line, branch, nodes, prioritizeRoot = false) {
 function terminalMate(nodes, color, score, start, add) {
   const first = nodes[start];
   if (!first) return;
-  if (first.after.isStalemate()) {
-    add('stalemate', 'mate', first, [], [first.move.to], {}, 0, 1);
+  if (first.after.isStalemate() || first.after.isInsufficientMaterial()) {
+    const id = first.after.isStalemate() ? 'stalemate' : 'insufficient_material';
+    add(id, 'mate', first, [], [first.move.to]);
     return;
   }
   const terminal = nodes.at(-1);
@@ -284,16 +285,22 @@ function discoveredRays(nodes, node, color, gain, add) {
   const { before, after, move } = node;
   if (move.isKingsideCastle() || move.isQueensideCastle()) return;
   const enemy = other(color);
-  for (const [df, dr] of RAYS.q) {
-    const rear = firstPieceAlongRay(before.board(), file(move.from), rank(move.from), -df, -dr);
+  const board = after.board();
+  const seen = new Set();
+  const unblocked = move.isEnPassant() ? [move.from, node.victim] : [move.from];
+  for (const origin of unblocked) for (const [df, dr] of RAYS.q) {
+    const rear = firstPieceAlongRay(board, file(origin), rank(origin), -df, -dr);
     if (!rear || rear.piece.color !== color || !RAYS[rear.piece.type]?.some(([f, r]) => f === df && r === dr)) continue;
-    const target = firstPieceAlongRay(after.board(), file(move.from), rank(move.from), df, dr);
+    const target = firstPieceAlongRay(board, file(origin), rank(origin), df, dr);
     if (!target || target.piece.color !== enemy) continue;
     const oldTarget = before.get(target.square);
     const slider = rear.square;
-    if (!oldTarget || oldTarget.color !== enemy || oldTarget.type !== target.piece.type
-      || !after.attackers(target.square, color).includes(slider)) continue;
-    const deliveredCheck = target.piece.type === 'k' && !after.attackers(target.square, color).includes(move.to);
+    const ray = slider + target.square;
+    if (!oldTarget || oldTarget.color !== enemy || oldTarget.type !== target.piece.type || slider === move.to
+      || before.attackers(target.square, color).includes(slider) || seen.has(ray)) continue;
+    seen.add(ray);
+    const deliveredCheck = target.piece.type === 'k' && after.inCheck();
+    const doubleCheck = deliveredCheck && after.attackers(target.square, color).length > 1;
     let next;
     for (const future of nodes.slice(node.ply + 1, node.ply + 5)) {
       if (future.move.color === color && future.move.from === slider
@@ -309,8 +316,9 @@ function discoveredRays(nodes, node, color, gain, add) {
     if (!winsTarget && !deliveredCheck) continue;
     if (gain <= 0 && (!deliveredCheck || node.ply > 1) && !after.isCheckmate()) continue;
     add(deliveredCheck ? 'discovered_check' : 'discovered_attack', 'tactic', node,
-      [NAMES[rear.piece.type], NAMES[target.piece.type]], [slider, move.from, target.square],
-      { target: NAMES[target.piece.type], targetId: next?.victimId, capturePly: winsTarget ? next.ply : undefined }, gain);
+      [NAMES[rear.piece.type], NAMES[target.piece.type]], [slider, origin, target.square],
+      { target: NAMES[target.piece.type], targetId: next?.victimId, capturePly: winsTarget ? next.ply : undefined,
+        enPassant: move.isEnPassant(), doubleCheck }, gain);
   }
 }
 
@@ -1197,6 +1205,9 @@ export function extractFacts(args) {
       own('only_legal_move', 'positional', played[0], [], [played[0].move.to]);
     }
     extractMoveConcepts(played, 0, ply, bestUci === uci ? args.bestScore ?? args.playedScore : args.playedScore, own);
+    if (args.repeatedPosition && !played[0].after.isGameOver()) {
+      own('repetition_draw', 'mate', played[0], [], [played[0].move.to]);
+    }
     extractMoveConcepts(played, 1, ply + 1, args.replyScore, allowed);
     immediateThreats(played, allowed);
     shieldFacts(played, own);
