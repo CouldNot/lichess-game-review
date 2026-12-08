@@ -1,3 +1,15 @@
 node_modules/
 extension/vendor/
 calibration/cache/
+calibration/chesscom-*.jsonl
+calibration/coach-contrasts.jsonl
+calibration/coach-baseline.json
+calibration/coach-report*.html
+calibration/coach-review.md
+calibration/judge-log.jsonl
+calibration/judge-batches/
+test/fixtures/chesscom/
+chesscom-*.jsonl
+chesscom-*.txt
+lichess-game-review.zip
+.DS_Store
