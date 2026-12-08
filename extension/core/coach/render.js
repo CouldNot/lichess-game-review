@@ -277,7 +277,7 @@ function describe(fact) {
     case 'intermezzo': return tactic(fact, `play an in-between move before taking the ${target}`, `plays an in-between move before taking the ${target}`);
     case 'interference': return tactic(fact, `cut off the defense of the ${target}`, `cuts off the defense of the ${target}`);
     case 'x_ray': return tactic(fact, `win the ${target} through an X-ray`, `wins the ${target} through an X-ray`);
-    case 'trapped_piece': return tactic(fact, `win the trapped ${target}`, `wins the trapped ${target}`);
+    case 'trapped_piece': return tactic(fact, `trap the ${target}`, `traps the ${target}`);
     default: return '';
   }
 }
