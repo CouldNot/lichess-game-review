@@ -1264,6 +1264,26 @@ function threatensFreePawn(fen, uci, pv) {
   } catch { return false; }
 }
 
+/** A knight can threaten a royal fork by taking a pawn on its next turn. */
+function pawnCaptureForkThreat(fen, uci, replyUci, replyPv) {
+  if (!replyPv?.[1] || replyPv[0] !== replyUci) return '';
+  const move = moveOnBoard(fen, uci);
+  if (move?.piece !== 'n' || !threatensFreePawn(fen, uci, [uci, ...replyPv])) return '';
+  const sameSide = move.after.split(' ');
+  sameSide[1] = move.color;
+  sameSide[3] = '-';
+  const probe = sameSide.join(' ');
+  const forkUci = replyPv[1];
+  const targets = detectForkTargets(probe, forkUci);
+  if (!targets?.some((target) => target.captured === 'k')) return '';
+  const fork = moveOnBoard(probe, forkUci);
+  const defenses = new Chess(fork.after).moves({ verbose: true });
+  if (!defenses.length) return '';
+  const target = targets.find((piece) => 'rq'.includes(piece.captured)
+    && defenses.every((reply) => netCaptureValue(moveOnBoard(reply.after, fork.to + piece.to)) > 0));
+  return target ? `This threatens to win a ${NAMES[target.captured]} through a fork.` : '';
+}
+
 function detectWonMaterialInPv(fenBefore, pv, moverColor) {
   const res = pvNetMaterialChange(fenBefore, pv, moverColor);
   if (!res || res.netDelta < 1) return null;
@@ -2270,7 +2290,7 @@ function queenEscapeLosesCounterplay(fen, uci, bestUci) {
 
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
 function explainBetterMoveAction({
-  fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv,
+  fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv, replyPv,
   kingShield, promotionBlocked,
 }) {
   if (!fenBefore || !bestUci) return '';
@@ -2416,7 +2436,13 @@ function explainBetterMoveAction({
     const pawnDef = detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me);
     if (pawnDef) return pawnDef;
 
-    if (missedOnlyWin) return ONLY_GOOD_MOVE_MISSED;
+    if (missedOnlyWin) {
+      if (threatensFreePawn(fenBefore, bestUci, bestPv)
+        && !threatensFreePawn(fenBefore, uci, [uci, ...(replyPv ?? [])])) {
+        return 'The better move was to threaten to capture a pawn.';
+      }
+      return ONLY_GOOD_MOVE_MISSED;
+    }
 
     // Tier 3: Phase-aware positional principles
     const endgame = nonPawnCount(fenBefore) <= 6;
@@ -2966,6 +2992,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (laterFork) return explainForkWin(laterFork, 'This will win');
     const equalTrade = equalCaptureSequence(m, replyPv);
     if (equalTrade) return equalTrade;
+    const pawnFork = m.piece === 'n' && pawnCaptureForkThreat(fenBefore, uci, replyUci, replyPv);
+    if (pawnFork) return pawnFork;
     const fork = detectFork(fenBefore, uci);
     const guardedTarget = !fork || fork.pieces.includes('pawn') ? defenderDisplacementThreat(fenBefore, uci) : null;
     if (guardedTarget) return `This threatens to win a ${guardedTarget} by eventually kicking a key defender.`;
@@ -3199,6 +3227,8 @@ export function explainMove({
       const equalTrade = equalCaptureSequence(moveOnBoard(fenBefore, uci), replyPv);
       if (equalTrade) return equalTrade;
     }
+    const pawnFork = pawnCaptureForkThreat(fenBefore, uci, replyUci, replyPv);
+    if (pawnFork) return pawnFork;
     const fork = detectFork(fenBefore, uci);
     const guardedTarget = !fork || fork.pieces.includes('pawn') ? defenderDisplacementThreat(fenBefore, uci) : null;
     if (guardedTarget) return `This threatens to win a ${guardedTarget} by eventually kicking a key defender.`;
@@ -3443,7 +3473,7 @@ export function explainMove({
     const promotionBlocked = !sameReplySquare && /^[a-h]/.test(san ?? '')
       && allowsOccupationOfPromotionSquare(fenBefore, uci, replyUci);
     const action = explainBetterMoveAction({
-      fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv,
+      fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv, replyPv,
       kingShield, promotionBlocked,
     });
     // The green arrow can point to a different piece while the danger is on the played square.

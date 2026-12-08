@@ -1882,3 +1882,36 @@ test('a sound knight exchange can drive a bishop back and miss a chance to isola
   }), 'This forces the opponent to double pawns.');
   assert.doesNotMatch(explainMove({ ...args, replyPv: ['f3e5', 'c6d5'] }), /passive/);
 });
+
+test('a verified next-turn pawn capture can explain the only good move and threaten a fork', () => {
+  const fenBefore = 'r1bnk1nr/ppp2pbp/4p1p1/4P3/8/2N2N2/PPP2PPP/R1B1KB1R w KQkq - 0 8';
+  const bestPv = ['c3b5', 'a8b8', 'b5c7', 'e8f8'];
+  const args = {
+    label: 'miss', san: 'Bd3', color: 'white', uci: 'f1d3', ply: 15, fenBefore,
+    fenAfter: 'r1bnk1nr/ppp2pbp/4p1p1/4P3/8/2NB1N2/PPP2PPP/R1B1K2R b KQkq - 1 8',
+    bestUci: bestPv[0], bestPv, bestScore: { cp: 388 }, playedScore: { cp: 49 }, secondScore: { cp: 98 },
+    replyUci: 'a7a6', replyPv: ['a7a6', 'c1f4'],
+  };
+  assert.equal(explainMove(args), 'The better move was to threaten to capture a pawn.');
+  assert.match(explainMove({ ...args, bestPv: bestPv.slice(0, 2) }), /only one good move/);
+
+  const played = {
+    label: 'great', san: 'Nb5', color: 'white', uci: 'c3b5', fenBefore,
+    fenAfter: 'r1bnk1nr/ppp2pbp/4p1p1/1N2P3/8/5N2/PPP2PPP/R1B1KB1R b KQkq - 1 8',
+    replyUci: 'e8f8', replyPv: ['e8f8', 'b5c7', 'a8b8'],
+  };
+  assert.equal(explainMove(played), 'This threatens to win a rook through a fork.');
+  assert.equal(explainMove({ ...played, label: 'best' }), 'This threatens to win a rook through a fork.');
+  const guardedPawn = (fen) => fen.replace('r1bnk1nr/ppp2pbp/4p1p1', 'r1b1k1nr/ppp2pbp/n3p1p1');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: guardedPawn(fenBefore), fenAfter: guardedPawn(args.fenAfter), bestPv: [bestPv[0], ...played.replyPv],
+  }), /threaten to capture a pawn/);
+  assert.doesNotMatch(explainMove({
+    ...played, fenBefore: guardedPawn(fenBefore), fenAfter: guardedPawn(played.fenAfter),
+  }), /win a rook through a fork/);
+  const rookAlreadySafe = (fen) => fen.replace('r1bnk1nr', '1rbnk1nr').replace('KQkq', 'KQk');
+  assert.doesNotMatch(explainMove({
+    ...played, fenBefore: rookAlreadySafe(fenBefore), fenAfter: rookAlreadySafe(played.fenAfter),
+    replyPv: played.replyPv.slice(0, 2),
+  }), /win a rook through a fork/);
+});
