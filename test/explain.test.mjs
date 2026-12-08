@@ -1836,3 +1836,49 @@ test('a pawn kick forces a passive bishop retreat when trading pawns does not re
   };
   assert.equal(explainMove(activeChoice), 'Activating the bishop was better.');
 });
+
+test('a sound knight exchange can drive a bishop back and miss a chance to isolate doubled pawns', () => {
+  const args = {
+    label: 'miss', san: 'Nf5', color: 'black', uci: 'e7f5',
+    fenBefore: '2kr3r/ppp1np1p/2b1p1p1/8/8/2PB1N2/P1P2PPP/1R1R2K1 b - - 6 16',
+    fenAfter: '2kr3r/ppp2p1p/2b1p1p1/5n2/8/2PB1N2/P1P2PPP/1R1R2K1 w - - 7 17',
+    bestUci: 'c6f3', bestPv: ['c6f3', 'g2f3', 'd8d5'],
+    replyUci: 'f3e5', replyPv: ['f3e5', 'c6e8'],
+    bestScore: { cp: 454 }, playedScore: { cp: 190 },
+  };
+  const retreat = 'This permits the opponent to force moving the bishop to a passive square.';
+  const structure = 'The better move was to force isolated doubled pawns.';
+  assert.equal(explainMove(args), retreat + ' ' + structure);
+  assert.equal(explainMove({ ...args, replyPv: args.replyPv.slice(0, 1) }), structure);
+  // The same recapture doubles the f-pawns, but an e-pawn leaves them connected.
+  assert.equal(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('P1P2PPP', 'P1P1PPPP'),
+    fenAfter: args.fenAfter.replace('P1P2PPP', 'P1P1PPPP'),
+  }), retreat);
+  const defendingRook = (fen) => fen.replace('2kr3r', '2kr1r2');
+  assert.equal(explainMove({
+    ...args, fenBefore: defendingRook(args.fenBefore), fenAfter: defendingRook(args.fenAfter),
+  }), structure);
+  const attack = {
+    label: 'best', san: 'Ne5', color: 'white', uci: 'f3e5',
+    fenBefore: args.fenAfter,
+    fenAfter: '2kr3r/ppp2p1p/2b1p1p1/4Nn2/8/2PB4/P1P2PPP/1R1R2K1 b - - 8 17',
+    replyUci: 'c6e8', replyPv: ['c6e8'],
+  };
+  assert.equal(explainMove(attack), 'This forces the opponent to move a bishop to a passive square.');
+  assert.doesNotMatch(explainMove({
+    ...attack, fenBefore: defendingRook(attack.fenBefore), fenAfter: defendingRook(attack.fenAfter),
+  }), /passive/);
+  const trade = {
+    label: 'best', san: 'Bxf3', color: 'black', uci: 'c6f3', fenBefore: args.fenBefore,
+    replyUci: 'g2f3', replyPv: ['g2f3'],
+  };
+  assert.equal(explainMove(trade), 'This forces the opponent to have isolated doubled pawns.');
+  assert.equal(explainMove({
+    ...trade, fenBefore: trade.fenBefore.replace('2PB1N2', '2PBPN2'),
+  }), 'This forces the opponent to double castle pawns.');
+  assert.equal(explainMove({
+    ...trade, fenBefore: trade.fenBefore.replace('P1P2PPP', 'P1P1PPPP'),
+  }), 'This forces the opponent to double pawns.');
+  assert.doesNotMatch(explainMove({ ...args, replyPv: ['f3e5', 'c6d5'] }), /passive/);
+});

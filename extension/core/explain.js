@@ -1915,17 +1915,35 @@ function hasFriendlyRookOnFile(board, file, color, excludeRankIdx) {
   return false;
 }
 
-/** True only if ALL legal recaptures on `sq` are pawn recaptures that double opponent's pawns. */
-function doublesOpponentPawnsOnRecapture(chessAfter, sq, oppColor) {
-  const recaps = chessAfter.moves({ verbose: true }).filter((x) => x.to === sq && x.captured);
-  if (!recaps.length || !recaps.every((x) => x.piece === 'p')) return false;
-  const file = sq.charCodeAt(0) - 97;
-  const board = chessAfter.board();
-  for (let r = 0; r < 8; r++) {
-    const p = board[r][file];
-    if (p && p.type === 'p' && p.color === oppColor) return true;
-  }
-  return false;
+/** Describe the pawn structure created by every legal recapture on a square. */
+function doubledPawnsOnRecapture(chessAfter, square) {
+  const recaptures = chessAfter.moves({ verbose: true }).filter((move) => move.to === square && move.captured);
+  if (!recaptures.length || recaptures.some((move) => move.piece !== 'p' || move.promotion)) return null;
+
+  const file = square.charCodeAt(0) - 97;
+  const color = chessAfter.turn();
+  const hasPawn = (board, fileIndex) => board.some((rank) =>
+    rank[fileIndex]?.type === 'p' && rank[fileIndex].color === color);
+  if (!hasPawn(chessAfter.board(), file)) return null;
+  const resultingBoards = recaptures.map(({ after }) => new Chess(after).board());
+  if (resultingBoards.every((board) => !hasPawn(board, file - 1) && !hasPawn(board, file + 1))) return 'isolated';
+
+  const backRank = color === 'w' ? 7 : 0;
+  const shieldRank = color === 'w' ? 6 : 1;
+  const advancedShieldRank = color === 'w' ? '3' : '6';
+  const initial = chessAfter.board();
+  const kingFile = initial[backRank].findIndex((piece) => piece?.type === 'k' && piece.color === color);
+  const standingPawn = initial[shieldRank][file];
+  if ('bcgh'.includes('abcdefgh'[kingFile]) && Math.abs(kingFile - file) <= 1 && square[1] === advancedShieldRank
+    && standingPawn?.type === 'p' && standingPawn.color === color
+    && resultingBoards.every((board) => !isDefendedByPawn(board, square, color))) return 'castle';
+  return 'doubled';
+}
+
+function moveDoublesPawns(move, replyUci) {
+  if (!move?.captured || move.captured === 'p' || replyUci?.slice(2, 4) !== move.to) return null;
+  const recapture = moveOnBoard(move.after, replyUci);
+  return recapture?.captured ? doubledPawnsOnRecapture(new Chess(move.after), move.to) : null;
 }
 
 function isKingLuft(board, m) {
@@ -2007,22 +2025,43 @@ function pieceMobilityGain(fenBefore, uci, { safeOnly = false, allowBackRank = f
   } catch { return 0; }
 }
 
-/** A pawn kick can force a bishop back and reduce its safe mobility. */
+function knightForkNeedsBishopDefense(kick, retreat) {
+  const sameSide = kick.after.split(' ');
+  sameSide[1] = kick.color;
+  sameSide[3] = '-';
+  const beforeRetreat = new Chess(sameSide.join(' '));
+  const bishopThreat = moveOnBoard(beforeRetreat.fen(), kick.to + retreat.from);
+  if (bishopThreat?.captured !== 'b' || netCaptureValue(bishopThreat) < 0) return false;
+
+  return beforeRetreat.moves({ square: kick.to, verbose: true }).some((take) => {
+    if (take.captured !== 'p' || netCaptureValue(take) !== VAL.p) return false;
+    const defendedTake = moveOnBoard(retreat.after, take.lan);
+    const recapture = defendedTake && moveOnBoard(defendedTake.after, retreat.to + take.to);
+    return Boolean(recapture?.captured && netCaptureValue(defendedTake) <= 0);
+  });
+}
+
+/** An attack can drive a bishop back and reduce its safe mobility. */
 function forcesPassiveBishop(fen, pv, playedUci, bestUci) {
   if (!pv?.[1]) return false;
   const kick = moveOnBoard(fen, pv[0]);
-  const retreat = kick?.piece === 'p' && !kick.promotion && moveOnBoard(kick.after, pv[1]);
+  if (!kick || !'pn'.includes(kick.piece) || kick.promotion || (kick.piece === 'n' && kick.captured)) return false;
+  const retreat = moveOnBoard(kick.after, pv[1]);
   if (retreat?.piece !== 'b' || retreat.captured || /[+#]$/.test(retreat.san)
     || retreat.from === playedUci?.slice(2, 4)) return false;
   const goesBack = (square) => (Number(square[1]) - Number(retreat.from[1])) * (retreat.color === 'b' ? 1 : -1) > 0;
-  if (!goesBack(retreat.to) || (bestUci?.startsWith(retreat.from) && !goesBack(bestUci.slice(2, 4)))
-    || !detectSavesPiece(kick.after, pv[1], { allowLosingCaptures: true })) return false;
+  if (!goesBack(retreat.to)) return false;
+  const attacksKickerFirst = kick.piece === 'n' && bestUci === retreat.from + kick.from;
+  if (bestUci?.startsWith(retreat.from) && !goesBack(bestUci.slice(2, 4)) && !attacksKickerFirst) return false;
   const afterKick = new Chess(kick.after);
   if (!afterKick.attackers(retreat.from, kick.color).includes(kick.to)) return false;
+  if (kick.piece === 'p' && !detectSavesPiece(kick.after, pv[1], { allowLosingCaptures: true })) return false;
+  if (kick.piece === 'n' && (!knightForkNeedsBishopDefense(kick, retreat)
+    || exchangeGain(afterKick, kick.to) > 0 || exchangeGain(new Chess(retreat.after), retreat.to) > 0)) return false;
 
   // An even exchange on the pawn's square does not relieve pressure if a new pawn can kick again.
   for (const take of afterKick.moves({ verbose: true })) {
-    if (take.to !== kick.to || take.captured !== 'p') continue;
+    if (take.to !== kick.to || take.captured !== kick.piece) continue;
     const gain = netCaptureValue(take);
     if (gain < 0) continue;
     const renewedKick = new Chess(take.after).moves({ verbose: true }).some((reply) =>
@@ -2317,9 +2356,10 @@ function explainBetterMoveAction({
     if (m.captured === 'q' && m.piece === 'q' && !(played?.piece === 'q' && played?.captured === 'q')) {
       return 'Trading queens was better.';
     }
-    if (m.captured && m.captured !== 'p' && doublesOpponentPawnsOnRecapture(c, m.to, oppColor)) {
-      return "Damaging the opponent's pawn structure was better.";
-    }
+    const doubled = m.captured && m.captured !== 'p' && doubledPawnsOnRecapture(c, m.to);
+    if (doubled === 'isolated') return 'The better move was to force isolated doubled pawns.';
+    if (doubled === 'castle') return 'The better move was to force doubling of castle pawns.';
+    if (doubled) return "Damaging the opponent's pawn structure was better.";
     if (m.captured && m.captured !== 'p' && VAL[m.captured] >= VAL[m.piece] && bestCp != null && bestCp >= 200) {
       return missedOnlyWin && VAL[m.captured] === VAL[m.piece] ? ONLY_GOOD_MOVE_MISSED : 'Simplifying the position was better.';
     }
@@ -2880,11 +2920,21 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       return 'This blocks the check.';
     }
     if (m.promotion) return explainsPromotion(m.promotion);
+    if (m.piece === 'n' && replyPv?.[0] === replyUci && replyUci
+      && forcesPassiveBishop(fenBefore, [uci, ...replyPv])) {
+      return 'This forces the opponent to move a bishop to a passive square.';
+    }
     const overloaded = replyPv?.[0] === replyUci && overloadInLine(fenBefore, [uci, ...(replyPv ?? [])]);
     if (overloaded) return explainOverload(overloaded, 'This will win');
     if (m.captured && replyPv?.length) {
       const trade = winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]);
       if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
+    }
+    if (m.captured && VAL[m.captured] === VAL[m.piece] && replyUci && replyPv?.[0] === replyUci) {
+      const doubled = moveDoublesPawns(m, replyUci);
+      if (doubled === 'isolated') return 'This forces the opponent to have isolated doubled pawns.';
+      if (doubled === 'castle') return 'This forces the opponent to double castle pawns.';
+      if (doubled) return 'This forces the opponent to double pawns.';
     }
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4)) {
       return 'A clean recapture.';
@@ -3214,7 +3264,12 @@ export function explainMove({
   const passiveBishop = (ERRORS.has(label) || label === 'inaccuracy') && bestUci !== uci
     && bestPv?.[1] && bestPv[0] === bestUci && replyUci && bestPv[1] !== replyUci
     && replyPv?.[0] === replyUci && forcesPassiveBishop(fenAfter, replyPv, uci, bestUci);
-  const bishopRetreat = 'This permits the opponent to force moving the bishop to a passive square.';
+  let bishopRetreat = 'This permits the opponent to force moving the bishop to a passive square.';
+  if (passiveBishop) {
+    const doubled = moveDoublesPawns(moveOnBoard(fenBefore, bestUci), bestPv[1]);
+    if (doubled === 'isolated') bishopRetreat += ' The better move was to force isolated doubled pawns.';
+    if (doubled === 'castle') bishopRetreat += ' The better move was to force doubling of castle pawns.';
+  }
   const isPunish = label === 'blunder' || (label === 'mistake' && tacticalError);
   if (isPunish) {
     const explainAlso = (primary) => {
