@@ -1497,3 +1497,45 @@ test('controlling an immediate promotion takes priority over a mobility gain', (
     fenAfter: args.fenAfter.replace('/3P4/1p2n3/', '/8/1p1Pn3/'),
   }), /promotion square/);
 });
+
+test('a relative pin makes the capture of a new pawn attacker lose the queen', () => {
+  const args = {
+    label: 'best', san: 'Bf6', color: 'black', uci: 'h4f6', bestUci: 'h4f6',
+    fenBefore: '3r2k1/1pq2ppp/p7/3pPB2/5QPb/PN5P/1P5K/8 b - - 0 29',
+    fenAfter: '3r2k1/1pq2ppp/p4b2/3pPB2/5QP1/PN5P/1P5K/8 w - - 1 30',
+    replyUci: 'h2g2', replyPv: ['h2g2', 'f6e5', 'f4f2'],
+  };
+  assert.equal(explainMove(args), 'The pawn comes under even more pressure now.');
+  assert.doesNotMatch(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('1pq2ppp', '1p2qppp'),
+    fenAfter: args.fenAfter.replace('1pq2ppp', '1p2qppp'),
+    replyUci: 'e5f6', replyPv: ['e5f6', 'e7f6'],
+  }), /more pressure/);
+
+  const capture = {
+    label: 'mistake', tacticalError: true, san: 'exf6', color: 'white', uci: 'e5f6',
+    fenBefore: args.fenAfter,
+    fenAfter: '3r2k1/1pq2ppp/p4P2/3p1B2/5QP1/PN5P/1P5K/8 b - - 0 30',
+    bestUci: 'h2g2', replyUci: 'c7f4', replyPv: ['c7f4', 'h2g2'],
+  };
+  assert.equal(explainMove(capture), 'The pin is ignored here, leaving a bigger target exposed.');
+  assert.doesNotMatch(explainMove({
+    ...capture,
+    fenBefore: capture.fenBefore.replace('1pq2ppp', '1p2qppp'),
+    fenAfter: capture.fenAfter.replace('1pq2ppp', '1p2qppp'),
+    replyUci: 'e7f6', replyPv: ['e7f6'],
+  }), /pin is ignored/);
+});
+
+test('a quiet move can ignore a relative pin on a rook', () => {
+  const args = {
+    label: 'inaccuracy', san: 'b6', color: 'black', uci: 'b7b6',
+    fenBefore: 'r1bk3r/ppqp1p1p/4np2/8/8/P3BB2/4QPPP/1R1R2K1 b - - 3 23',
+    fenAfter: 'r1bk3r/p1qp1p1p/1p2np2/8/8/P3BB2/4QPPP/1R1R2K1 w - - 0 24',
+    bestUci: 'd7d6', bestPv: ['d7d6', 'b1c1'], bestScore: { cp: -486 }, playedScore: { cp: -763 },
+    replyUci: 'f3a8', replyPv: ['f3a8', 'c8b7', 'a8b7', 'c7b7'],
+  };
+  assert.equal(explainMove(args), 'The pin is ignored here, leaving a bigger target exposed.');
+  assert.doesNotMatch(explainMove({ ...args, replyUci: 'b1b6' }), /pin is ignored/);
+});

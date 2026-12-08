@@ -9,6 +9,7 @@ import { positionKey } from './position.js';
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const ERRORS = new Set(['mistake', 'miss', 'blunder']);
+const IGNORED_RELATIVE_PIN = 'The pin is ignored here, leaving a bigger target exposed.';
 const STRONG_REPLY_FALLBACK = 'This allows a strong reply.';
 const LADDER_THREAT = 'This threatens to deliver a ladder mate.';
 const ONLY_GOOD_MOVE_MISSED = 'This was a tough spot. There was only one good move, and it was easy to miss.';
@@ -1189,14 +1190,47 @@ function isCompletelyOpenFile(board, file) {
   return true;
 }
 
-function isPinnedToKing(board, targetSq, pinnerSq, color) {
+function pieceBehindPin(board, targetSq, pinnerSq) {
   const file = targetSq.charCodeAt(0) - 97;
   const rank = 8 - Number(targetSq[1]);
   const pinnerFile = pinnerSq.charCodeAt(0) - 97;
   const pinnerRank = 8 - Number(pinnerSq[1]);
-  if (!RAYS[board[pinnerRank][pinnerFile].type]) return false;
-  const rear = firstPieceAlongRay(board, file, rank, Math.sign(file - pinnerFile), Math.sign(rank - pinnerRank));
+  if (!RAYS[board[pinnerRank][pinnerFile]?.type]) return null;
+  return firstPieceAlongRay(board, file, rank, Math.sign(file - pinnerFile), Math.sign(rank - pinnerRank));
+}
+
+function isPinnedToKing(board, targetSq, pinnerSq, color) {
+  const rear = pieceBehindPin(board, targetSq, pinnerSq);
   return rear?.piece.type === 'k' && rear.piece.color !== color;
+}
+
+function netCaptureValue(move) {
+  return move?.captured ? VAL[move.captured] - exchangeGain(new Chess(move.after), move.to) : 0;
+}
+
+/** A legal move off a relative pin can let the pinning piece take a more valuable target. */
+function captureExposedByPin(move, pinnerSq) {
+  if (!move || !pinnerSq) return null;
+  const before = new Chess(move.before);
+  const pinner = before.get(pinnerSq);
+  if (!pinner || pinner.color === move.color || !before.attackers(move.from, pinner.color).includes(pinnerSq)) return null;
+  const rear = pieceBehindPin(before.board(), move.from, pinnerSq);
+  if (!rear || rear.piece.color !== move.color || rear.piece.type === 'k'
+    || VAL[rear.piece.type] <= VAL[move.piece]) return null;
+  const take = moveOnBoard(move.after, pinnerSq + rear.square);
+  return netCaptureValue(take) > (VAL[move.captured] ?? 0) ? take : null;
+}
+
+function ignoresRelativePin(fen, uci, bestUci, replyUci) {
+  if (!bestUci || bestUci === uci || !replyUci) return false;
+  const played = moveOnBoard(fen, uci);
+  const punishment = captureExposedByPin(played, replyUci.slice(0, 2));
+  if (punishment?.lan !== replyUci) return false;
+  const best = moveOnBoard(fen, bestUci);
+  if (!best) return false;
+  const playedLoss = netCaptureValue(punishment) - (VAL[played.captured] ?? 0);
+  const bestLoss = netCaptureValue(moveOnBoard(best.after, replyUci)) - (VAL[best.captured] ?? 0);
+  return playedLoss > bestLoss;
 }
 
 /** Check whether aligning two sliders makes a capture more profitable. */
@@ -1275,7 +1309,9 @@ function detectAddedPressure(fenBefore, uci) {
     const beforeBoard = before.board();
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
-    if (!m || m.captured || isHangingAfter(after, m.to)) return null;
+    if (!m || m.captured) return null;
+    const hanging = isHangingAfter(after, m.to);
+    const capturesOfAttacker = hanging ? after.moves({ verbose: true }).filter((move) => move.to === m.to && move.captured) : [];
     const afterBoard = after.board();
     const f = after.fen().split(' ');
     f[1] = m.color;
@@ -1290,6 +1326,13 @@ function detectAddedPressure(fenBefore, uci) {
       const attAfter = after.attackers(c.to, m.color);
       if (!attBefore.length || attAfter.length <= attBefore.length) continue;
       const pressure = { piece: NAMES[c.captured], targetSq: c.to, attackerSq: m.to, color: m.color, fenAfter: after.fen() };
+      if (hanging) {
+        if (netCaptureValue(c) > 0 && capturesOfAttacker.length && capturesOfAttacker.every((reply) =>
+          reply.from === c.to && attBefore.some((pinner) => captureExposedByPin(reply, pinner)))) {
+          return { ...pressure, relativePin: true };
+        }
+        continue;
+      }
       if (!attBefore.includes(m.from) && attBefore.some((sq) =>
         isPinnedToKing(beforeBoard, c.to, sq, m.color)
         && attAfter.includes(sq) && isPinnedToKing(afterBoard, c.to, sq, m.color))) {
@@ -1574,7 +1617,7 @@ function threatenedPawnSquares(move) {
   return new Chess(pass.join(' ')).moves({ square: move.to, verbose: true })
     .filter((capture) => capture.captured === 'p'
       && !before.attackers(capture.to, move.color).includes(move.from)
-      && exchangeGain(new Chess(capture.after), capture.to) === 0)
+      && netCaptureValue(capture) > 0)
     .map((capture) => capture.to);
 }
 
@@ -2585,7 +2628,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'This delivers a discovered check.' : `This creates a discovered attack on the ${disc.target}.`;
     const pressure = detectAddedPressure(fenBefore, uci);
-    if (pressure?.pinned) return explainPinnedPressure(pressure, replyPv);
+    if (pressure?.pinned || pressure?.relativePin) return explainPinnedPressure(pressure, replyPv);
     const trapped = detectTrappedPiece(fenBefore, uci);
     if (trapped) return `This traps the ${trapped}.`;
     const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
@@ -2812,7 +2855,7 @@ export function explainMove({
     const disc = detectDiscoveredAttack(fenBefore, uci);
     if (disc) return disc.kind === 'check' ? 'Great discovered check!' : `Great discovered attack on the ${disc.target}!`;
     const pressure = detectAddedPressure(fenBefore, uci);
-    if (pressure?.pinned) return explainPinnedPressure(pressure, replyPv);
+    if (pressure?.pinned || pressure?.relativePin) return explainPinnedPressure(pressure, replyPv);
     const trapped = detectTrappedPiece(fenBefore, uci);
     if (trapped) return `Great move! Traps the ${trapped}!`;
     const counter = detectCounterthreat(fenBefore, uci, prevCaptured, prevUci, me);
@@ -2872,6 +2915,7 @@ export function explainMove({
       );
     }
     if (replyUci) {
+      if (ignoresRelativePin(fenBefore, uci, bestUci, replyUci)) return explainAlso(IGNORED_RELATIVE_PIN);
       const trade = winningCaptureSequence(fenAfter, replyUci, replyPv);
       if (trade && !isEqualOrBetterRecapture(fenBefore, uci, replyUci)) {
         return explainAlso(`This allows the opponent to capture a ${trade} and win material after the follow-up trades.`);
@@ -2983,6 +3027,7 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
+    if (ignoresRelativePin(fenBefore, uci, bestUci, replyUci)) return IGNORED_RELATIVE_PIN;
     const ignoredPinned = label !== 'inaccuracy' && uci !== bestUci
       && ignoredPinnedCapture(fenAfter, replyUci, moveOnBoard(fenBefore, bestUci));
     if (ignoredPinned) return `That leaves a ${ignoredPinned} open to being captured.`;
