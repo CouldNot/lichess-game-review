@@ -13,14 +13,13 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 import { Chess } from '../extension/vendor/chess.js';
 import { classificationInput, labelPlies } from '../extension/core/analyze.js';
-import { COACH_ENGINE, CONFIG_VERSION } from '../extension/core/config.js';
-import { explainMoveDebug, explainMoveV1 } from '../extension/core/explain.js';
+import { CONFIG_VERSION } from '../extension/core/config.js';
+import { explainMoveDebug } from '../extension/core/explain.js';
 import { exchangeGain } from '../extension/core/exchange.js';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
 const args = process.argv.slice(2);
 const VERBOSE = args.includes('--verbose');
-const ENGINE = args.includes('--v1') ? 'v1' : COACH_ENGINE;
 const STRICT = args.includes('--strict');
 const RULE_FILTER = args.find((a) => a.startsWith('--rule='))?.slice('--rule='.length) || null;
 const MAX_EXAMPLES = VERBOSE ? 12 : 4;
@@ -393,8 +392,8 @@ function auditPly(gid, p, inp, debug) {
   const sentences = msg.split(/(?<=[.!?])\s+/);
 
   // 1. Surface invariants
-  if (debug) auditCoachFacts(p.explainArgs, debug, push);
-  if (debug && sentences.length > 2) push('FORMAT', 'more than two sentences');
+  auditCoachFacts(p.explainArgs, debug, push);
+  if (sentences.length > 2) push('FORMAT', 'more than two sentences');
   if (msg.includes('—')) push('EM_DASH', 'contains em-dash');
   if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
   if (/\s{2,}|::|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)) push('FORMAT', 'formatting artifact');
@@ -725,7 +724,7 @@ function auditPly(gid, p, inp, debug) {
     const bestCp = inp.best?.score?.mate != null ? (inp.best.score.mate > 0 ? 10000 : -10000) : (inp.best?.score?.cp ?? 0);
     const oppNetGain = mover === 'w' ? -pvAfterTrace.netW : pvAfterTrace.netW;
     const oppMates = (inp.replyScore?.mate != null && inp.replyScore.mate > 0) || inp.allowsMate;
-    const opposingEvidence = !debug || debug.candidates.some((fact) => fact.branch === 'allows'
+    const opposingEvidence = debug.candidates.some((fact) => fact.branch === 'allows'
       && (fact.domain === 'mate' || fact.materialDelta >= 2) && fact.score >= (debug.primary?.score ?? Infinity));
     if (bestCp < 150 && (oppNetGain >= 2 || oppMates) && opposingEvidence) {
       push('MISSED_INSTEAD_OF_ALLOWED', `bestScore=${bestCp}cp (not winning) but replyPv=${replyPv.slice(0, 6).join(' ')} wins net=${oppNetGain}${oppMates ? ' (MATE)' : ''}`);
@@ -738,7 +737,7 @@ function auditPly(gid, p, inp, debug) {
 // ---------- Worker / Main Runner ----------
 
 if (!isMainThread) {
-  const { games, book, evals, engine } = workerData;
+  const { games, book, evals } = workerData;
   let gamesAudited = 0;
   let pliesAudited = 0;
   const findings = [];
@@ -751,9 +750,8 @@ if (!isMainThread) {
     for (let i = 0; i < plies.length; i++) {
       pliesAudited++;
       const ply = plies[i];
-      const debug = engine === 'v2' ? explainMoveDebug(ply.explainArgs) : null;
-      const explanation = debug ? debug.text : explainMoveV1(ply.explainArgs);
-      const errs = auditPly(g.id, { ...ply, explanation }, input[i], debug);
+      const debug = explainMoveDebug(ply.explainArgs);
+      const errs = auditPly(g.id, { ...ply, explanation: debug.text }, input[i], debug);
       for (const e of errs) findings.push(e);
     }
   }
@@ -772,7 +770,7 @@ if (!isMainThread) {
     buckets.filter((b) => b.length).map(
       (chunk) =>
         new Promise((resolve, reject) => {
-          const w = new Worker(thisFile, { workerData: { games: chunk, book, evals, engine: ENGINE } });
+          const w = new Worker(thisFile, { workerData: { games: chunk, book, evals } });
           w.on('message', resolve);
           w.on('error', reject);
         }),
@@ -795,7 +793,7 @@ if (!isMainThread) {
   const totalViolations = [...byRule.values()].reduce((s, a) => s + a.length, 0);
   const elapsedMs = Date.now() - t0;
 
-  console.log(`=== Mechanical Truth Audit (${ENGINE}, config ${CONFIG_VERSION}) ===`);
+  console.log(`=== Mechanical Truth Audit (config ${CONFIG_VERSION}) ===`);
   console.log(`Audited ${gamesAudited} games / ${pliesAudited} plies in ${(elapsedMs / 1000).toFixed(2)}s (${workers} workers)`);
   console.log(`Total violations: ${totalViolations} (${((100 * totalViolations) / Math.max(1, pliesAudited)).toFixed(2)}% of plies)\n`);
 

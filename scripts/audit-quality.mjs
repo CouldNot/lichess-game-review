@@ -1,11 +1,11 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { Chess } from '../extension/vendor/chess.js';
 import { classificationInput, labelPlies } from '../extension/core/analyze.js';
-import { CONFIG_VERSION } from '../extension/core/config.js';
 import { ERROR_LABELS } from '../extension/core/coach/contrast.js';
-import { explainMoveDebug, explainMoveV1 } from '../extension/core/explain.js';
+import { explainMoveDebug } from '../extension/core/explain.js';
 import { coachRegressions } from '../test/fixtures/coach-regressions.mjs';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
@@ -79,14 +79,13 @@ function sanLine(fen, pv) {
 
 function prepareRow(row) {
   const { args } = row;
-  const { text: v2, primary, secondary, candidates } = explainMoveDebug(args);
-  const v1 = explainMoveV1(args);
+  const { text, primary, secondary, candidates } = explainMoveDebug(args);
   const best = args.bestPv ?? (args.bestUci ? [args.bestUci] : []);
   const reply = args.replyPv ?? (args.replyUci ? [args.replyUci] : []);
   const actual = new Chess(args.fenBefore).move(args.uci);
   const move = `${Math.ceil(args.ply / 2)}${actual.color === 'w' ? '.' : '...'}${args.san}`;
   const cp = args.bestScore?.cp - args.playedScore?.cp;
-  return { ...row, move, v1, v2, primary: primary?.id, secondary: secondary?.id,
+  return { ...row, move, text, primary: primary?.id, secondary: secondary?.id,
     candidates: candidates.slice(0, 5),
     best: { san: sanLine(args.fenBefore, best), uci: best.join(' ') },
     reply: { san: sanLine(actual.after, reply), uci: reply.join(' ') },
@@ -97,57 +96,54 @@ function md(text) {
   return String(text).replaceAll('|', '\\|').replace(/[<>]/g, (c) => c === '<' ? '&lt;' : '&gt;');
 }
 
-function rubricScore(entry, engine) {
-  return entry?.[engine]?.join(' / ') ?? 'Unscored';
+function rubricScore(entry) {
+  return entry?.v2.join(' / ') ?? 'Unscored';
 }
 
-function average(grades, engine) {
+function average(grades) {
   if (!grades.length) return 'Unscored';
   return [0, 1, 2].map((axis) =>
-    (grades.reduce((n, entry) => n + entry[engine][axis], 0) / grades.length).toFixed(2)).join(' / ');
+    (grades.reduce((n, entry) => n + entry.v2[axis], 0) / grades.length).toFixed(2)).join(' / ');
 }
 
-function makeReport(rows, counts, games, gradebook, mechanical) {
+function makeReport(rows, counts, games, gradebook, historicReport) {
   const withGrade = rows.filter((row) => {
     const grade = gradebook[keyOf(row)];
-    return ['v1', 'v2'].every((v) => grade?.[v]?.length === 3 && grade[v].every((score) =>
-      Number.isInteger(score) && score >= 1 && score <= 5));
+    return grade?.v2?.length === 3 && grade.v2.every((score) =>
+      Number.isInteger(score) && score >= 1 && score <= 5);
   });
   const grades = withGrade.map((row) => gradebook[keyOf(row)]);
   const active = new Set(withGrade.map(keyOf));
   const sampledErrors = rows.filter(negative);
   const ratedGames = new Set(rows.filter(rated).map((row) => row.id)).size;
   const findings = [
-    '# Coach v2 quality review',
+    '# Coach quality review',
     '',
     `The corpus contains ${games} cached games. The sample contains ${rows.length} moves, including ${rows.filter(rated).length} from ${ratedGames} games with both players rated 1800–2100 and four fixed regressions.`,
-    'The same labels, positions and cached engine branches feed both coaches. The sample is stratified by rating, label and game, independently of either coach’s output.',
+    'The sample is stratified by rating, label and game, independently of the coach’s output.',
     '',
-    '| Check | v1 | v2 |',
-    '| --- | ---: | ---: |',
-    `| Generic copy on all cached errors | ${pct(counts.v1, counts.errors)} | ${pct(counts.v2, counts.errors)} |`,
-    `| Generic copy on sampled errors | ${pct(sampledErrors.filter((r) => isVague(r.v1)).length, sampledErrors.length)} | ${pct(sampledErrors.filter((r) => isVague(r.v2)).length, sampledErrors.length)} |`,
-    `| Subjective mean (point / depth / tone, ${grades.length} paired reviews) | ${average(grades, 'v1')} | ${average(grades, 'v2')} |`,
-    ...(mechanical?.configVersion === CONFIG_VERSION ? [
-      `| Truth audit findings on ${mechanical.games} games / ${mechanical.plies.toLocaleString('en-US')} plies | ${mechanical.v1} | ${mechanical.v2} |`,
-    ] : []),
+    '| Check | Result |',
+    '| --- | ---: |',
+    `| Generic copy on all cached errors | ${pct(counts.generic, counts.errors)} |`,
+    `| Generic copy on sampled errors | ${pct(sampledErrors.filter((r) => isVague(r.text)).length, sampledErrors.length)} |`,
+    `| Subjective mean (point / depth / tone, ${grades.length} reviews) | ${average(grades)} |`,
     '',
-    'Rubric scores were assigned by an AI reviewer reading the positions, recorded continuations and copy. They reflect a subjective review of this sample. See the separate truth audit for mechanical claims.',
+    `The rubric scores come from the AI-reviewed [original v1 and v2 comparison](${historicReport}). The current explanations and candidate facts are regenerated from the cached games.`,
     '',
     '- **Point** · 1 gives the wrong reason, 3 names a relevant feature, 5 identifies the decisive chess point.',
     '- **Depth** · 1 is generic, 3 gives one concrete reason, 5 connects cause and consequence or explains both sides of a major contrast.',
     '- **Tone** · 1 is awkward or misleading, 3 is serviceable, 5 is concise and natural coaching English.',
     '- **Vagueness** is the share of errors with generic evaluation or “stronger move” boilerplate. This metric applies to Blunder, Mistake, Miss and Inaccuracy.',
     '',
-    '## Side-by-side review',
+    '## Move review',
     '',
-    '| Move | Evaluation (mover POV) | v1 | v2 | Point / depth / tone |',
-    '| --- | --- | --- | --- | --- |',
+    '| Move | Evaluation (mover POV) | Coach | Point / depth / tone |',
+    '| --- | --- | --- | --- |',
   ];
   for (const row of rows) {
     const key = keyOf(row);
     const grade = active.has(key) ? gradebook[key] : null;
-    findings.push(`| [${row.move}](#${key.replace('/', '-')}) · ${row.args.label} | ${row.evaluation} | ${md(row.v1)} | ${md(row.v2)} | ${rubricScore(grade, 'v1')} → ${rubricScore(grade, 'v2')} |`);
+    findings.push(`| [${row.move}](#${key.replace('/', '-')}) · ${row.args.label} | ${row.evaluation} | ${md(row.text)} | ${rubricScore(grade)} |`);
   }
   findings.push('', '## Lines and candidate facts', '');
   for (const row of rows) {
@@ -176,7 +172,7 @@ function makeReport(rows, counts, games, gradebook, mechanical) {
 function scan({ games, book, evals, countAll, recordFallbacks }) {
   const rows = [];
   const fallbacks = [];
-  const counts = { errors: 0, v1: 0, v2: 0 };
+  const counts = { errors: 0, generic: 0 };
   let covered = 0;
   for (const game of games) {
     const prepared = prepareCachedPlies(game, book, evals);
@@ -189,11 +185,11 @@ function scan({ games, book, evals, countAll, recordFallbacks }) {
       rows.push(row);
       if (countAll && negative(row)) {
         counts.errors++;
-        const v1 = explainMoveV1(args);
-        const { text: v2 } = explainMoveDebug(args);
-        counts.v1 += Number(isVague(v1));
-        counts.v2 += Number(isVague(v2));
-        if (recordFallbacks && isVague(v2)) fallbacks.push({ id: game.id, label: args.label, san: args.san, v1, v2 });
+        const { text } = explainMoveDebug(args);
+        if (isVague(text)) {
+          counts.generic++;
+          if (recordFallbacks) fallbacks.push({ id: game.id, label: args.label, san: args.san, text });
+        }
       }
     }
   }
@@ -216,16 +212,17 @@ if (!isMainThread) {
     worker.once('error', reject);
   })));
   const rows = sample(results.flatMap((result) => result.rows)).map(prepareRow);
-  const counts = { errors: 0, v1: 0, v2: 0 };
+  const counts = { errors: 0, generic: 0 };
   for (const result of results) for (const key of Object.keys(counts)) counts[key] += result.counts[key];
   if (!reviewOnly && !counts.errors) throw new Error('No cached errors found. Populate the local corpus before running the full quality audit.');
   const covered = results.reduce((sum, result) => sum + result.covered, 0);
   const gradePath = 'calibration/coach-v2-grades.json';
   const review = fs.existsSync(gradePath) ? JSON.parse(fs.readFileSync(gradePath, 'utf8')) : {};
   const output = process.argv.find((arg) => arg.startsWith('--output='))?.slice(9)
-    ?? 'calibration/coach-v2-review.md';
-  fs.writeFileSync(output, makeReport(rows, counts, covered, review.moves ?? review, review.mechanical));
+    ?? 'calibration/coach-review.md';
+  const historicReport = path.relative(path.dirname(output), 'calibration/coach-v2-review.md');
+  fs.writeFileSync(output, makeReport(rows, counts, covered, review.moves ?? review, historicReport));
   if (fallbackPath) fs.writeFileSync(fallbackPath, JSON.stringify(results.flatMap((result) => result.fallbacks), null, 2) + '\n');
-  console.log(`Reviewed ${rows.length} sample moves from ${covered} cached games. Generic errors: v1 ${pct(counts.v1, counts.errors)}, v2 ${pct(counts.v2, counts.errors)}.`);
+  console.log(`Reviewed ${rows.length} sample moves from ${covered} cached games. Generic errors: ${pct(counts.generic, counts.errors)}.`);
   console.log(`Wrote ${output}`);
 }

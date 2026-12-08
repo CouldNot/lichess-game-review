@@ -9,6 +9,6 @@ export function explainMoveDebug(args) {
   return { text: renderCoach(ranked, args), ...ranked };
 }
 
-export function explainMoveV2(args) {
+export function explainMove(args) {
   return explainMoveDebug(args).text;
 }
