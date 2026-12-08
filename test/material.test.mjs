@@ -192,3 +192,45 @@ test('a deeper search can prefer the played move when it adds pressure to a pinn
   const control = [{ ...input[0], fenBefore: unpinned.before, fenAfter: unpinned.after }];
   assert.equal(await verifyPinnedPressure(control, evaluate), control);
 });
+
+test('an avoidable skewer remains a key tactical mistake in an already lost position', async () => {
+  const { labelPlies } = await import('../extension/core/analyze.js');
+  const { arrowForPly } = await import('../extension/core/keymoments.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const input = (fenBefore) => {
+    const board = new Chess(fenBefore);
+    const legalMoves = board.moves().length;
+    const played = board.move('Rf6');
+    return {
+      ply: 34, color: 'black', san: played.san, uci: played.lan, to: played.to,
+      fenBefore, fenAfter: played.after, legalMoves, captured: false, book: false,
+      best: { uci: 'a8d8', score: { cp: -637 }, pv: ['a8d8', 'a1d1', 'a6c7'] },
+      second: { uci: 'a6c5', score: { cp: -647 } }, played: { cp: -726 },
+      reply: 'e3d4', replyScore: { cp: 726 }, replyPv: ['e3d4', 'e5e7', 'd4f6', 'g7f6'],
+    };
+  };
+  const fen = 'r4r1k/pp4pp/n1p5/4q3/4p3/2P1B2B/PP2QPPP/R4RK1 b - - 2 17';
+  const reviewRookMove = (position) => {
+    const reply = new Chess(position.fenAfter).move('Bd4');
+    const [review] = labelPlies([position, {
+      ply: 35, color: 'white', san: reply.san, uci: reply.lan, to: reply.to,
+      book: false, captured: false, legalMoves: 20, best: { uci: reply.lan, score: { cp: 726 } },
+      fenBefore: reply.before, fenAfter: reply.after,
+    }]);
+    return review;
+  };
+  const original = input(fen);
+  const review = reviewRookMove(original);
+  assert.equal(review.label, 'mistake');
+  assert.equal(review.keyMoment, true);
+  assert.equal(review.tacticalError, true);
+  assert.equal(review.explanation, 'This allows the opponent to win material through a skewer.');
+  assert.deepEqual(arrowForPly(review, 'black'), { from: 'e3', to: 'd4', color: 'red' });
+
+  const withDefender = reviewRookMove(input(fen.replace('n1p5/4q3', 'n7/2p1q3')));
+  assert.equal(withDefender.label, 'excellent');
+  assert.equal(withDefender.keyMoment, false);
+  assert.doesNotMatch(withDefender.explanation, /skewer/);
+  const incomplete = reviewRookMove({ ...original, replyPv: original.replyPv.slice(0, 2) });
+  assert.equal(incomplete.label, 'excellent');
+});

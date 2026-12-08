@@ -470,6 +470,34 @@ export function detectPinOrSkewer(fen, uci, replyUci) {
   return detail && { kind: detail.kind, front: detail.front, back: detail.back };
 }
 
+/** Verify an immediate skewer and the material it wins after the front piece moves. */
+function winningDirectSkewer(fen, pv) {
+  if (!pv?.[2]) return null;
+  const [attack, evade, capture] = pv;
+  const skewer = detectNewPinOrSkewer(fen, attack, evade);
+  if (skewer?.kind !== 'skewer' || !evade.startsWith(skewer.firstSq) || capture !== attack.slice(2, 4) + skewer.secondSq) return null;
+  const move = moveOnBoard(fen, attack);
+  if (move.captured) return null;
+  const retreat = moveOnBoard(move.after, evade);
+  const payoff = retreat && moveOnBoard(retreat.after, capture);
+  if (payoff?.captured !== skewer.secondType) return null;
+  const value = netCaptureValue(payoff);
+  const gain = value - (VAL[retreat.captured] ?? 0);
+  return gain > 0 ? { gain, square: skewer.secondSq } : null;
+}
+
+export function exposesPieceToWinningSkewer({ fenBefore, fenAfter, uci, bestUci, bestPv, replyUci, replyPv }) {
+  if (!bestUci || !uci || uci === bestUci || bestPv?.[0] !== bestUci
+    || !bestPv[1] || !replyPv?.[2] || replyPv[0] !== replyUci) return false;
+  const played = moveOnBoard(fenBefore, uci);
+  if (!played || played.captured || !fenAfter || positionKey(played.after) !== positionKey(fenAfter)) return false;
+  const win = winningDirectSkewer(fenAfter, replyPv);
+  if (!win || win.square !== played.to) return false;
+  const best = moveOnBoard(fenBefore, bestUci);
+  return Boolean(best && (winningDirectSkewer(best.after, replyPv)?.gain ?? 0) < win.gain
+    && (winningDirectSkewer(best.after, bestPv.slice(1))?.gain ?? 0) < win.gain);
+}
+
 /** Follow the next turn's skewer and verify what the attacker gains. */
 function winningDelayedSkewer(fen, pv) {
   if (!fen || !pv || pv.length < 5) return null;
@@ -3144,7 +3172,7 @@ function addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore }) {
 
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
 export function explainMove({
-  ply = 20, label, san, uci, color, keyMoment, tacticalError,
+  ply = 20, label, san, uci, color, keyMoment, tacticalError, exposesSkewer,
   fenBefore, fenAfter, bestUci, bestScore, bestPv, playedScore, secondScore,
   replyUci, replyScore, replyPv,
   prevLabel, prevUci, prevCaptured, openingName,
@@ -3332,6 +3360,9 @@ export function explainMove({
       const ps = detectPinOrSkewer(fenAfter, replyUci);
       const reply = fenAfter ? moveOnBoard(fenAfter, replyUci) : null;
       if (ps) {
+        if (ps.kind === 'skewer' && exposesSkewer) {
+          return explainAlso('This allows the opponent to win material through a skewer.');
+        }
         const pinned = ps.kind === 'pin' && ps.back === 'king' && reply
           ? winningAbsolutePin(new Chess(reply.after), reply) : null;
         return pinned

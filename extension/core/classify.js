@@ -1,5 +1,6 @@
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
+import { exposesPieceToWinningSkewer } from './explain.js';
 import { ladderMateInLine } from './ladder.js';
 import { queenLossAfterEvasion } from './evasion.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
@@ -8,6 +9,15 @@ const ERRORS = new Set(['mistake', 'blunder', 'miss']);
 
 function bucketOf(ep, b) {
   return ep >= b.winning ? 2 : ep >= b.equal ? 1 : 0;
+}
+
+/** Expected points can hide a concrete material loss when the position is already lost. */
+export function exposedSkewerMistake(p, label) {
+  return (label === 'excellent' || label === 'good') && p.best?.score?.cp < 0 && p.played?.cp < p.best.score.cp
+    && exposesPieceToWinningSkewer({
+      fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci,
+      bestUci: p.best.uci, bestPv: p.best.pv, replyUci: p.reply, replyPv: p.replyPv,
+    });
 }
 
 /**
@@ -105,6 +115,10 @@ export function classifyPlies(plies, P = CLASSIFY) {
       const punish = ERRORS.has(prevLabel) && gap >= GREAT.punishGap;
       const onlyPawnDefense = p.savesPawnByTrade && gap > EP.good;
       if (!recapture && !freeCapture && epBest < GREAT.alreadyWonEp && (onlyMove || punish || onlyPawnDefense)) label = 'great';
+    }
+
+    if (exposedSkewerMistake(p, label)) {
+      return out.push({ label: 'mistake', loss, gap, exposesSkewer: true });
     }
 
     // Blunder must be concrete: it loses material or allows a forced mate (chess.com's rule).

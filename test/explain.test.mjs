@@ -1915,3 +1915,15 @@ test('a verified next-turn pawn capture can explain the only good move and threa
     replyPv: played.replyPv.slice(0, 2),
   }), /win a rook through a fork/);
 });
+
+test('a verified skewer reclassification explains the material consequence', () => {
+  const args = {
+    label: 'mistake', tacticalError: true, color: 'black', san: 'Rf6', uci: 'f8f6',
+    fenBefore: 'r4r1k/pp4pp/n1p5/4q3/4p3/2P1B2B/PP2QPPP/R4RK1 b - - 2 17',
+    fenAfter: 'r6k/pp4pp/n1p2r2/4q3/4p3/2P1B2B/PP2QPPP/R4RK1 w - - 3 18',
+    bestUci: 'a8d8', bestPv: ['a8d8', 'a1d1'],
+    replyUci: 'e3d4', replyPv: ['e3d4', 'e5e7', 'd4f6', 'g7f6'],
+  };
+  assert.equal(explainMove(args), 'This allows a skewer on the queen and rook.');
+  assert.equal(explainMove({ ...args, exposesSkewer: true }), 'This allows the opponent to win material through a skewer.');
+});
