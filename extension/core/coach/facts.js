@@ -124,12 +124,44 @@ function canCapture(board, victim) {
   return exchangeGain(asTurn(board, attacker), victim);
 }
 
+/** A positional benefit needs its piece on the board after the immediate reply. */
+export function survivesImmediateReply(fenAfter, sq, replyPv = []) {
+  const board = typeof fenAfter === 'string' ? new Chess(fenAfter) : fenAfter;
+  const piece = board.get(sq);
+  if (!piece) return false;
+  const first = replyPv[0];
+  if (typeof first === 'string' && (first.slice(2, 4) === sq || piece.type === 'p'
+    && first[2] === sq[0] && first[1] === sq[1])) {
+    const reply = legalMove(new Chess(board.fen()), first);
+    if (reply?.captured && capturedSquare(reply) === sq) return false;
+  } else if (first?.captured && capturedSquare(first) === sq) return false;
+  if (piece.type === 'k' || !board.attackers(sq, board.turn()).length) return true;
+  return exchangeGain(board, sq) < VALUES[piece.type];
+}
+
+function positionalWitness(id, nodes, node, meta) {
+  const reply = nodes[node.ply + 1];
+  const anchors = [...new Set(meta.positionSquares ?? [node.move.to])];
+  if (!anchors.every((sq) => survivesImmediateReply(node.after, sq, [reply?.move]))) return null;
+  if (['creates_passer', 'advances_passer'].includes(id) && reply
+    && !isPassedPawn(reply.after.board(), file(node.move.to), rank(node.move.to), node.move.color)) return null;
+  const nextOwn = nodes[node.ply + 2];
+  const returnsHome = nextOwn?.mover === node.mover
+    && nextOwn.move.to[1] === (node.move.color === 'w' ? '1' : '8');
+  if (id === 'develops_piece' && returnsHome) return null;
+  return { ...meta, positionSquares: anchors, ...(meta.develops && returnsHome && { develops: false }) };
+}
+
 function createFact(id, domain, branch, pieces, squares, materialDelta, plyDepth, confidence, meta) {
   return { id, domain, branch, pieces, squares: [...new Set(squares.filter(Boolean))], materialDelta, plyDepth, confidence, meta };
 }
 
 function collector(facts, line, branch, nodes) {
   return (id, domain, node, pieces, squares, meta = {}, gain = 0, confidence = 1) => {
+    if (domain === 'positional' && id !== 'only_legal_move') {
+      meta = positionalWitness(id, nodes, node, meta);
+      if (!meta) return;
+    }
     const capture = captureOutcome(nodes, nodes[meta.capturePly]);
     facts.push(createFact(id, domain, branch, pieces, squares, gain, node.ply, confidence,
       { line, actor: node.move.color, ...meta, ...(capture && { capture }) }));
@@ -201,12 +233,9 @@ function discoveredRays(nodes, node, color, gain, add) {
     const winsTarget = Boolean(next);
     if (!winsTarget && !deliveredCheck) continue;
     if (gain <= 0 && (!deliveredCheck || node.ply > 1) && !after.isCheckmate()) continue;
-    const captured = winsTarget ? next.move.captured : null;
-    const tradePiece = winsTarget ? captureOutcome(nodes, next).compensation[0] : null;
     add(deliveredCheck ? 'discovered_check' : 'discovered_attack', 'tactic', node,
       [NAMES[rear.piece.type], NAMES[target.piece.type]], [slider, move.from, target.square],
-      { target: NAMES[target.piece.type], targetId: next?.victimId, capturePly: winsTarget ? next.ply : undefined,
-        gainPiece: NAMES[captured], tradePiece }, gain);
+      { target: NAMES[target.piece.type], targetId: next?.victimId, capturePly: winsTarget ? next.ply : undefined }, gain);
   }
 }
 
@@ -337,11 +366,8 @@ function tactics(nodes, start, score, add) {
   terminalMate(nodes, color, score, start, add);
   captureFacts(nodes, start, add);
 
-  const checks = nodes.slice(start, start + 5).filter((n) => n.move.color === color && n.after.inCheck());
-  if (checks[0] === first && checks.length >= 2) {
-    add('forcing_checks', 'king_safety', first, ['king', NAMES[first.move.piece]],
-      checks.map((n) => n.move.to), { checkPlies: checks.map((n) => n.ply) }, 0, 0.95);
-  }
+  checkSequence(nodes, start, add);
+  shelterBreach(first, add);
   const last = nodes.at(-1);
   const materialGain = last.move.color === color || !last.after.inCheck() ? gain : 0;
   let largestCapture;
@@ -395,6 +421,47 @@ function kingZone(board, color) {
   if (!k) return [];
   const next = rank(k) + (color === 'w' ? -1 : 1);
   return [-1, 0, 1].map((df) => square(file(k) + df, next)).filter(Boolean);
+}
+
+function checkSequence(nodes, start, add) {
+  const first = nodes[start];
+  if (!first.after.inCheck() || first.after.isCheckmate()) return;
+  const { color } = first.move;
+  const victimColor = other(color);
+  const victimKing = king(first.before, victimColor);
+  const beforeCount = first.before.attackers(victimKing, color).length;
+  const checks = [];
+  for (let i = start; i < Math.min(nodes.length, start + 5); i += 2) {
+    const node = nodes[i];
+    if (!node.after.inCheck()) break;
+    const target = king(node.after, victimColor);
+    const attackers = node.after.attackers(target, color);
+    const checkingSquare = attackers.includes(node.move.to) ? node.move.to : attackers[0];
+    checks.push({ ply: i, square: checkingSquare, piece: NAMES[node.after.get(checkingSquare).type] });
+  }
+  const checkedKing = king(first.after, victimColor);
+  const afterCount = first.after.attackers(checkedKing, color).length;
+  const transition = !beforeCount ? 'starts' : afterCount > beforeCount ? 'worsens' : 'continues';
+  add('forcing_checks', 'king_safety', first, ['king', ...new Set(checks.map((check) => check.piece))],
+    checks.map((check) => check.square), {
+      checkPlies: checks.map((check) => check.ply), checkCount: checks.length, checks, transition, victimColor,
+    }, 0, 0.95);
+}
+
+function shelterBreach(node, add) {
+  const { move, before, after, victim } = node;
+  const victimColor = other(move.color);
+  if (move.captured !== 'p' || !after.inCheck() || !kingZone(before, victimColor).includes(victim)) return;
+  const square = king(before, victimColor);
+  add('breaches_king_shelter', 'king_safety', node, [NAMES[move.piece], 'pawn', 'king'], [move.to, victim, square],
+    { victimColor, king: square, target: 'pawn', targetId: node.victimId, attacker: NAMES[move.piece],
+      transition: before.attackers(square, move.color).length ? 'worsens' : 'starts', capturePly: node.ply });
+}
+
+function pawnTarget(targetSquare) {
+  const index = file(targetSquare);
+  return { targetId: targetSquare, targetSquare,
+    region: index === 3 || index === 4 ? 'central' : index < 3 ? 'queenside' : 'kingside' };
 }
 
 function shieldFacts(nodes, add) {
@@ -479,22 +546,15 @@ function compareQuietMoves(played, best, add) {
   const place = (id, details, squares = [from, to], pieces = [name], certainty = 0.9) =>
     add(id, 'positional', better, pieces, squares, { piece: name, targetId: better.mover, ...details }, 0, certainty);
 
-  if (after.inCheck() && !after.isCheckmate() && !actual.after.inCheck()) {
-    const response = best[1];
-    if (response) {
-      const kingMoved = response.move.piece === 'k' && !response.move.captured
-        && after.moves({ verbose: true }).every((m) => m.piece === 'k');
-      place('uses_check', { kingMoved }, [from, to, king(after, enemy)]);
-    }
-  }
-
   if (move.captured) {
     const next = best[1];
     const defender = next?.victimId === better.mover && next.move.to === to ? next : null;
     const startsABalance = defender && VALUES[move.captured] === VALUES[defender.move.captured];
     if (startsABalance && (actual.move.captured !== move.captured || actual.move.to !== to)
       && settledMaterial(best, color) >= settledMaterial(played, color)) {
-      place('simplifies', { target: NAMES[move.captured], targetId: better.victimId }, [from, to], [name, NAMES[move.captured]]);
+      const target = NAMES[move.captured];
+      add('simplifies', 'trade', better, [name, target], [from, to],
+        { piece: name, target, targetId: better.victimId, capturePly: better.ply });
     }
   }
 
@@ -553,7 +613,7 @@ function compareQuietMoves(played, best, add) {
     const increase = bestActivity - geometricActivity(before, beforePiece);
     if (extra >= 3 && (increase >= 2 || (moved && actual.move.from === origin))) {
       place(moved ? 'more_active_piece' : 'opens_piece_lines',
-        { piece: NAMES[p.type], targetId: origin, extra }, [from, to, p.square], [NAMES[p.type]], 0.88);
+        { piece: NAMES[p.type], targetId: origin, extra, positionSquares: [to, p.square] }, [from, to, p.square], [NAMES[p.type]], 0.88);
     }
   }
 
@@ -579,9 +639,11 @@ function compareQuietMoves(played, best, add) {
   }
 
   if (move.captured && actual.move.captured && better.victimId === actual.victimId && actual.move.piece === 'p'
-    && move.piece !== 'p' && actual.move.from[0] !== actual.move.to[0]
-    && ['isolated_pawn', 'doubled_pawns'].some((id) => pawnStructure(actual.after, actual.move.to, color)[id])) {
-    place('preserves_pawn_structure', { target: NAMES[move.captured] }, [from, to, actual.move.from]);
+    && move.piece !== 'p' && actual.move.from[0] !== actual.move.to[0]) {
+    const prior = pawnStructure(before, actual.move.from, color);
+    const result = pawnStructure(actual.after, actual.move.to, color);
+    const weakness = ['doubled_pawns', 'isolated_pawn'].find((id) => result[id] && !prior[id]);
+    if (weakness) place('preserves_pawn_structure', { target: NAMES[move.captured], weakness }, [from, to, actual.move.from]);
   }
 
   const replies = [played[1], best[1]];
@@ -612,11 +674,11 @@ function compareQuietMoves(played, best, add) {
     const enemyPawns = betterBoard.filter((cell) => cell.color === enemy && cell.type === 'p');
     const challenged = enemyPawns.find((cell) => after.attackers(cell.square, color).includes(to)
       && !actual.after.attackers(cell.square, color).some((origin) => actual.after.get(origin)?.type === 'p'));
-    if (challenged) place('challenges_pawn', { targetId: challenged.square }, [from, to, challenged.square], ['pawn']);
+    if (challenged) place('challenges_pawn', pawnTarget(challenged.square), [from, to, challenged.square], ['pawn']);
     const defender = betterBoard.find((cell) => cell.color === color && ['n', 'b'].includes(cell.type)
       && after.attackers(cell.square, color).includes(to)
       && !actual.after.attackers(cell.square, color).some((origin) => actual.after.get(origin)?.type === 'p'));
-    if (defender) place('backs_piece_with_pawn', { target: NAMES[defender.type], targetId: defender.square },
+    if (defender) place('backs_piece_with_pawn', { target: NAMES[defender.type], targetId: defender.square, positionSquares: [to, defender.square] },
       [from, to, defender.square], ['pawn', NAMES[defender.type]]);
   }
 
@@ -655,8 +717,11 @@ function positionalFacts(nodes, ply, add) {
   const oldTargets = new Map(oldBoard.flat().filter((p) => p && p.color !== color).map((p) => [p.square, p]));
   const safe = !canCapture(after, to);
   if (move.isKingsideCastle() || move.isQueensideCastle()) {
+    const kingside = move.isKingsideCastle();
+    const rookSquare = (kingside ? 'f' : 'd') + to[1];
     add('castles', 'king_safety', node, ['king', 'rook'], [from, to],
-      { wing: move.isKingsideCastle() ? 'kingside' : 'queenside' });
+      { wing: kingside ? 'kingside' : 'queenside', rookSquare,
+        rookReady: survivesImmediateReply(after, rookSquare, [nodes[1]?.move]) });
   }
   if (before.inCheck()) {
     const checker = before.attackers(king(before, color), opposing);
@@ -674,14 +739,17 @@ function positionalFacts(nodes, ply, add) {
     const structureBefore = pawnStructure(before, from, color);
     const structureAfter = pawnStructure(after, to, color);
     for (const id of Object.keys(structureAfter)) {
-      if (structureAfter[id] && !structureBefore[id]) ready(id);
+      if (structureAfter[id] && !structureBefore[id]) {
+        const support = id === 'pawn_chain' && after.attackers(to, color).find((sq) => after.get(sq)?.type === 'p');
+        ready(id, support ? { positionSquares: [to, support] } : {});
+      }
     }
-    if (createsPassedPawn(oldBoard, newBoard, move)) ready('creates_passer');
-    else if (isPassedPawn(oldBoard, file(from), rank(from), color)) ready('advances_passer');
+    if (createsPassedPawn(oldBoard, newBoard, move)) ready('creates_passer', { transition: 'starts' });
+    else if (isPassedPawn(oldBoard, file(from), rank(from), color)) ready('advances_passer', { transition: 'continues' });
     const challenged = [...oldTargets.values()].find((p) => p.type === 'p'
       && after.attackers(p.square, color).includes(to) && !before.attackers(p.square, color).includes(from)
       && (CENTER.includes(p.square) || before.attackers(p.square, opposing).some((sq) => before.get(sq).type === 'p')));
-    if (challenged && !move.captured) ready('pawn_break', {}, [from, to, challenged.square]);
+    if (challenged && !move.captured) ready('pawn_break', pawnTarget(challenged.square), [from, to, challenged.square]);
   }
   if (piece === 'r' && safe && isOpenOrSemiOpenFile(newBoard, file(to), color)
     && (file(to) !== file(from) || !isOpenOrSemiOpenFile(oldBoard, file(from), color))) {
@@ -711,12 +779,17 @@ function positionalFacts(nodes, ply, add) {
     const pressure = detectAddedPressure(before.fen(), node.uci);
     if (pressure) {
       const atRisk = canCapture(after, pressure.targetSq);
+      const targetSquare = pressure.targetSq;
+      const beforeCount = before.attackers(targetSquare, color).length;
+      const count = after.attackers(targetSquare, color).length;
+      const evidence = { target: pressure.piece, targetId: targetSquare, targetSquare, beforeCount, count,
+        transition: beforeCount ? 'worsens' : 'starts' };
       if (pressure.pinned && atRisk > 0) {
-        ready('pressure_on_pin', { target: pressure.piece, targetId: pressure.targetSq },
+        ready('pressure_on_pin', evidence,
           [from, to, pressure.targetSq], [name, pressure.piece]);
       } else if (atRisk > canCapture(before, pressure.targetSq)
         || pressure.piece === 'pawn' && (atRisk > 0 || reply?.move.from === pressure.targetSq)) {
-        ready('builds_pressure', { target: pressure.piece, targetId: pressure.targetSq },
+        ready('builds_pressure', evidence,
           [from, to, pressure.targetSq], [name, pressure.piece], 0.9);
       }
     }
@@ -752,7 +825,7 @@ function positionalFacts(nodes, ply, add) {
     const risk = canCapture(before, p.square);
     if (risk > 0 && canCapture(after, destination) === 0) {
       const id = destination === to ? 'saves_piece' : cutsAttack && !move.captured ? 'blocks_attack' : 'defends_piece';
-      ready(id, { target: NAMES[p.type], targetId: p.square, risk }, [from, to, p.square], [NAMES[p.type]]);
+      ready(id, { target: NAMES[p.type], targetId: p.square, risk, positionSquares: [destination] }, [from, to, p.square], [NAMES[p.type]]);
     }
   }
 }
@@ -789,14 +862,14 @@ function followUpFacts(line, add) {
   const { before, after, move } = node;
   const { color, from, to, piece } = move;
   const name = NAMES[piece];
-  const follow = (id, effect, squares) => add(id, 'positional', node, [name], squares,
-    { piece: name, effect, targetId: node.mover }, 0, 0.9);
+  const follow = (id, effect, squares, details = {}) => add(id, 'positional', node, [name], squares,
+    { piece: name, effect, targetId: node.mover, ...details }, 0, 0.9);
   if (move.isKingsideCastle() || move.isQueensideCastle()) follow('castles', 'castle', [from, to]);
   if (move.captured || move.promotion || canCapture(after, to)) return;
   if (piece === 'p' && createsPassedPawn(before.board(), after.board(), move)) {
-    follow('creates_passer', 'create_passer', [from, to]);
+    follow('creates_passer', 'create_passer', [from, to], { transition: 'starts' });
   } else if (piece === 'p' && isPassedPawn(before.board(), file(from), rank(from), color)) {
-    follow('advances_passer', 'advance_passer', [from, to]);
+    follow('advances_passer', 'advance_passer', [from, to], { transition: 'continues' });
   }
   if (piece === 'r' && file(from) !== file(to) && isCompletelyOpenFile(after.board(), file(to))) {
     follow('rook_file', 'rook_open_file', [from, to]);
@@ -809,7 +882,7 @@ function followUpFacts(line, add) {
   if (piece === 'p' && !move.captured) {
     const enemyPawn = after.board().flat().find((p) => p?.type === 'p' && p.color !== color
       && after.attackers(p.square, color).includes(to) && !before.attackers(p.square, color).includes(from));
-    if (enemyPawn) follow('pawn_break', 'challenge_pawn', [from, to, enemyPawn.square]);
+    if (enemyPawn) follow('pawn_break', 'challenge_pawn', [from, to, enemyPawn.square], pawnTarget(enemyPawn.square));
   }
   const tempo = tempoAttack(before.fen(), node.uci, line[3]?.uci);
   if (tempo) add('gains_tempo', 'positional', node, [name, tempo.piece], [from, to, tempo.square],

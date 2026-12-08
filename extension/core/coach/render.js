@@ -14,6 +14,7 @@ function action(branch, verb, thirdPerson) {
 function tactic(fact, verb, thirdPerson) {
   if (fact.branch === 'allows') return `This allows the opponent to ${verb}`;
   if (fact.branch === 'misses') return `This misses a chance to ${verb}`;
+  if (fact.plyDepth > 0) return `The continuation can ${verb}`;
   return `This ${thirdPerson}`;
 }
 
@@ -62,8 +63,34 @@ function mate(fact) {
   return `This forces ${result}`;
 }
 
+const targetPawn = ({ region }) => region
+  ? `the ${region} pawn` : 'an opposing pawn';
+
+function checkingPhrase(meta) {
+  return meta.checkCount >= 2 ? 'a series of checks' : 'a forcing check';
+}
+
+function checkDescription(fact) {
+  const { checkCount, transition } = fact.meta;
+  if (!checkCount) return '';
+  if (checkCount === 1) return action(fact.branch, 'give a forcing check', 'gives a forcing check');
+  const [verb, thirdPerson] = transition === 'continues'
+    ? ['keep the king under attack', 'keeps the king under attack']
+    : transition === 'worsens'
+      ? ['intensify the attack on the king', 'intensifies the attack on the king']
+      : ['put the king under attack', 'puts the king under attack'];
+  return action(fact.branch, `${verb} with ${checkingPhrase(fact.meta)}`,
+    `${thirdPerson} with ${checkingPhrase(fact.meta)}`);
+}
+
+function tacticalPrize(fact) {
+  const { target, capture } = fact.meta;
+  const price = capture?.compensation ?? [];
+  return `the ${target}${capture?.cost > 0 && capture.netGain > 0 && price.length
+    ? ` for ${pieceList(price)}` : ''}`;
+}
+
 const POSITIONAL = {
-  uses_check: ({ piece, kingMoved }) => [kingMoved ? `check with the ${piece} and force the king to move` : `give check with the ${piece}`, ''],
   simplifies: ({ target, piece }) => [
     piece === target ? `trade ${piece}s` : `trade a ${piece} for a ${target}`, '',
   ],
@@ -71,12 +98,14 @@ const POSITIONAL = {
   king_has_room: () => ['move the king to a square with more escape routes', ''],
   more_active_piece: ({ piece }) => [`give the ${piece} more room to move`, ''],
   opens_piece_lines: ({ piece }) => [`open up lines for the ${piece}`, ''],
-  challenges_pawn: () => ['challenge the opposing pawn directly', ''],
+  challenges_pawn: (meta) => [`challenge ${targetPawn(meta)} directly`, ''],
   backs_piece_with_pawn: ({ target }) => [`give the ${target} pawn support`, ''],
   centralizes_piece: ({ piece }) => [`use the ${piece} to control more of the center`, ''],
   prepares_castling: () => ['clear the way for castling', ''],
   connects_rooks: () => ['connect the rooks so they can support each other', ''],
-  preserves_pawn_structure: ({ piece, target }) => [`take the ${target} with the ${piece} and keep the pawns intact`, ''],
+  preserves_pawn_structure: ({ piece, target, weakness }) => [
+    `take the ${target} with the ${piece} and avoid ${weakness === 'doubled_pawns' ? 'doubling the pawns' : 'isolating a pawn'}`, '',
+  ],
   avoids_pawn_capture: ({ target }) => [`keep the opponent’s pawn from taking the ${target} profitably`, ''],
   central_pawn: ({ occupies }) => [occupies ? 'put a pawn in the center' : 'use the pawn to control more of the center', ''],
   develops_piece: ({ piece }) => [`develop the ${piece}`, `develops the ${piece}`],
@@ -101,11 +130,13 @@ const POSITIONAL = {
   gains_tempo: ({ piece, target, develops }) => develops
     ? [`develop the ${piece} with an attack on the ${target}`, `develops the ${piece} with an attack on the ${target}`]
     : [`gain time by attacking the ${target}`, `gains time by attacking the ${target}`],
-  builds_pressure: ({ target }) => [`add pressure to the ${target}`, `adds pressure to the ${target}`],
+  builds_pressure: ({ target, transition }) => transition === 'worsens'
+    ? [`increase the pressure on the ${target}`, `increases the pressure on the ${target}`]
+    : [`put pressure on the ${target}`, `puts pressure on the ${target}`],
   pressure_on_pin: ({ target }) => [`add pressure to the pinned ${target}`, `adds pressure to the pinned ${target}`],
   coordinates_sliders: ({ piece }) => [`coordinate the ${piece} with another piece on the same line`, `lines up the ${piece} with another piece to build pressure`],
   pawn_chain: () => ['link the pawns into a chain', 'links the pawns into a chain'],
-  pawn_break: () => ['challenge the pawn structure', 'challenges the pawn structure'],
+  pawn_break: (meta) => [`challenge ${targetPawn(meta)}`, `challenges ${targetPawn(meta)}`],
   backward_pawn: () => ['', 'leaves a backward pawn that cannot advance safely'],
   doubled_pawns: () => ['', 'doubles your pawns'],
   isolated_pawn: () => ['', 'leaves the pawn without support from either neighboring file'],
@@ -113,7 +144,7 @@ const POSITIONAL = {
 };
 
 const FOLLOW_UP = {
-  challenge_pawn: () => 'challenging an opposing pawn',
+  challenge_pawn: (meta) => `challenging ${targetPawn(meta)}`,
   castle: () => 'castling',
   create_passer: () => 'creating a passed pawn',
   advance_passer: () => 'advancing the passed pawn',
@@ -131,7 +162,6 @@ function describe(fact) {
     return `${subject[branch]} by ${FOLLOW_UP[meta.effect](meta)}`;
   }
   if (POSITIONAL[id]) return action(branch, ...POSITIONAL[id](meta));
-  const setup = branch === 'played' && fact.plyDepth > 0;
   switch (id) {
     case 'prevents_material_loss': {
       if (meta.action === 'saves_piece') return `This moves the threatened ${target} to safety`;
@@ -140,7 +170,8 @@ function describe(fact) {
     }
     case 'only_legal_move': return 'Only legal move';
     case 'opening': return meta.openingName ? `This follows the ${meta.openingName}` : 'This follows opening theory';
-    case 'castles': return action(branch, `castle ${wing}`, `castles ${wing}, bringing the rook into play`);
+    case 'castles': return action(branch, `castle ${wing}`,
+      `castles ${wing}${meta.rookReady ? ', bringing the rook into play' : ''}`);
     case 'check_evasion': {
       const description = {
         capture: ['capture the checking piece', 'captures the checking piece'],
@@ -149,8 +180,9 @@ function describe(fact) {
       };
       return action(branch, ...description[meta.method]);
     }
-    case 'forcing_checks': return action(branch, 'keep the king under attack with a series of checks',
-      'keeps the king under attack with a series of checks');
+    case 'forcing_checks': return checkDescription(fact);
+    case 'breaches_king_shelter': return action(branch, 'take a pawn from the king’s shelter with check',
+      'takes a pawn from the king’s shelter with check');
     case 'king_luft': return 'This gives the king an escape square';
     case 'back_rank_weakness': return 'This leaves the king vulnerable on the back rank';
     case 'shatters_king_shield': return meta.enPassant
@@ -178,7 +210,14 @@ function describe(fact) {
       return tactic(fact, verb, `captures a free ${target}`);
     }
     case 'clean_recapture': return action(branch, `regain the material by taking the ${target}`, `recaptures the ${target} and restores the material balance`);
-    case 'equal_trade': return action(branch, `trade the ${target} without losing material`, `trades the ${target} without losing material`);
+    case 'equal_trade': {
+      const compensation = meta.capture?.compensation;
+      const [given] = compensation ?? [];
+      const pieces = compensation?.length === 1
+        ? given === target ? `${target}s` : `a ${given} for a ${target}`
+        : `the ${target}`;
+      return action(branch, `trade ${pieces}`, `trades ${pieces}`);
+    }
     case 'sound_sacrifice': return `This offers the ${piece} as a sound sacrifice`;
     case 'favorable_trade':
     case 'exchange_win':
@@ -187,21 +226,20 @@ function describe(fact) {
     case 'hanging_piece': return meta.capture?.cost === 0
       ? `This gives away a free ${target}` : material(fact);
     case 'abandoned_defender': return `Moving the ${meta.defender} lets the opponent win the ${target}`;
-    case 'discovered_check': return fact.plyDepth === 0 || branch !== 'played'
-      ? tactic(fact, 'uncover a discovered check', 'gives a discovered check')
-      : 'This sets up a discovered check';
+    case 'discovered_check': return tactic(fact, 'uncover a discovered check', 'gives a discovered check');
     case 'discovered_attack': {
-      const payoff = meta.tradePiece ? `win the ${target} for a ${meta.tradePiece}` : `win the ${target}`;
-      return tactic(fact, `${payoff} with a discovered attack`,
-        setup ? `sets up a discovered attack to ${payoff}` : `${payoff.replace('win', 'wins')} with a discovered attack`);
+      const payoff = `win ${tacticalPrize(fact)}`;
+      return tactic(fact, `${payoff} with a discovered attack`, `${payoff.replace('win', 'wins')} with a discovered attack`);
     }
     case 'fork': {
-      const payoff = `win the ${target} with a fork on the ${meta.otherTarget} and ${target}`;
-      return tactic(fact, payoff, setup ? `sets up a fork to win the ${target}` : `forks the ${target} and ${meta.otherTarget}, winning the ${target}`);
+      const prize = tacticalPrize(fact);
+      const payoff = `win ${prize} with a fork on the ${meta.otherTarget} and ${target}`;
+      return tactic(fact, payoff, `forks the ${target} and ${meta.otherTarget}, winning ${prize}`);
     }
-    case 'pin': return tactic(fact, `win the ${target} by pinning it to the ${meta.anchor}`, `wins the ${target} by pinning it to the ${meta.anchor}`);
-    case 'skewer': return tactic(fact, `skewer the ${meta.front} and win the ${target}`,
-      setup ? `sets up a skewer to win the ${target}` : `skewers the ${meta.front} and wins the ${target}`);
+    case 'pin': return tactic(fact, `win ${tacticalPrize(fact)} by pinning the ${target} to the ${meta.anchor}`,
+      `pins the ${target} to the ${meta.anchor} and wins ${tacticalPrize(fact)}`);
+    case 'skewer': return tactic(fact, `skewer the ${meta.front} and win ${tacticalPrize(fact)}`,
+      `skewers the ${meta.front} and wins ${tacticalPrize(fact)}`);
     case 'removes_defender': return tactic(fact, `remove the defender and win the ${target}`, `removes the defender and wins the ${target}`);
     case 'overloaded_defender': return tactic(fact, `exploit the overloaded ${meta.defender} to win the ${target}`, `overloads the ${meta.defender} and wins the ${target}`);
     case 'deflection': return tactic(fact, `pull the ${meta.deflected} away from its defense of the ${target}`, `pulls the ${meta.deflected} away from its defense of the ${target}`);
@@ -236,12 +274,12 @@ function fallback(args) {
     if (played <= -170) return 'This makes an already difficult position harder to hold.';
     if (best >= 75 && played >= 65) return 'The advantage is still there, but it’s harder to convert now.';
     if (Math.abs(best) <= 65 && Math.abs(played) <= 100) return 'A more accurate move would have kept the balance.';
-    return endgame ? 'This makes the ending harder to play.' : 'This gives the opponent more room to play.';
+    return endgame ? 'This makes the ending harder to play.' : 'This makes the position harder to play.';
   }
-  if (played >= 100) return 'This maintains the advantage.';
-  if (played <= -110) return 'This keeps the position as resistant as possible.';
-  if (endgame) return 'This keeps the ending balanced.';
-  return ply <= 16 ? 'This keeps the opening position sound.' : 'This keeps the position solid.';
+  if (played >= 100) return 'You have the advantage here.';
+  if (played <= -110) return 'This gives you a better chance to hold.';
+  if (endgame) return 'The ending is balanced.';
+  return ply <= 16 ? 'This is a sound opening move.' : 'This is a solid move.';
 }
 
 export function renderCoach({ primary, secondary }, args) {
@@ -257,9 +295,12 @@ export function renderCoach({ primary, secondary }, args) {
   if (!first) return fallback(args);
   if (!secondary) return `${first}.`;
   if (secondary.id === 'forcing_checks') {
+    if (primary.id === 'breaches_king_shelter' && secondary.meta.checks?.[1]) {
+      return `${first}. A ${secondary.meta.checks[1].piece} check can follow.`;
+    }
     const pieces = materialPayoff(primary);
     const subject = primary.branch === 'allows' ? 'The opponent can use' : primary.branch === 'misses' ? 'The better line would use' : 'This uses';
-    return `${subject} a series of checks to ${pieces ? `win ${pieces}` : 'come out ahead in material'}.`;
+    return `${subject} ${checkingPhrase(secondary.meta)} to ${pieces ? `win ${pieces}` : 'come out ahead in material'}.`;
   }
   if (secondary.id === 'opens_king_line') {
     const { attacker, direction, checks } = secondary.meta;

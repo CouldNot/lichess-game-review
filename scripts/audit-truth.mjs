@@ -288,6 +288,28 @@ function witnessedCaptureCost(line, ply) {
   return priorCost + (move.promotion && recaptured ? immediateCost : Math.max(see, immediateCost));
 }
 
+function moveVictim(move) {
+  if (!move?.captured) return null;
+  return move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
+}
+
+function stableSquare(board, square, color, reply) {
+  const piece = board.get(square);
+  return piece?.color === color && moveVictim(reply) !== square
+    && (piece.type === 'k' || exchangeGain(board, square) < PIECE_VAL[piece.type]);
+}
+
+function isWitnessedPasser(board, square, color) {
+  if (board.get(square)?.type !== 'p') return false;
+  const opponent = color === 'w' ? 'b' : 'w';
+  const [file, rank] = sqToCoords(square);
+  return !piecesOf(board, opponent, 'p').some((pawn) => {
+    const [enemyFile, enemyRank] = sqToCoords(pawn.square);
+    const ahead = color === 'w' ? enemyRank > rank : enemyRank < rank;
+    return ahead && Math.abs(enemyFile - file) <= 1;
+  });
+}
+
 function auditCoachFacts(args, debug, push) {
   const withHead = (head, pv = []) => !head ? pv : pv[0] === head ? pv : [head];
   const reply = args.replyUci || args.replyPv?.length ? withHead(args.replyUci, args.replyPv ?? [])
@@ -299,6 +321,22 @@ function auditCoachFacts(args, debug, push) {
     reply: auditLine(args.fenAfter, reply),
   };
   const selected = [debug.primary, debug.secondary].filter(Boolean);
+  if (/\bpassed pawn\b/i.test(debug.text) && !selected.some((fact) =>
+    ['creates_passer', 'advances_passer', 'blockades_passer'].includes(fact.id))) {
+    push('PASSED_PAWN_WITHOUT_WITNESS', 'passed pawn copy has no persistent positional witness');
+  }
+  const chosenChecks = selected.find((fact) => fact.id === 'forcing_checks');
+  if (/\ba series of checks\b/i.test(debug.text) && !(chosenChecks?.meta.checkCount >= 2)) {
+    push('CHECK_QUANTIFIER', 'series of checks has no multiple-check witness');
+  }
+  if (/\bkeep(?:s|ing)? the king under attack\b/i.test(debug.text)
+    && chosenChecks?.meta.transition !== 'continues') {
+    push('KING_ATTACK_TRANSITION', 'continuation wording has no prior attack witness');
+  }
+  const followUp = debug.text.match(new RegExp(`A ${PIECE_RE} check can follow\\.`, 'i'));
+  if (followUp && chosenChecks?.meta.checks[1]?.piece !== followUp[1].toLowerCase()) {
+    push('CHECK_QUANTIFIER', 'named follow-up check is missing from the PV');
+  }
   const freeClaims = new RegExp(`\\bfree ${PIECE_RE}\\b|\\b${PIECE_RE} for free\\b`, 'gi');
   for (const claim of debug.text.matchAll(freeClaims)) {
     const target = (claim[1] || claim[2]).toLowerCase();
@@ -329,8 +367,15 @@ function auditCoachFacts(args, debug, push) {
     if (payoff) {
       const cost = witnessedCaptureCost(line, meta.capturePly);
       const value = PIECE_VAL[payoff.move.captured];
-      if (meta.capture?.cost !== cost || meta.capture?.netGain !== value - cost) {
-        fail(`capture cost is ${cost}, net gain is ${value - cost}`);
+      const prior = line[meta.capturePly - 1]?.move;
+      const reply = line[meta.capturePly + 1]?.move;
+      const names = [
+        prior?.to === square && PIECE_NAME[prior.captured],
+        moveVictim(reply) === payoff.move.to && PIECE_NAME[payoff.move.promotion ? 'p' : reply.captured],
+      ].filter(Boolean);
+      if (meta.capture?.cost !== cost || meta.capture?.netGain !== value - cost
+        || meta.capture?.compensation.join(',') !== names.join(',')) {
+        fail(`capture cost is ${cost}, net gain is ${value - cost}, compensation is ${names.join(', ')}`);
       }
       if (id === 'free_capture' && cost !== 0) fail('capture is not free');
     }
@@ -361,12 +406,82 @@ function auditCoachFacts(args, debug, push) {
         fail('no safe promotion on the next turn');
       }
     }
-    if (id === 'uses_check' && (!node.after.inCheck() || (meta.kingMoved
-      && node.after.moves({ verbose: true }).some((m) => m.piece !== 'k')))) fail('check or forced king move is missing');
+    const reply = line[plyDepth + 1];
+    if (domain === 'positional' && id !== 'only_legal_move' && (!meta.positionSquares?.length
+      || !meta.positionSquares.every((sq) => stableSquare(node.after, sq, node.move.color, reply?.move)))) {
+      fail('positional subject does not survive the immediate reply');
+    }
+    if (id === 'simplifies' && (!node.move.captured || moveVictim(reply?.move) !== node.move.to
+      || PIECE_VAL[node.move.captured] !== PIECE_VAL[reply?.move.captured])) {
+      fail('simplification has no equal trade in the replay');
+    }
+    if (['creates_passer', 'advances_passer'].includes(id)) {
+      const color = node.move.color;
+      const prior = isWitnessedPasser(node.before, node.move.from, color);
+      const continues = id === 'advances_passer';
+      if (prior !== continues || meta.transition !== (continues ? 'continues' : 'starts')
+        || !isWitnessedPasser(node.after, node.move.to, color)
+        || (reply && !isWitnessedPasser(reply.after, node.move.to, color))) {
+        fail('passed pawn or its claimed transition does not survive the reply');
+      }
+    }
+    if ((id === 'develops_piece' || meta.develops) && line[plyDepth + 2]?.move.from === node.move.to
+      && line[plyDepth + 2].move.to[1] === (node.move.color === 'w' ? '1' : '8')) {
+      fail('developed piece immediately retreats to its home rank');
+    }
+    if (['pawn_break', 'challenges_pawn'].includes(id)) {
+      const square = meta.targetSquare;
+      const target = node.after.get(square);
+      const file = square?.charCodeAt(0) - 97;
+      const region = file === 3 || file === 4 ? 'central' : file < 3 ? 'queenside' : 'kingside';
+      if (target?.type !== 'p' || target.color === node.move.color || meta.region !== region
+        || !node.after.attackers(square, node.move.color).includes(node.move.to)) {
+        fail('pawn break has no attacked pawn in the named region');
+      }
+    }
+    if (['builds_pressure', 'pressure_on_pin'].includes(id)) {
+      const beforeCount = node.before.attackers(meta.targetSquare, node.move.color).length;
+      const count = node.after.attackers(meta.targetSquare, node.move.color).length;
+      if (count <= beforeCount || count !== meta.count || beforeCount !== meta.beforeCount
+        || meta.transition !== (beforeCount ? 'worsens' : 'starts')) {
+        fail('pressure count or transition is missing from the board');
+      }
+    }
+    if (id === 'castles' && meta.rookReady && !stableSquare(node.after, meta.rookSquare, node.move.color, reply?.move)) {
+      fail('the castling rook does not survive the immediate reply');
+    }
+    if (id === 'breaches_king_shelter') {
+      const king = piecesOf(node.before, meta.victimColor, 'k')[0];
+      const [kf, kr] = sqToCoords(king.square);
+      const [pf, pr] = sqToCoords(moveVictim(node.move));
+      const prior = node.before.isAttacked(king.square, node.move.color);
+      if (node.move.captured !== 'p' || king.square !== meta.king || !node.after.inCheck()
+        || Math.abs(kf - pf) > 1 || pr - kr !== (meta.victimColor === 'w' ? 1 : -1)
+        || meta.transition !== (prior ? 'worsens' : 'starts')) {
+        fail('the captured pawn did not shelter the checked king');
+      }
+    }
     if (id === 'sound_sacrifice' && meta.offered && (exchangeGain(node.after, node.move.to)
       - (PIECE_VAL[node.move.captured] ?? 0) !== -materialDelta)) fail('offered piece cannot be won');
-    if (id === 'forcing_checks' && (meta.checkPlies.length < 2 || !meta.checkPlies.every((ply) =>
-      line[ply]?.move.color === node.move.color && line[ply].after.inCheck()))) fail('checking sequence is missing');
+    if (id === 'forcing_checks') {
+      const priorKing = piecesOf(node.before, meta.victimColor, 'k')[0]?.square;
+      const postKing = piecesOf(node.after, meta.victimColor, 'k')[0]?.square;
+      const priorCount = node.before.attackers(priorKing, node.move.color).length;
+      const postCount = node.after.attackers(postKing, node.move.color).length;
+      const expected = [];
+      for (let i = plyDepth; i < Math.min(line.length, plyDepth + 5); i += 2) {
+        if (!line[i].after.inCheck()) break;
+        expected.push(i);
+      }
+      const transition = !priorCount ? 'starts' : postCount > priorCount ? 'worsens' : 'continues';
+      if (!expected.length || meta.transition !== transition || meta.checkCount !== expected.length
+        || meta.checkPlies.join(',') !== expected.join(',') || meta.checks.length !== expected.length
+        || meta.checks.some(({ ply, piece, square }, index) => ply !== expected[index]
+          || PIECE_NAME[line[ply]?.after.get(square)?.type] !== piece
+          || !line[ply].after.attackers(piecesOf(line[ply].after, meta.victimColor, 'k')[0].square, node.move.color).includes(square))) {
+        fail('checking sequence, count, piece or attack transition is unsupported');
+      }
+    }
     if (id === 'pawn_promotion' && (PIECE_NAME[node.move.promotion] !== meta.promotedTo
       || node.after.get(node.move.to)?.type !== node.move.promotion
       || meta.givesCheck !== node.after.inCheck())) fail('promotion or check is missing from witness');
@@ -494,7 +609,7 @@ function auditPly(gid, p, inp, debug) {
         }
       }
     } else if (isOwn && !isThreat && p.uci) {
-      const delayed = /sets up a discovered/i.test(s);
+      const delayed = /^The continuation can\b|sets up a discovered/i.test(s);
       const own = [played, ...pvAfterTrace.moves].filter(Boolean).filter((m) => m.color === mover);
       const disc = delayed ? own.slice(1).flatMap((m) => findTrueDiscoveries(m.before, m.lan))
         : findTrueDiscoveries(inp.fenBefore, p.uci);
@@ -556,7 +671,11 @@ function auditPly(gid, p, inp, debug) {
         push('FAKE_ALLOWS_FORK', `replyPv=${replyPv.slice(0, 5).join(' ')} never attacks >=2 enemy pieces (max=${maxTargets})`);
       }
     } else if (isOwn && p.uci) {
-      checkForkMove(inp.fenBefore, p.uci, 'FAKE_OWN_FORK');
+      const ownFork = [debug.primary, debug.secondary].find((fact) => fact?.id === 'fork' && fact.branch === 'played');
+      const witness = /^The continuation can\b/i.test(s) && ownFork?.plyDepth > 0
+        ? pvAfterTrace.moves[ownFork.plyDepth - 1] : played;
+      if (witness) checkForkMove(witness.before, witness.lan, 'FAKE_OWN_FORK');
+      else push('FAKE_OWN_FORK', 'fork has no witness in the continuation');
     } else if (isMisses && bestUci) {
       let maxTargets = 0;
       let curFen = inp.fenBefore;

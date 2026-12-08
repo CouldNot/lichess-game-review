@@ -54,3 +54,26 @@ export const refinementRegressions = {
     replyUci: 'g2g6', replyPv: ['g2g6', 'f4d6', 'e1e8', 'd6f8', 'g6e6'],
   },
 };
+
+export const nuanceRegressions = {
+  'jnlGhUHM-king-shelter': {
+    label: 'mistake', ply: 21, san: 'Kb1', uci: 'c1b1',
+    fenBefore: 'r2q1rk1/pp2npbp/3pb1p1/2p1p3/3nPP2/2PPBN2/PP1QN1PP/2KR1B1R w - - 1 11',
+    bestUci: 'f4e5', bestPv: ['f4e5', 'd4e2', 'f1e2', 'e6a2', 'd2c2', 'a2e6'],
+    bestScore: { cp: -41 }, playedScore: { cp: -108 }, replyScore: { cp: 108 },
+    replyUci: 'e6a2', replyPv: ['e6a2', 'b1a2', 'd8a5', 'a2b1', 'd4b3', 'd2e1', 'a5a1'],
+  },
+  '188833007120-pawn-break': {
+    label: 'mistake', ply: 42, san: 'O-O-O', uci: 'e8c8',
+    fenBefore: 'r3k2r/pp3p2/2pp2p1/5nRp/2PP1P2/P1B1P3/1P2KP1P/R7 b kq - 1 21',
+    bestUci: 'd6d5', bestPv: ['d6d5', 'e2d3'], bestScore: { cp: -162 }, playedScore: { cp: -339 },
+    replyUci: 'd4d5', replyPv: ['d4d5', 'h8e8', 'e2d3', 'f5e7', 'e3e4', 'b7b5', 'b2b3'],
+  },
+  '188707428812-paid-pin': {
+    label: 'blunder', ply: 15, san: 'Bd3', uci: 'f1d3',
+    fenBefore: 'r1bqkb1r/pp1p1ppp/n1p5/4P3/8/2Q2N2/PPP2PPP/R1B1KB1R w KQkq - 1 8',
+    bestUci: 'f1a6', bestPv: ['f1a6', 'd8b6', 'e1g1', 'b7a6', 'c1e3', 'b6b4', 'c3d3', 'f8e7'],
+    bestScore: { cp: 205 }, playedScore: { cp: -547 },
+    replyUci: 'f8b4', replyPv: ['f8b4', 'c1d2', 'b4c3', 'd2c3', 'a6c5', 'e1c1', 'c5d3'],
+  },
+};

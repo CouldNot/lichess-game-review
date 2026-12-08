@@ -2,11 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Chess } from '../extension/vendor/chess.js';
 import { explainMove, explainMoveDebug } from '../extension/core/explain.js';
-import { extractFacts, settledMaterial, traceLine } from '../extension/core/coach/facts.js';
+import { extractFacts, settledMaterial, survivesImmediateReply, traceLine } from '../extension/core/coach/facts.js';
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
 import { rankFacts } from '../extension/core/coach/rank.js';
 import { renderCoach } from '../extension/core/coach/render.js';
-import { coachRegressions, refinementRegressions } from './fixtures/coach-regressions.mjs';
+import { coachRegressions, refinementRegressions, nuanceRegressions } from './fixtures/coach-regressions.mjs';
 
 test('Qd7 ignores the threatened bishop and misses the free queen', () => {
   const text = explainMove(coachRegressions.q4m0Mof9);
@@ -260,6 +260,73 @@ test('symmetric extraction keeps reply-side defenses out of the played move’s 
     replyPv: ['e1e2', 'g7g6', 'f3e1', 'a6a5', 'd3c2', 'c8e8'],
   };
   const { text, candidates } = explainMoveDebug(args);
-  assert.match(text, /trades the queen/);
+  assert.equal(text, 'This trades queens.');
   assert.ok(!candidates.some((f) => f.id === 'prevents_material_loss' && f.meta.targetId === 'd3'));
+});
+
+test('equal trades name the pieces without repeating the material balance', () => {
+  const primary = {
+    id: 'equal_trade', domain: 'trade', branch: 'misses',
+    meta: { target: 'knight', capture: { compensation: ['knight'] } },
+  };
+  assert.equal(renderCoach({ primary }, {}), 'The better move would trade knights.');
+  const mixed = { ...primary, meta: { target: 'knight', capture: { compensation: ['bishop'] } } };
+  assert.equal(renderCoach({ primary: mixed }, {}), 'The better move would trade a bishop for a knight.');
+});
+
+test('Kb1 allows a shelter breach and follow-up checks that start an attack', () => {
+  const args = nuanceRegressions['jnlGhUHM-king-shelter'];
+  const { text, primary, secondary } = explainMoveDebug(args);
+  assert.match(text, /takes? a pawn.*king’s shelter|strips a pawn.*king’s shelter/i);
+  assert.match(text, /queen.*check/i);
+  assert.doesNotMatch(text, /keep.*king under attack/i);
+  assert.equal(primary.id, 'breaches_king_shelter');
+  assert.deepEqual(secondary.meta.checkPlies, [1, 3]);
+  assert.equal(secondary.meta.checkCount, 2);
+  assert.equal(secondary.meta.transition, 'starts');
+});
+
+test('check wording is driven by the witnessed count and prior attack', () => {
+  const primary = { id: 'forcing_checks', domain: 'king_safety', branch: 'allows',
+    meta: { transition: 'starts', checkCount: 1 } };
+  assert.match(renderCoach({ primary }, {}), /a forcing check/);
+  assert.doesNotMatch(renderCoach({ primary }, {}), /series|keep/);
+  const sequence = { ...primary, meta: { transition: 'continues', checkCount: 2 } };
+  assert.match(renderCoach({ primary: sequence }, {}), /keep.*series of checks/);
+});
+
+test('a passed pawn disappears from positional facts when immediately recaptured, even at a cost', () => {
+  const args = { label: 'best', uci: 'd5e6', fenBefore: '4r2k/8/4p3/3P4/8/1B6/8/7K w - - 0 1' };
+  const [push] = traceLine(args.fenBefore, [args.uci]);
+  assert.equal(survivesImmediateReply(push.after.fen(), 'e6'), true);
+  assert.equal(survivesImmediateReply(push.after.fen(), 'e6', ['e8e6']), false);
+  assert.equal(survivesImmediateReply(push.after.fen().replace('/1B6/', '/8/'), 'e6', ['h8g8']), false);
+  assert.ok(extractFacts(args).facts.some((f) => f.id === 'creates_passer'));
+  assert.ok(!extractFacts({ ...args, replyPv: ['e8e6', 'b3e6'] }).facts.some((f) => f.id === 'creates_passer'));
+});
+
+test('development is not credited when the developed piece immediately returns home', () => {
+  const args = { label: 'best', ply: 9, uci: 'b1c3', fenBefore: '6k1/8/8/1p6/8/8/8/1N4K1 w - - 0 1' };
+  assert.ok(extractFacts(args).facts.some((f) => f.id === 'develops_piece'));
+  assert.ok(!extractFacts({ ...args, replyPv: ['b5b4', 'c3b1'] }).facts.some((f) => f.id === 'develops_piece'));
+});
+
+test('a pawn break names the verified target instead of generic pawn structure', () => {
+  const { text, primary } = explainMoveDebug(nuanceRegressions['188833007120-pawn-break']);
+  assert.match(text, /queenside pawn/);
+  assert.equal(primary.meta.targetSquare, 'c6');
+});
+
+test('a material-winning pin includes the price paid in the continuation', () => {
+  const { text, primary } = explainMoveDebug(nuanceRegressions['188707428812-paid-pin']);
+  assert.equal(primary.id, 'pin');
+  assert.match(text, /queen for a bishop/);
+  assert.match(text, /pinning/);
+});
+
+
+test('a tactic that occurs later is attributed to the continuation', () => {
+  const primary = { id: 'pin', domain: 'tactic', branch: 'played', plyDepth: 2,
+    meta: { target: 'pawn', anchor: 'bishop' } };
+  assert.equal(renderCoach({ primary }, {}), 'The continuation can win the pawn by pinning the pawn to the bishop.');
 });

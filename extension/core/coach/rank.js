@@ -1,7 +1,7 @@
 import { branchPreference, ERROR_LABELS } from './contrast.js';
 
 const RELEVANCE = {
-  uses_check: 43, simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
+  simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
   safer_king_evasion: 52, builds_pressure: 52, centralizes_piece: 46, prepares_castling: 49, connects_rooks: 46, preserves_pawn_structure: 53, avoids_pawn_capture: 51,
   only_legal_move: 11, opening: 85,
   forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, prevents_material_loss: 88, mate_threat: 113,
@@ -11,7 +11,7 @@ const RELEVANCE = {
   removes_defender: 106, deflection: 106, attraction: 99, overloaded_defender: 112,
   intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
   shatters_king_shield: 120, weakens_king_shield: 78, opens_king_line: 82,
-  castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76,
+  castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76, breaches_king_shelter: 116,
   clean_recapture: 56, equal_trade: 45, changes_capturer: 58,
   saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
   creates_passer: 65, advances_passer: 51, blockades_passer: 62,
@@ -52,7 +52,7 @@ function sequenceStart(fact, facts) {
   if (fact.meta.setupPly != null) return fact.meta.setupPly;
   const payoff = payoffDepth(fact);
   const forcing = facts.find((candidate) => candidate.id === 'forcing_checks' && candidate.branch === fact.branch
-    && candidate.plyDepth <= 1 && candidate.meta.checkPlies.at(-1) >= payoff - 2);
+    && candidate.plyDepth <= 1 && candidate.meta.checkCount >= 2 && candidate.meta.checkPlies.at(-1) >= payoff - 2);
   return forcing?.plyDepth ?? fact.plyDepth;
 }
 
@@ -69,12 +69,14 @@ function score(fact, args, preference, events, facts) {
   const concession = fact.branch === 'played' && ERROR_LABELS.has(args.label) && fact.domain === 'king_safety'
     ? Math.max(0, preference.allows) * 0.55 : 0;
   const forced = fact.domain === 'mate' && fact.meta.mateIn ? Math.max(0, 9 - (fact.meta.mateIn - 1) * 2) : 0;
+  const witnessedDetail = fact.meta.region ? 5 : 0;
+  const isolatedCheck = fact.id === 'forcing_checks' && fact.meta.checkCount === 1 ? 30 : 0;
   const depth = MATES.has(fact.id) ? fact.plyDepth : sequenceStart(fact, facts);
   const decay = 0.77 ** Math.max(0, depth - 2);
   const overshadowed = events.get(fact.branch)?.some((event) => event.ply < payoffDepth(fact) && event.magnitude > material);
   const weight = overshadowed ? decay * 0.25 : decay;
   return Math.round(((RELEVANCE[fact.id] ?? 0) * fact.confidence
-    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pressure + evasion + concession + forced
+    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pressure + evasion + concession + forced + witnessedDetail - isolatedCheck
     + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
     + Math.min(5, fact.pieces.length * 2)) * weight);
 }
@@ -87,8 +89,12 @@ function complements(a, b) {
   if (a.id === 'shatters_king_shield' || a.id === 'weakens_king_shield') {
     return b.id === 'opens_king_line' && a.meta.king === b.meta.king && b.plyDepth >= a.plyDepth;
   }
+  if (a.id === 'breaches_king_shelter' && b.id === 'forcing_checks') {
+    return a.branch === b.branch && a.plyDepth === b.plyDepth && a.meta.victimColor === b.meta.victimColor
+      && b.meta.checkCount >= 2;
+  }
   if (a.id === 'opens_king_line') return false;
-  if (b.id === 'forcing_checks' && a.branch === b.branch && a.materialDelta >= 3 && a.plyDepth > b.plyDepth) {
+  if (b.id === 'forcing_checks' && b.meta.checkCount >= 2 && a.branch === b.branch && a.materialDelta >= 3 && a.plyDepth > b.plyDepth) {
     return a.id === 'material_gain' || a.id === 'exchange_win';
   }
   if (a.id === 'sound_sacrifice') {

@@ -26,6 +26,10 @@ function shared(fact, alternative) {
   }
   if (fact.id !== alternative.id) return false;
   if (fact.id === 'mate_threat') return true;
+  if (fact.id === 'forcing_checks') {
+    return fact.meta.victimColor === alternative.meta.victimColor
+      && alternative.meta.checkCount >= fact.meta.checkCount;
+  }
   if (fact.id === 'promotion_threat' || fact.id === 'promotion_stoppage') {
     return fact.meta.pawnId === alternative.meta.pawnId && alternative.materialDelta >= fact.materialDelta;
   }
@@ -38,7 +42,7 @@ function shared(fact, alternative) {
   }
   // A comparable positional idea can be achieved by a different piece (e.g. central control).
   if (fact.id === 'castles') return fact.meta.wing === alternative.meta.wing;
-  if (['center_control', 'check_evasion', 'forcing_checks', 'pawn_chain', 'activates_king'].includes(fact.id)) return true;
+  if (['center_control', 'check_evasion', 'pawn_chain', 'activates_king'].includes(fact.id)) return true;
   return fact.meta.targetId ? fact.meta.targetId === alternative.meta.targetId
     : fact.squares.some((sq) => alternative.squares.includes(sq));
 }

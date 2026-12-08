@@ -6,7 +6,7 @@ import { Chess } from '../extension/vendor/chess.js';
 import { classificationInput, labelPlies } from '../extension/core/analyze.js';
 import { ERROR_LABELS } from '../extension/core/coach/contrast.js';
 import { explainMoveDebug } from '../extension/core/explain.js';
-import { coachRegressions, refinementRegressions } from '../test/fixtures/coach-regressions.mjs';
+import { coachRegressions, refinementRegressions, nuanceRegressions } from '../test/fixtures/coach-regressions.mjs';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
 const strata = [
@@ -18,12 +18,14 @@ const strata = [
   ['brilliant', 3],
   ['great', 3],
   ['best', 3],
+  ['high-rated error', 4],
 ];
-const regressions = { ...coachRegressions, ...refinementRegressions };
+const regressions = { ...coachRegressions, ...refinementRegressions, ...nuanceRegressions };
 const fixedCount = Object.keys(regressions).length;
 const limit = fixedCount + strata.reduce((sum, [, count]) => sum + count, 0);
 const negative = (row) => ERROR_LABELS.has(row.args.label);
 const rated = (row) => row.ratings.length === 2 && row.ratings.every((rating) => rating >= 1800 && rating <= 2100);
+const highRated = (row) => row.ratings.length === 2 && row.ratings.every((rating) => rating >= 2300);
 function shuffleKey(row) {
   let hash = 2166136261;
   for (const letter of keyOf(row)) hash = Math.imul(hash ^ letter.charCodeAt(0), 16777619);
@@ -53,6 +55,7 @@ function sample(rows) {
   for (const [bucket, count] of strata) {
     pick(bucket, count, (row) => row.args.bestUci
       && (bucket === 'rated error' ? rated(row) && negative(row)
+        : bucket === 'high-rated error' ? highRated(row) && negative(row)
         : bucket.startsWith('other ') ? row.args.label === bucket.slice(6)
           : row.args.label === bucket && row.args.ply > 22));
   }
@@ -119,7 +122,7 @@ function makeReport(rows, counts, games, gradebook, historicReport, reviewedCopy
   const findings = [
     '# Coach quality review',
     '',
-    `The corpus contains ${games} cached games. The sample contains ${rows.length} moves, including ${rows.filter(rated).length} from ${ratedGames} games with both players rated 1800–2100 and ${fixedCount} fixed regressions.`,
+    `The corpus contains ${games} cached games. The sample contains ${rows.length} moves, including ${rows.filter(rated).length} from ${ratedGames} games with both players rated 1800–2100 and ${fixedCount} fixed regressions. Both players are rated at least 2300 on ${rows.filter(highRated).length} sampled moves.`,
     'The sample is stratified by rating, label and game, independently of the coach’s output.',
     '',
     '| Check | Result |',
