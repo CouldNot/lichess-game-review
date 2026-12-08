@@ -1978,26 +1978,60 @@ function preparesCastling(fenBefore, fenAfter, color) {
   } catch { return false; }
 }
 
+function safePieceMobility(fen, square, color) {
+  const setup = fen.split(' ');
+  setup[1] = color;
+  setup[3] = '-';
+  return new Chess(setup.join(' ')).moves({ square, verbose: true })
+    .filter((move) => exchangeGain(new Chess(move.after), move.to) <= (VAL[move.captured] ?? 0)).length;
+}
+
 /** Count the change in mobility for a minor or major piece on a non-back-rank square. */
-function pieceMobilityGain(fenBefore, uci, { safeOnly = false } = {}) {
+function pieceMobilityGain(fenBefore, uci, { safeOnly = false, allowBackRank = false } = {}) {
   if (!fenBefore || !uci) return 0;
   try {
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
-    if (!m || !'nbrq'.includes(m.piece) || m.to[1] === '1' || m.to[1] === '8'
+    if (!m || !'nbrq'.includes(m.piece) || (!allowBackRank && '18'.includes(m.to[1]))
       || (safeOnly && after.inCheck()) || isHangingAfter(after, m.to)) return 0;
-    const mobility = (board, square) => safeOnly
-      ? board.moves({ square, verbose: true }).filter((move) =>
-        exchangeGain(new Chess(move.after), move.to) <= (VAL[move.captured] ?? 0)).length
-      : board.moves({ square }).length;
-    const mobBefore = mobility(new Chess(fenBefore), m.from);
+    if (safeOnly) {
+      return safePieceMobility(m.after, m.to, m.color) - safePieceMobility(fenBefore, m.from, m.color);
+    }
+    const mobBefore = new Chess(fenBefore).moves({ square: m.from }).length;
     const f = after.fen().split(' ');
     f[1] = m.color;
     f[3] = '-';
     const probe = new Chess(f.join(' '));
-    const mobAfter = mobility(probe, m.to);
+    const mobAfter = probe.moves({ square: m.to }).length;
     return mobAfter - mobBefore;
   } catch { return 0; }
+}
+
+/** A pawn kick can force a bishop back and reduce its safe mobility. */
+function forcesPassiveBishop(fen, pv, playedUci, bestUci) {
+  if (!pv?.[1]) return false;
+  const kick = moveOnBoard(fen, pv[0]);
+  const retreat = kick?.piece === 'p' && !kick.promotion && moveOnBoard(kick.after, pv[1]);
+  if (retreat?.piece !== 'b' || retreat.captured || /[+#]$/.test(retreat.san)
+    || retreat.from === playedUci?.slice(2, 4)) return false;
+  const goesBack = (square) => (Number(square[1]) - Number(retreat.from[1])) * (retreat.color === 'b' ? 1 : -1) > 0;
+  if (!goesBack(retreat.to) || (bestUci?.startsWith(retreat.from) && !goesBack(bestUci.slice(2, 4)))
+    || !detectSavesPiece(kick.after, pv[1], { allowLosingCaptures: true })) return false;
+  const afterKick = new Chess(kick.after);
+  if (!afterKick.attackers(retreat.from, kick.color).includes(kick.to)) return false;
+
+  // An even exchange on the pawn's square does not relieve pressure if a new pawn can kick again.
+  for (const take of afterKick.moves({ verbose: true })) {
+    if (take.to !== kick.to || take.captured !== 'p') continue;
+    const gain = netCaptureValue(take);
+    if (gain < 0) continue;
+    const renewedKick = new Chess(take.after).moves({ verbose: true }).some((reply) =>
+      reply.captured && reply.to === kick.to && reply.piece === 'p'
+      && new Chess(reply.after).attackers(retreat.from, kick.color).includes(reply.to));
+    if (gain > 0 || !renewedKick) return false;
+  }
+  return safePieceMobility(fen, retreat.from, retreat.color)
+    >= safePieceMobility(retreat.after, retreat.to, retreat.color) + 2;
 }
 
 /** Verify that the moved piece can take a newly promoted queen. */
@@ -2171,6 +2205,30 @@ function passivelyRetreatsWithRook(played, best, replyUci) {
   return Boolean(detectForkTargets(played.after, replyUci)?.some((target) => target.to === played.to));
 }
 
+/** A quiet queen escape can give up the chance to turn the attack back on its source. */
+function queenEscapeLosesCounterplay(fen, uci, bestUci) {
+  if (!uci || !bestUci || uci === bestUci || uci.slice(0, 2) !== bestUci.slice(0, 2)) return false;
+  const played = moveOnBoard(fen, uci);
+  if (played?.piece !== 'q' || played.captured || /[+#]$/.test(played.san)) return false;
+  const best = moveOnBoard(fen, bestUci);
+  if (!best || best.captured || /[+#]$/.test(best.san)
+    || !detectSavesPiece(fen, bestUci, { allowLosingCaptures: true })
+    || !detectSavesPiece(fen, uci, { allowLosingCaptures: true })) return false;
+
+  const before = new Chess(fen);
+  if (before.inCheck()) return false;
+  const attackers = before.attackers(best.from, best.color === 'w' ? 'b' : 'w');
+  const threats = (move) => {
+    const fields = move.after.split(' ');
+    fields[1] = move.color;
+    fields[3] = '-';
+    return new Chess(fields.join(' ')).moves({ square: move.to, verbose: true })
+      .filter((capture) => capture.captured && netCaptureValue(capture) > 0);
+  };
+  return threats(best).some((capture) => capture.captured !== 'p' && attackers.includes(capture.to))
+    && threats(played).length === 0;
+}
+
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
 function explainBetterMoveAction({
   fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv,
@@ -2218,6 +2276,15 @@ function explainBetterMoveAction({
     // Recapturing on the square where opponent just captured (when played move didn't recapture)
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4) && played?.to !== m.to) {
       return `Recapturing the ${NAMES[m.captured]} was better.`;
+    }
+    if (m.piece === 'b' && played?.from === m.from && !m.captured && !played.captured
+      && '18'.includes(m.to[1]) && exchangeGain(c, m.to) === 0) {
+      const allowBackRank = { allowBackRank: true };
+      const safeSquares = { ...allowBackRank, safeOnly: true };
+      if (pieceMobilityGain(fenBefore, bestUci, allowBackRank) >= 3
+        && pieceMobilityGain(fenBefore, bestUci, safeSquares) > Math.max(0, pieceMobilityGain(fenBefore, uci, safeSquares))) {
+        return 'The better move was to move a bishop to a more active position.';
+      }
     }
     const saved = detectSavesPiece(fenBefore, bestUci, { includePawns: true, allowLosingCaptures: true });
     if (saved) {
@@ -2545,6 +2612,9 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
   }
   if (bestUci !== uci && offersDecoy(fenBefore, bestUci) && !offersDecoy(fenBefore, uci)) {
     return 'This misses an opportunity to decoy a piece away from its post.';
+  }
+  if (queenEscapeLosesCounterplay(fenBefore, uci, bestUci)) {
+    return 'This move escapes the attack, but the piece lands on a passive square. This misses a better way to move a queen out of danger.';
   }
   const fork = detectFork(fenBefore, bestUci);
   if (fork) return `This misses a fork on ${formatForkTargets(fork.pieces)}.`;
@@ -3141,6 +3211,10 @@ export function explainMove({
   }
 
   // Red/Blue arrow: Blunder or tactical Mistake -> explain `replyUci`
+  const passiveBishop = (ERRORS.has(label) || label === 'inaccuracy') && bestUci !== uci
+    && bestPv?.[1] && bestPv[0] === bestUci && replyUci && bestPv[1] !== replyUci
+    && replyPv?.[0] === replyUci && forcesPassiveBishop(fenAfter, replyPv, uci, bestUci);
+  const bishopRetreat = 'This permits the opponent to force moving the bishop to a passive square.';
   const isPunish = label === 'blunder' || (label === 'mistake' && tacticalError);
   if (isPunish) {
     const explainAlso = (primary) => {
@@ -3219,6 +3293,7 @@ export function explainMove({
       const laterFork = replyPv?.[0] === replyUci ? winningForkSequence(fenAfter, replyPv) : null;
       if (laterFork?.compensatedQueen) return explainAlso('This leads to losing a queen.');
       if (laterFork) return explainAlso(explainForkWin(laterFork, 'This allows the opponent to win'));
+      if (passiveBishop) return explainAlso(bishopRetreat);
       const lost = replyPv?.[0] === replyUci ? detectLostPieceInPv(fenBefore, fenAfter, replyPv, me) : null;
       if (lost === 'the exchange' && san?.startsWith('R') && uci?.slice(2, 4) === replyUci.slice(2, 4)) {
         return explainAlso('This moves the rook to an unsafe square and loses the exchange.');
@@ -3283,6 +3358,7 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
+    if (passiveBishop) return bishopRetreat;
     if (replyPv?.[0] === replyUci && bestPv?.[0] === bestUci && bestUci !== uci) {
       const overloaded = overloadAtCapture(fenAfter, replyUci);
       const best = overloaded && moveOnBoard(fenBefore, bestUci);

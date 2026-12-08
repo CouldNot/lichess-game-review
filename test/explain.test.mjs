@@ -1781,3 +1781,58 @@ test('a pawn fork can win the piece that captures the forking pawn', () => {
   };
   assert.equal(explainMove(miss), 'This loses a pawn. This misses an opportunity to win a knight through a fork.');
 });
+
+test('a queen escape is passive when the better escape threatens the attacker', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Qc7', color: 'black', uci: 'b6c7',
+    fenBefore: 'r3k1nr/pp1n1pp1/1q2p2p/2bpP1P1/N4B1P/3Q1N2/PPP1K3/R6R b kq - 3 15',
+    bestUci: 'b6c6', bestPv: ['b6c6', 'a4c5', 'd7c5'],
+    bestScore: { cp: 231 }, playedScore: { cp: 163 }, replyUci: 'a1f1',
+  };
+  const passive = 'This move escapes the attack, but the piece lands on a passive square. This misses a better way to move a queen out of danger.';
+  assert.equal(explainMove(args), passive);
+  assert.equal(explainMove({ ...args, bestUci: 'b6b4', bestPv: ['b6b4', 'a4c5', 'd7c5'] }), passive);
+  // The same queen move no longer escapes a threat when the knight is on b3.
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('N4B1P/3Q1N2', '5B1P/1N1Q1N2'),
+  }), /passive/);
+  // A newly blocked diagonal removes the counterattack without removing the threat to the queen.
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('2bpP1P1', '1pbpP1P1'),
+  }), /passive/);
+});
+
+test('a bishop can gain safe mobility on its back rank', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Ba6', color: 'black', uci: 'b7a6',
+    fenBefore: 'q4rk1/1b3pp1/1p1N1b1p/3P4/1PP5/5BQ1/r5PP/1R3RK1 b - - 0 27',
+    bestUci: 'b7c8', bestPv: ['b7c8', 'f3e4'], replyUci: 'g1h1',
+    bestScore: { cp: -221 }, playedScore: { cp: -300 },
+  };
+  assert.equal(explainMove(args), 'The better move was to move a bishop to a more active position.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('1b3pp1', '1b1p1pp1'),
+  }), /more active/);
+});
+
+test('a pawn kick forces a passive bishop retreat when trading pawns does not relieve pressure', () => {
+  const args = {
+    label: 'inaccuracy', san: 'b5', color: 'black', uci: 'b7b5',
+    fenBefore: 'r1bq1rk1/1ppp1ppp/p1n2n2/2b1p3/4P3/1BPP1N2/PP3PPP/RNBQ1RK1 b - - 1 7',
+    fenAfter: 'r1bq1rk1/2pp1ppp/p1n2n2/1pb1p3/4P3/1BPP1N2/PP3PPP/RNBQ1RK1 w - - 0 8',
+    bestUci: 'd7d6', bestPv: ['d7d6', 'f1e1'], replyUci: 'd3d4', replyPv: ['d3d4', 'c5a7'],
+  };
+  assert.equal(explainMove(args), 'This permits the opponent to force moving the bishop to a passive square.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('1BPP1N2', '1B1P1N2'),
+    fenAfter: args.fenAfter.replace('1BPP1N2', '1B1P1N2'),
+  }), /passive/);
+  assert.doesNotMatch(explainMove({ ...args, bestPv: ['d7d6', 'd3d4'] }), /passive/);
+  const activeChoice = {
+    label: 'inaccuracy', san: 'Re8', color: 'black', uci: 'a8e8',
+    fenBefore: 'r7/1p1k4/pb1Pn2R/8/PPP3p1/6P1/3N1PP1/6K1 b - - 0 36',
+    fenAfter: '4r3/1p1k4/pb1Pn2R/8/PPP3p1/6P1/3N1PP1/6K1 w - - 1 37',
+    bestUci: 'b6d4', bestPv: ['b6d4', 'h6h7'], replyUci: 'c4c5', replyPv: ['c4c5', 'b6d8'],
+  };
+  assert.equal(explainMove(activeChoice), 'Activating the bishop was better.');
+});
