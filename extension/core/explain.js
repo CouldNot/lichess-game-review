@@ -1562,6 +1562,22 @@ function detectPieceAttack(fen, uci) {
   } catch { return null; }
 }
 
+/** Find new, profitable captures a quiet piece move threatens against pawns. */
+function threatenedPawnSquares(move) {
+  if (!move || move.captured || !'nbrq'.includes(move.piece)) return [];
+  const after = new Chess(move.after);
+  if (after.inCheck() || isHangingAfter(after, move.to)) return [];
+  const before = new Chess(move.before);
+  const pass = move.after.split(' ');
+  pass[1] = move.color;
+  pass[3] = '-';
+  return new Chess(pass.join(' ')).moves({ square: move.to, verbose: true })
+    .filter((capture) => capture.captured === 'p'
+      && !before.attackers(capture.to, move.color).includes(move.from)
+      && exchangeGain(new Chess(capture.after), capture.to) === 0)
+    .map((capture) => capture.to);
+}
+
 /** Verify a new threat with a profitable capture and a retreat in the evaluated line. */
 function tempoAttack(fen, uci, responseUci) {
   if (!fen || !uci || !responseUci) return null;
@@ -1709,22 +1725,44 @@ function preparesCastling(fenBefore, fenAfter, color) {
   } catch { return false; }
 }
 
-/** True if moving a minor/major piece from `m.from` to `m.to` (off back rank) increases mobility by >= 3. */
-function pieceMobilityGain(fenBefore, uci) {
+/** Count the change in mobility for a minor or major piece on a non-back-rank square. */
+function pieceMobilityGain(fenBefore, uci, { safeOnly = false } = {}) {
   if (!fenBefore || !uci) return 0;
   try {
-    const before = new Chess(fenBefore);
-    const m = before.move(toMoveObj(uci));
-    if (!m || !'nbrq'.includes(m.piece) || m.to[1] === '1' || m.to[1] === '8' || isHangingAfter(before, m.to)) return 0;
-    const b0 = new Chess(fenBefore);
-    const mobBefore = b0.moves({ square: m.from }).length;
-    const f = before.fen().split(' ');
+    const after = new Chess(fenBefore);
+    const m = after.move(toMoveObj(uci));
+    if (!m || !'nbrq'.includes(m.piece) || m.to[1] === '1' || m.to[1] === '8'
+      || (safeOnly && after.inCheck()) || isHangingAfter(after, m.to)) return 0;
+    const mobility = (board, square) => safeOnly
+      ? board.moves({ square, verbose: true }).filter((move) =>
+        exchangeGain(new Chess(move.after), move.to) <= (VAL[move.captured] ?? 0)).length
+      : board.moves({ square }).length;
+    const mobBefore = mobility(new Chess(fenBefore), m.from);
+    const f = after.fen().split(' ');
     f[1] = m.color;
     f[3] = '-';
     const probe = new Chess(f.join(' '));
-    const mobAfter = probe.moves({ square: m.to }).length;
+    const mobAfter = mobility(probe, m.to);
     return mobAfter - mobBefore;
   } catch { return 0; }
+}
+
+/** Verify that the moved piece can take a newly promoted queen. */
+function gainsControlOfPromotionSquare(move) {
+  if (!move || move.captured) return false;
+  const before = new Chess(move.before);
+  const after = new Chess(move.after);
+  const opponent = after.turn();
+  const penultimateRank = opponent === 'w' ? '7' : '2';
+  const promotionRank = opponent === 'w' ? '8' : '1';
+  return after.findPiece({ type: 'p', color: opponent }).some((pawn) => {
+    if (pawn[1] !== penultimateRank) return false;
+    const target = pawn[0] + promotionRank;
+    if (after.get(target) || !after.attackers(target, move.color).includes(move.to)
+      || before.attackers(target, move.color).length) return false;
+    const promotion = moveOnBoard(move.after, pawn + target + 'q');
+    return Boolean(promotion && moveOnBoard(promotion.after, move.to + target)?.captured === 'q');
+  });
 }
 
 /** Describe how a move responds when the mover's king was in check before the move. */
@@ -2092,6 +2130,27 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     if (m.piece === 'p' && safe && '45'.includes(m.to[1])) {
       return endgame ? 'Advancing the pawn was better.' : 'Gaining space with the pawn was better.';
+    }
+    const pawnThreats = threatenedPawnSquares(m);
+    if (pawnThreats.length) {
+      const playedThreats = threatenedPawnSquares(played);
+      if (played?.from === m.from && pawnThreats.some((square) => playedThreats.includes(square))) {
+        return 'This misses a better way to threaten to capture a pawn.';
+      }
+      if (!playedThreats.length) {
+        const threat = `The better move was to threaten a capture with a ${NAMES[m.piece]}.`;
+        const reply = moveOnBoard(played?.after, replyUci);
+        if (reply?.piece === 'b' && !reply.captured && bestPv?.[1] && bestPv[1] !== replyUci
+          && pieceMobilityGain(played.after, replyUci, { safeOnly: true }) >= 2) {
+          return threat + ' This allows the opponent to move a bishop to a more active position.';
+        }
+        return threat;
+      }
+    }
+    if (m.piece === 'b' && !m.captured && pieceMobilityGain(fenBefore, bestUci) < 2
+      && pieceMobilityGain(fenBefore, bestUci, { safeOnly: true }) >= 2
+      && pieceMobilityGain(fenBefore, uci, { safeOnly: true }) < 2) {
+      return 'The best option was to move a bishop to a more active position.';
     }
     return '';
   } catch { return ''; }
@@ -2790,6 +2849,14 @@ export function explainMove({
     if (coordinatesSliders(fenBefore, uci)) return stackingExplanation(me);
     const tempo = tempoAttack(fenBefore, uci, replyUci);
     if (tempo) return explainTempo(tempo);
+    if (san?.startsWith('N') && !san.includes('x')) {
+      if (gainsControlOfPromotionSquare(moveOnBoard(fenBefore, uci))) {
+        return 'This gains control of the opposing pawn’s promotion square.';
+      }
+      if (pieceMobilityGain(fenBefore, uci, { safeOnly: true }) >= 3) {
+        return 'This allows the knight to control more squares.';
+      }
+    }
     if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';
     return 'Only move that holds the position.';
   }

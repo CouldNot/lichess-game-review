@@ -1427,3 +1427,73 @@ test('a losing capture does not make a recommended knight retreat unsafe', () =>
     fenAfter: args.fenAfter.replace('1P2BPPP', '1P2B1PP'),
   }), /knight out of danger/);
 });
+
+test('a quiet bishop move can threaten a pawn capture even if the pawn is saved', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Rhd8', color: 'black', uci: 'h8d8', ply: 44,
+    fenBefore: 'r6r/4kppb/1bp1p2p/pp2PP1P/P7/1BP2RN1/1P4PK/R7 b - - 0 22',
+    fenAfter: 'r2r4/4kppb/1bp1p2p/pp2PP1P/P7/1BP2RN1/1P4PK/R7 w - - 1 23',
+    bestUci: 'b6c7', bestPv: ['b6c7', 'a1e1'], bestScore: { cp: 40 }, playedScore: { cp: -23 },
+    replyUci: 'b3c2', replyPv: ['b3c2', 'h7g8'],
+  };
+  const threat = 'The better move was to threaten a capture with a bishop.';
+  assert.equal(explainMove(args),
+    threat + ' This allows the opponent to move a bishop to a more active position.');
+  assert.equal(explainMove({ ...args, replyUci: 'b3a2', replyPv: ['b3a2'] }), threat);
+  assert.doesNotMatch(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('/R7 b', '/4R3 b'),
+    fenAfter: args.fenAfter.replace('/R7 w', '/4R3 w'),
+    bestPv: ['b6c7'],
+  }), /threaten a capture/);
+});
+
+test('two destinations can threaten to capture the same loose pawn', () => {
+  const args = {
+    label: 'mistake', san: 'Nd7', color: 'white', uci: 'e5d7', ply: 67,
+    fenBefore: '8/5pk1/6p1/p1pPN1Pp/1pP4P/1P6/n4PK1/8 w - - 0 34',
+    fenAfter: '8/3N1pk1/6p1/p1pP2Pp/1pP4P/1P6/n4PK1/8 b - - 1 34',
+    bestUci: 'e5d3', bestPv: ['e5d3', 'f7f6'], bestScore: { cp: 282 }, playedScore: { cp: 121 },
+    replyUci: 'a5a4', replyPv: ['a5a4', 'd7c5'],
+  };
+  assert.equal(explainMove(args), 'This misses a better way to threaten to capture a pawn.');
+  assert.doesNotMatch(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('6p1/p1pPN1Pp', '2p3p1/p2PN1Pp'),
+    fenAfter: args.fenAfter.replace('6p1/p1pP2Pp', '2p3p1/p2P2Pp'),
+    replyPv: ['a5a4'],
+  }), /threaten to capture a pawn/);
+});
+
+test('piece activity accounts for destinations where the piece can move safely', () => {
+  assert.equal(explainMove({
+    label: 'mistake', san: 'f6+', color: 'white', uci: 'f5f6',
+    fenBefore: 'r2r4/4kppb/1bp1p2p/pp2PP1P/P7/1BP2RN1/1P4PK/R7 w - - 1 23',
+    fenAfter: 'r2r4/4kppb/1bp1pP1p/pp2P2P/P7/1BP2RN1/1P4PK/R7 b - - 0 23',
+    bestUci: 'b3c2', bestPv: ['b3c2', 'h7g8'], bestScore: { cp: 23 },
+    playedScore: { cp: -181 }, replyUci: 'g7f6', replyPv: ['g7f6', 'f3f6'],
+  }), 'The best option was to move a bishop to a more active position.');
+
+  assert.equal(explainMove({
+    label: 'great', san: 'Nf3', color: 'white', uci: 'd2f3', bestUci: 'd2f3',
+    fenBefore: '6k1/p2b1pp1/3P3p/2r5/n2QP3/6BP/p1qN1PPK/R7 w - - 1 35',
+    fenAfter: '6k1/p2b1pp1/3P3p/2r5/n2QP3/5NBP/p1q2PPK/R7 b - - 2 35',
+    bestPv: ['d2f3', 'c2b1', 'g3e5', 'c5c1'],
+    replyUci: 'c5a5', replyPv: ['c5a5', 'g3e5'], prevLabel: 'mistake',
+  }), 'This allows the knight to control more squares.');
+});
+
+test('controlling an immediate promotion takes priority over a mobility gain', () => {
+  const args = {
+    label: 'great', san: 'Ne6', color: 'black', uci: 'f4e6', bestUci: 'f4e6',
+    fenBefore: '8/3P4/1p6/p1k1p1p1/P1P1PnPp/7P/3K4/5B2 b - - 0 49',
+    fenAfter: '8/3P4/1p2n3/p1k1p1p1/P1P1P1Pp/7P/3K4/5B2 w - - 1 50',
+    bestPv: ['f4e6', 'd2c3'], replyUci: 'd2c3', replyPv: ['d2c3', 'c5c6'],
+  };
+  assert.equal(explainMove(args), 'This gains control of the opposing pawn’s promotion square.');
+  assert.doesNotMatch(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('/3P4/1p6/', '/8/1p1P4/'),
+    fenAfter: args.fenAfter.replace('/3P4/1p2n3/', '/8/1p1Pn3/'),
+  }), /promotion square/);
+});
