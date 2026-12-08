@@ -234,3 +234,43 @@ test('an avoidable skewer remains a key tactical mistake in an already lost posi
   const incomplete = reviewRookMove({ ...original, replyPv: original.replyPv.slice(0, 2) });
   assert.equal(incomplete.label, 'excellent');
 });
+
+test('an immediate free queen and a verified missed mate remain significant in lopsided positions', async () => {
+  const { labelPlies } = await import('../extension/core/analyze.js');
+  const { arrowForPly } = await import('../extension/core/keymoments.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const position = (fenBefore, san, extra) => {
+    const chess = new Chess(fenBefore);
+    const legalMoves = chess.moves().length;
+    const m = chess.move(san, { strict: true });
+    return { ply: 59, color: m.color === 'w' ? 'white' : 'black', san: m.san, uci: m.lan, to: m.to,
+      fenBefore, fenAfter: m.after, legalMoves, book: false, captured: false, ...extra };
+  };
+  const queenFen = '7r/pp4k1/1np1p1p1/4p3/4P3/2N3P1/PPP1QPK1/2q5 w - - 0 30';
+  const queenInputs = { best: { uci: 'e2d1', score: { cp: -591 } }, played: { cp: -1758 } };
+  const [queen] = labelPlies([position(queenFen, 'Qh5', { ...queenInputs, reply: 'h8h5' })]);
+  assert.equal(queen.label, 'mistake');
+  assert.equal(queen.explanation, 'This gives away a free queen.');
+  assert.deepEqual(arrowForPly(queen), { from: 'h8', to: 'h5', color: 'red' });
+
+  const [pawnCapture] = labelPlies([position(queenFen.replace('7r', 'r7'), 'Qh5',
+    { ...queenInputs, reply: 'g6h5' })]);
+  assert.equal(pawnCapture.explanation, 'This gives away a free queen.');
+  const [safeQueen] = labelPlies([position(queenFen.replace('1np1p1p1', '1np1p2p'), 'Qh5',
+    { ...queenInputs, reply: 'c1g5' })]);
+  assert.doesNotMatch(safeQueen.explanation, /free queen/);
+
+  const mateFen = '8/pp4k1/1np1p1p1/4p2r/4P1P1/2N5/PPP2PK1/2q5 b - - 0 31';
+  const mateInputs = {
+    best: { uci: 'c1h1', score: { mate: 2 }, pv: ['c1h1', 'g2g3', 'h5h3'] },
+    played: { cp: 1615 }, reply: 'f2f3',
+  };
+  const [miss] = labelPlies([position(mateFen, 'Rg5', mateInputs)]);
+  assert.equal(miss.label, 'miss');
+  assert.match(miss.explanation, /misses forced checkmate/);
+  assert.deepEqual(arrowForPly(miss), { from: 'c1', to: 'h1', color: 'green' });
+
+  // A defending rook can take the queen after the checking move.
+  const [unverified] = labelPlies([position(mateFen.replace('2q5', '1Rq5'), 'Rg5', mateInputs)]);
+  assert.notEqual(unverified.label, 'miss');
+});

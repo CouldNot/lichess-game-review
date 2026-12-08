@@ -634,6 +634,18 @@ export function detectFreeCapture(fen, uci, { includePawns = false, allowTrade =
   } catch { return null; }
 }
 
+/** A queen move newly gives away the queen when the recommended square keeps it safe. */
+export function exposesQueenToFreeCapture({ fenBefore, fenAfter, uci, bestUci, replyUci }) {
+  if (!uci || !bestUci || uci === bestUci || uci.slice(0, 2) !== bestUci.slice(0, 2)
+    || replyUci?.slice(2, 4) !== uci.slice(2, 4)) return false;
+  const played = moveOnBoard(fenBefore, uci);
+  if (played?.piece !== 'q' || played.captured || !fenAfter
+    || positionKey(played.after) !== positionKey(fenAfter)
+    || detectFreeCapture(fenAfter, replyUci, { allowTrade: false }) !== 'queen') return false;
+  const best = moveOnBoard(fenBefore, bestUci);
+  return Boolean(best && exchangeGain(new Chess(best.after), best.to) === 0);
+}
+
 function firstPieceAlongRay(board, file, rank, df, dr) {
   for (let f = file + df, r = rank + dr; board[r] && f >= 0 && f < 8; f += df, r += dr) {
     if (board[r][f]) return { piece: board[r][f], square: sqName(f, r) };
@@ -3030,6 +3042,10 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       const immediateRecapture = replyUci?.slice(2, 4) === m.to ? moveOnBoard(m.after, replyUci) : null;
       if (cost === 0 && !immediateRecapture?.captured) {
         const capture = `This captures a free ${NAMES[m.captured]}.`;
+        if (m.captured === 'r' && detectMateThreat(fenBefore, uci)
+          && !createsLadderThreat(fenBefore, m.after, me)) {
+          return capture + ' This threatens checkmate.';
+        }
         return m.captured !== 'p' && createsPassedPawn(new Chess(fenBefore).board(), board, m)
           ? capture + ' This makes a passed pawn.'
           : capture;
@@ -3200,7 +3216,7 @@ function addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore }) {
 
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
 export function explainMove({
-  ply = 20, label, san, uci, color, tacticalError, exposesSkewer,
+  ply = 20, label, san, uci, color, tacticalError, exposesSkewer, exposesQueen,
   fenBefore, fenAfter, bestUci, bestScore, bestPv, playedScore, secondScore,
   replyUci, replyScore, replyPv,
   prevLabel, prevUci, prevCaptured, openingName,
@@ -3222,6 +3238,8 @@ export function explainMove({
     && ladderMateInLine(fenBefore, bestPv?.[0] === bestUci ? bestPv : [bestUci])) {
     return 'This misses an opportunity to deliver a ladder mate.';
   }
+
+  if (exposesQueen) return 'This gives away a free queen.';
 
   if (san?.startsWith('K') && !(replyScore?.mate > 0) && !(bestScore?.mate > 0)) {
     const queenLoss = queenLossAfterEvasion({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, bestScore, playedScore });

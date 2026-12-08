@@ -1954,3 +1954,17 @@ test('opening notes explain central development and gambits before the last book
   assert.equal(openingNote(['e4', 'd5', 'exd5']), 'Captures in the center.');
   assert.doesNotMatch(openingNote(['d4', 'd5', 'c4', 'e6']), /accepts|declines the gambit/i);
 });
+
+test('taking a free rook can also create a verified checkmate threat', () => {
+  const args = {
+    label: 'best', color: 'black', san: 'Qxc1', uci: 'g5c1',
+    fenBefore: '7r/pp4k1/1np1p1p1/4p1q1/4P3/2N3P1/PPP1QPK1/2R5 b - - 1 29',
+    fenAfter: '7r/pp4k1/1np1p1p1/4p3/4P3/2N3P1/PPP1QPK1/2q5 w - - 0 30',
+    replyUci: 'e2d1',
+  };
+  assert.equal(explainMove(args), 'This captures a free rook. This threatens checkmate.');
+  const withoutRook = (fen) => fen.replace(/^7r/, '8');
+  assert.equal(explainMove({
+    ...args, fenBefore: withoutRook(args.fenBefore), fenAfter: withoutRook(args.fenAfter),
+  }), 'This captures a free rook.');
+});

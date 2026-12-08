@@ -1,6 +1,7 @@
+import { Chess } from '../vendor/chess.js';
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
-import { exposesPieceToWinningSkewer } from './explain.js';
+import { exposesPieceToWinningSkewer, exposesQueenToFreeCapture } from './explain.js';
 import { ladderMateInLine } from './ladder.js';
 import { queenLossAfterEvasion } from './evasion.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
@@ -18,6 +19,45 @@ export function exposedSkewerMistake(p, label) {
       fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci,
       bestUci: p.best.uci, bestPv: p.best.pv, replyUci: p.reply, replyPv: p.replyPv,
     });
+}
+
+export function freeQueenMistake(p, label) {
+  return ['excellent', 'good', 'inaccuracy'].includes(label) && p.best?.score?.cp < 0
+    && (p.played?.mate < 0 || p.played?.cp < p.best.score.cp)
+    && exposesQueenToFreeCapture({
+      fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci, bestUci: p.best.uci, replyUci: p.reply,
+    });
+}
+
+function moveOn(chess, uci) {
+  return chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+}
+
+function forcesMateInTwoWithCheck(fen, uci) {
+  try {
+    const board = new Chess(fen);
+    moveOn(board, uci);
+    if (!board.inCheck()) return false;
+    const defenses = board.moves({ verbose: true });
+    return defenses.length > 0 && defenses.every(({ after }) =>
+      new Chess(after).moves({ verbose: true }).some(({ san }) => san.endsWith('#')));
+  } catch { return false; }
+}
+
+function hasDefenseAgainstMateInTwo(fenAfter, reply) {
+  if (!fenAfter || !reply) return false;
+  try {
+    const board = new Chess(fenAfter);
+    moveOn(board, reply);
+    return !board.moves({ verbose: true }).some(({ san }) => san.endsWith('#'));
+  } catch { return false; }
+}
+
+export function missedForcingMateInTwo(p, label) {
+  return ['best', 'excellent', 'good', 'inaccuracy'].includes(label)
+    && p.best?.score?.mate === 2 && p.best.uci !== p.uci && Number.isFinite(p.played?.cp)
+    && forcesMateInTwoWithCheck(p.fenBefore, p.best.uci)
+    && hasDefenseAgainstMateInTwo(p.fenAfter, p.reply);
 }
 
 /**
@@ -92,6 +132,9 @@ export function classifyPlies(plies, P = CLASSIFY) {
         replyUci: p.reply, replyPv: p.replyPv, bestScore: p.best.score, playedScore: p.played })) {
       return out.push({ label: 'mistake', loss, gap, losesQueenAfterEvasion: true });
     }
+
+    if (missedForcingMateInTwo(p, label)) return out.push({ label: 'miss', loss, gap });
+    if (freeQueenMistake(p, label)) return out.push({ label: 'mistake', loss, gap, exposesQueen: true });
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.
