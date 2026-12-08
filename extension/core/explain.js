@@ -701,6 +701,57 @@ function detectAbandonedDefender(fenBefore, uci, replyUci, me) {
   } catch { return null; }
 }
 
+/** Verify that moving a defender leaves an existing capture without a sound recapture. */
+function freeCaptureAfterMovingDefender(fen, uci, bestUci, replyUci, replyPv) {
+  if (!bestUci || uci === bestUci || !replyUci) return '';
+  const played = moveOnBoard(fen, uci);
+  if (!played || played.captured) return '';
+  const before = new Chess(fen);
+  if (before.inCheck()) return '';
+  const first = moveOnBoard(played.after, replyUci);
+  const recaptures = (take) => new Chess(take.after).moves({ verbose: true })
+    .filter((reply) => reply.to === take.to && reply.captured);
+  const holds = (reply) => netCaptureValue(reply) >= 0;
+
+  const explainCapture = (capture) => {
+    if (!capture?.captured || capture.to === played.to
+      || !before.attackers(capture.to, played.color).includes(played.from)) return '';
+
+    const replies = recaptures(capture);
+    if (replies.some(holds)) return '';
+
+    // The same capture must have had a viable defender before the move.
+    const pass = fen.split(' ');
+    pass[1] = capture.color;
+    pass[3] = '-';
+    const previous = moveOnBoard(pass.join(' '), capture.lan);
+    if (previous?.captured !== capture.captured) return '';
+    const defenders = recaptures(previous).filter(holds);
+    if (defenders.length !== 1 || defenders[0].from !== played.from) return '';
+
+    const best = moveOnBoard(fen, bestUci);
+    if (!best || new Chess(best.after).moves({ verbose: true }).some((take) =>
+      take.to === capture.to && take.captured && !recaptures(take).some(holds))) return '';
+    if (replies.length) return `This removes a key defender and leaves a ${NAMES[capture.captured]} hanging.`;
+    const opponent = capture.color === 'w' ? 'White' : 'Black';
+    return `This removes protection from the ${NAMES[capture.captured]}, allowing ${opponent} a free capture.`;
+  };
+
+  const direct = explainCapture(first);
+  if (direct || replyPv?.[0] !== replyUci || !replyPv[1]
+    || !equalCaptureSequence(first, [replyPv[1]])) return direct;
+
+  // A neutral exchange can precede the capture of the piece that lost its defender.
+  const traded = moveOnBoard(first.after, replyPv[1]);
+  const continuation = new Chess(traded.after).moves({ verbose: true })
+    .filter((take) => take.captured && (!replyPv[2] || take.lan === replyPv[2]));
+  for (const take of continuation) {
+    const consequence = explainCapture(take);
+    if (consequence) return consequence;
+  }
+  return '';
+}
+
 /** True if `targetSq` was ALREADY threatened profitably/undefended before `uci` and `uci` ignored the threat on it. */
 function detectIgnoredHangingPiece(fenBefore, uci, replyUci, me) {
   if (!fenBefore || !uci || !replyUci) return false;
@@ -2953,6 +3004,8 @@ export function explainMove({
           const defender = pinnedTarget === 'p' ? 'pawn' : 'defender';
           return explainAlso(`This allows the opponent to win material because the ${defender} is pinned.`);
         }
+        const abandonedProtection = freeCaptureAfterMovingDefender(fenBefore, uci, bestUci, replyUci);
+        if (abandonedProtection) return explainAlso(abandonedProtection);
         const free = detectFreeCapture(fenAfter, replyUci, { allowTrade: false });
         if (free) {
           const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
@@ -3028,6 +3081,8 @@ export function explainMove({
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
     if (ignoresRelativePin(fenBefore, uci, bestUci, replyUci)) return IGNORED_RELATIVE_PIN;
+    const abandoned = freeCaptureAfterMovingDefender(fenBefore, uci, bestUci, replyUci, replyPv);
+    if (abandoned) return abandoned;
     const ignoredPinned = label !== 'inaccuracy' && uci !== bestUci
       && ignoredPinnedCapture(fenAfter, replyUci, moveOnBoard(fenBefore, bestUci));
     if (ignoredPinned) return `That leaves a ${ignoredPinned} open to being captured.`;

@@ -1539,3 +1539,46 @@ test('a quiet move can ignore a relative pin on a rook', () => {
   assert.equal(explainMove(args), 'The pin is ignored here, leaving a bigger target exposed.');
   assert.doesNotMatch(explainMove({ ...args, replyUci: 'b1b6' }), /pin is ignored/);
 });
+
+test('moving the only viable defender can leave a pawn free or make the recapture lose material', () => {
+  const pawn = {
+    label: 'blunder', tacticalError: true, san: 'Be7', color: 'black', uci: 'f8e7',
+    fenBefore: 'r3kb1r/pp3pp1/1q2p3/3RQ1Bp/7P/2P5/1P3PP1/2K1R3 b kq - 0 19',
+    bestUci: 'b6c6', replyUci: 'e5g7',
+  };
+  assert.equal(explainMove(pawn), 'This removes protection from the pawn, allowing White a free capture.');
+  assert.doesNotMatch(explainMove({
+    ...pawn, fenBefore: pawn.fenBefore.replace('r3kb1r/pp3pp1', 'r3kb2/pp3ppr').replace('b kq', 'b q'),
+  }), /removes protection/);
+
+  const defendedPawn = {
+    label: 'mistake', tacticalError: true, san: 'Rc1', color: 'white', uci: 'a1c1',
+    fenBefore: 'r2r1bk1/2qn1pp1/2p2n1p/1p2pN2/PP2P3/5N1P/2QBRPP1/R5K1 w - - 0 20',
+    bestUci: 'a4a5', replyUci: 'b5a4',
+  };
+  assert.equal(explainMove(defendedPawn), 'This removes a key defender and leaves a pawn hanging.');
+  assert.doesNotMatch(explainMove({
+    ...defendedPawn, fenBefore: defendedPawn.fenBefore.replace('PP2P3/5N1P', 'P3P3/1P3N1P'),
+  }), /key defender/);
+});
+
+test('the omitted defender can matter after an intervening equal exchange', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Rbe1', color: 'white', uci: 'b1e1',
+    fenBefore: '4rrk1/1p3pb1/p2p1qpp/2pP4/2P3Q1/3BR2P/PP3PP1/1R4K1 w - - 6 24',
+    bestUci: 'e3f3', bestPv: ['e3f3', 'f6e7'], replyUci: 'e8e3',
+  };
+  const loss = 'This removes protection from the pawn, allowing Black a free capture.';
+  assert.equal(explainMove({ ...args, replyPv: ['e8e3', 'e1e3'] }), loss);
+  assert.equal(explainMove({ ...args, replyPv: ['e8e3', 'e1e3', 'f6b2'] }), loss);
+  assert.doesNotMatch(explainMove({ ...args, replyPv: ['e8e3'] }), /removes protection/);
+  assert.doesNotMatch(explainMove({ ...args, replyPv: ['e8e3', 'e1e3', 'f6f5'] }), /removes protection/);
+});
+
+test('moving a queen can leave the knight it defended free for the taking', () => {
+  assert.equal(explainMove({
+    label: 'inaccuracy', san: 'Qg7', color: 'black', uci: 'g6g7',
+    fenBefore: '4r3/1k6/1p4q1/2pP4/2P5/2Pnp1BP/4Q1PK/5R2 b - - 3 35',
+    bestUci: 'd3e5', replyUci: 'e2d3',
+  }), 'This removes protection from the knight, allowing White a free capture.');
+});
