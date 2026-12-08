@@ -629,3 +629,14 @@ test('same-square capture with the wrong piece suggests taking with the better p
   assert.doesNotMatch(res.text, /misses a chance to capture a free pawn/i);
   assert.match(res.text, /take the pawn with the knight/i);
 });
+
+test('developing the same piece to a different square does not say the better move was to develop it', () => {
+  const res = explainMoveDebug({
+    ply: 5, label: 'inaccuracy', san: 'Na3', uci: 'b1a3', color: 'white',
+    fenBefore: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2',
+    fenAfter: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/N7/PPPP1PPP/R1BQKBNR b KQkq - 1 2',
+    bestUci: 'b1c3', bestScore: { cp: 30 }, bestPv: ['b1c3', 'd5e4'],
+    playedScore: { cp: -40 }, replyUci: 'd5e4', replyScore: { cp: 40 }, replyPv: ['d5e4', 'f1c4'],
+  });
+  assert.doesNotMatch(res.text, /better move was to develop the knight/i);
+});

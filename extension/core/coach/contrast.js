@@ -44,7 +44,9 @@ function shared(fact, alternative) {
   }
   // A comparable positional idea can be achieved by a different piece (e.g. central control).
   if (fact.id === 'castles') return fact.meta.wing === alternative.meta.wing;
-  if (['center_control', 'check_evasion', 'pawn_chain', 'activates_king'].includes(fact.id)) return true;
+  if (['center_control', 'check_evasion', 'pawn_chain', 'activates_king', 'king_luft'].includes(fact.id)) return true;
+  if (fact.id === 'rook_file') return Boolean(fact.meta.open) === Boolean(alternative.meta.open);
+  if (fact.id === 'develops_piece') return fact.meta.piece === alternative.meta.piece && fact.squares[0] === alternative.squares[0];
   return fact.meta.targetId ? fact.meta.targetId === alternative.meta.targetId
     : fact.squares.some((sq) => alternative.squares.includes(sq));
 }
