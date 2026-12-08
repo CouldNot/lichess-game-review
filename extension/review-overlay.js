@@ -126,33 +126,43 @@
     return { san, branchLen };
   }
 
+  function parseIndexBranchLen(text) {
+    const m = /^(\d+)(\.{1,3})$/.exec(text.trim());
+    if (!m) return null;
+    return (Number(m[1]) - 1) * 2 + (m[2].length >= 2 ? 1 : 0);
+  }
+
   /** Reconstruct the full SAN list from ply 1 up to the currently active variation move in Lichess's .tview2. */
   function readVariationSans(mainPlies) {
     const tview = document.querySelector('.tview2, rm6');
     const active = tview?.querySelector('move.active, move.a1t, kwdb.active, kwdb.a1t');
     if (!active) return null;
 
-    // Collect nested <line> segments from innermost up to .tview2
+    // Walk upward through both <line> and <inline> variation containers up to .tview2
     const segments = [];
-    let cur = active;
-    while (cur && cur !== tview) {
-      const line = cur.closest('line');
-      if (!line || !tview.contains(line)) break;
+    let target = active;
+    let container = active.closest('line, inline');
+    while (container && tview.contains(container)) {
       const segMoves = [];
       let firstBranchLen = null;
-      for (const child of line.children) {
-        if (child.tagName === 'MOVE' || child.tagName === 'KWDB') {
+      let pendingBranchLen = null;
+      for (const child of container.children) {
+        if (child.tagName === 'INDEX') {
+          pendingBranchLen = parseIndexBranchLen(child.textContent || '');
+        } else if (child.tagName === 'MOVE' || child.tagName === 'KWDB') {
           const tok = parseMoveToken(child);
-          if (firstBranchLen == null && tok.branchLen != null) firstBranchLen = tok.branchLen;
+          const bl = tok.branchLen ?? pendingBranchLen;
+          pendingBranchLen = null;
+          if (firstBranchLen == null && bl != null) firstBranchLen = bl;
           if (tok.san) segMoves.push(tok.san);
-          if (child === cur || child.contains(cur)) break;
-        } else if (child.contains(cur)) {
+          if (child === target || child.contains(target)) break;
+        } else if (child === target || child.contains(target)) {
           break;
         }
       }
       if (segMoves.length) segments.unshift({ moves: segMoves, branchLen: firstBranchLen });
-      cur = line.parentElement?.closest('line') || line.parentElement?.closest('interrupt')?.previousElementSibling || null;
-      if (cur && !cur.closest('line')) break;
+      target = container;
+      container = container.parentElement?.closest('line, inline') || null;
     }
     if (!segments.length) return null;
 
@@ -167,7 +177,9 @@
       }
       full.push(...seg.moves);
     }
-    return full.length ? full : null;
+    const activeTok = parseMoveToken(active);
+    if (!full.length || (activeTok.san && full[full.length - 1] !== activeTok.san)) return null;
+    return full;
   }
 
   function readLichessPosition() {
