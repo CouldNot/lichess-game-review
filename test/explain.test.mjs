@@ -1732,3 +1732,18 @@ test('a forcing check can set up an overloaded king', () => {
     replyPv: ['c7c5', 'e1e5', 'f6e5', 'a3c5'],
   }), /overloading/);
 });
+
+test('a pawn-and-piece fork can threaten to drive away a key defender', () => {
+  const args = {
+    label: 'great', san: 'Qc6', color: 'black', uci: 'd6c6', bestUci: 'd6c6',
+    fenBefore: 'r1b1kb1r/ppp2Npp/3q1n2/4p3/2Bn4/8/PPPP1PPP/RNBQK2R b KQkq - 0 7',
+    fenAfter: 'r1b1kb1r/ppp2Npp/2q2n2/4p3/2Bn4/8/PPPP1PPP/RNBQK2R w KQkq - 1 8',
+    replyUci: 'e1g1', replyPv: ['e1g1', 'c6c4', 'f7h8', 'c4c2'],
+  };
+  assert.equal(explainMove(args), 'This threatens to win a knight by eventually kicking a key defender.');
+  assert.equal(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('/3q1n2/', '/3q1nP1/'),
+    fenAfter: args.fenAfter.replace('/2q2n2/', '/2q2nP1/'),
+  }), 'Great fork on the bishop and pawn!');
+});

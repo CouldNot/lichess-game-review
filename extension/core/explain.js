@@ -239,6 +239,48 @@ function forkOnPawnDefender(fen, pv) {
   } catch { return null; }
 }
 
+/** Check a legal retreat of an attacked defender for a free capture on a second square. */
+function defenderDisplacementThreat(fen, uci) {
+  const attack = moveOnBoard(fen, uci);
+  if (!attack || attack.captured || !'nbrq'.includes(attack.piece)) return null;
+  const before = new Chess(fen);
+  const after = new Chess(attack.after);
+  if (after.inCheck() || isHangingAfter(after, attack.to)) return null;
+  const pass = attack.after.split(' ');
+  pass[1] = attack.color;
+  pass[3] = '-';
+  const attackerTurn = pass.join(' ');
+  const attackedDefenders = new Chess(attackerTurn).moves({ square: attack.to, verbose: true })
+    .filter((move) => move.captured && 'nbrq'.includes(move.captured)
+      && !before.attackers(move.to, attack.color).includes(attack.from) && netCaptureValue(move) > 0);
+
+  let target = null;
+  for (const defender of attackedDefenders) {
+    for (const retreat of after.moves({ square: defender.to, verbose: true })) {
+      if (retreat.captured) continue;
+      const exposed = new Chess(retreat.after);
+      if (exchangeGain(exposed, retreat.to) > 0) continue;
+      for (const take of exposed.moves({ verbose: true })) {
+        if (!take.captured || !'nbrq'.includes(take.captured) || VAL[take.captured] < VAL[defender.captured]
+          || (target && VAL[take.captured] <= VAL[target])
+          || !after.attackers(take.to, retreat.color).includes(retreat.from)
+          || !after.attackers(take.to, attack.color).includes(take.from)
+          || exchangeGain(new Chess(take.after), take.to) > 0) continue;
+
+        const oldCapture = moveOnBoard(attackerTurn, take.lan);
+        if (!oldCapture) {
+          if (take.piece === 'k') target = take.captured;
+          continue;
+        }
+        if (netCaptureValue(oldCapture) > 0) continue;
+        const recapture = moveOnBoard(oldCapture.after, retreat.from + take.to);
+        if (recapture?.captured && netCaptureValue(recapture) >= 0) target = take.captured;
+      }
+    }
+  }
+  return target ? NAMES[target] : null;
+}
+
 /** Verify that an attacker's second turn forks two targets and can win one of them. */
 function winningDelayedFork(fen, pv) {
   if (!fen || !pv || pv.length < 4) return null;
@@ -2780,6 +2822,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     const equalTrade = equalCaptureSequence(m, replyPv);
     if (equalTrade) return equalTrade;
     const fork = detectFork(fenBefore, uci);
+    const guardedTarget = !fork || fork.pieces.includes('pawn') ? defenderDisplacementThreat(fenBefore, uci) : null;
+    if (guardedTarget) return `This threatens to win a ${guardedTarget} by eventually kicking a key defender.`;
     if (fork) return `This forks ${formatForkTargets(fork.pieces)}.`;
     const ps = detectPinOrSkewer(fenBefore, uci);
     if (ps) return `This creates a ${ps.kind} on the ${ps.front} and ${ps.back}.`;
@@ -3011,6 +3055,8 @@ export function explainMove({
       if (equalTrade) return equalTrade;
     }
     const fork = detectFork(fenBefore, uci);
+    const guardedTarget = !fork || fork.pieces.includes('pawn') ? defenderDisplacementThreat(fenBefore, uci) : null;
+    if (guardedTarget) return `This threatens to win a ${guardedTarget} by eventually kicking a key defender.`;
     if (fork) return `Great fork on ${formatForkTargets(fork.pieces)}!`;
     const ps = detectPinOrSkewer(fenBefore, uci, replyUci);
     if (ps) return `Great ${ps.kind} on the ${ps.front} and ${ps.back}!`;
