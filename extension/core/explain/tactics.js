@@ -322,6 +322,24 @@ export function detectNewPinOrSkewer(fen, uci, replyUci) {
     const br = 8 - Number(m.from[1]);
     const prev = findPinOrSkewerFromSq(before.board(), bf, br, m.piece, m.color, fen);
     if (prev && prev.kind === res.kind && prev.firstSq === res.firstSq) return null;
+    if (res.kind === 'skewer' && res.firstType !== 'k') {
+      // Reject non-king skewers that can be safely blocked by interposing on a square between slider and front piece (e.g. Bg5-Qe7-Rd8 blocked by f6)
+      const [tf, tr] = [res.firstSq.charCodeAt(0) - 97, 8 - Number(res.firstSq[1])];
+      const df = Math.sign(tf - f0), dr = Math.sign(tr - r0);
+      const between = new Set();
+      for (let sf = f0 + df, sr = r0 + dr; sf !== tf || sr !== tr; sf += df, sr += dr) {
+        between.add(sqName(sf, sr));
+      }
+      if (between.size) {
+        const canBlockSafely = chess.moves({ verbose: true }).some((blk) => {
+          if (!between.has(blk.to)) return false;
+          const afterBlk = new Chess(chess.fen());
+          afterBlk.move(blk);
+          return !isHangingAfter(afterBlk, blk.to);
+        });
+        if (canBlockSafely) return null;
+      }
+    }
     if (res.kind === 'skewer' && res.firstType === 'k' && VAL[res.secondType] < VAL[m.piece]
       && replyUci?.slice(0, 2) === res.firstSq) {
       const king = chess.move(toMoveObj(replyUci));
@@ -952,7 +970,7 @@ function describeMaterialSwing(beforeLoser, afterLoser, beforeWinner, afterWinne
   const lostMinor = netLost('b') + netLost('n') > 0;
   for (const t of ['q', 'r', 'b', 'n', 'p']) {
     if ((t === 'b' || t === 'n') && !lostMinor) continue;
-    if (netLost(t) > 0 && netSwing >= minNetFor[t]) return `a ${NAMES[t]}`;
+    if (beforeLoser[t] > afterLoser[t] && netLost(t) > 0 && netSwing >= minNetFor[t]) return `a ${NAMES[t]}`;
   }
   return 'material';
 }
@@ -1081,17 +1099,33 @@ export function exposesQueenToDiscoveredAttack({ fenBefore, fenAfter, uci, bestU
   return !(pvNetMaterialChange(best.after, bestPv.slice(1), threat.color, { ...discovery, fenBefore })?.settledTargetCapture);
 }
 
-/** A check can set up a discovered double attack whose moving piece wins the second target. */
+/** A forcing setup (check or capture) can set up a discovered attack winning material. */
 export function winsThroughDelayedDiscovery(fen, pv) {
   if (!pv?.[4]) return false;
   const setup = moveOnBoard(fen, pv[0]);
-  if (!setup?.san.endsWith('+')) return false;
+  if (!setup || (!setup.san.endsWith('+') && !setup.captured)) return false;
   const response = moveOnBoard(setup.after, pv[1]);
   const reveal = response && moveOnBoard(response.after, pv[2]);
   if (!reveal) return false;
   const discovery = detectedDiscovery(response.after, pv[2]);
   if (discovery?.kind !== 'attack') return false;
 
+  // Case A: Checking discovery (e.g. Bxf3 Bxf3 Bh2+ Kxh2 Rxd1) where the uncovered slider wins the target after the king deals with check
+  if (reveal.san.endsWith('+')) {
+    const evade = moveOnBoard(reveal.after, pv[3]);
+    const payoff = evade && moveOnBoard(evade.after, pv[4]);
+    if (payoff && payoff.from === discovery.sliderSq && payoff.to === discovery.targetSq && payoff.captured) {
+      const afterPayoff = new Chess(payoff.after);
+      const cost = exchangeGain(afterPayoff, payoff.to);
+      const balance = (VAL[setup.captured] ?? 0) - (VAL[response.captured] ?? 0)
+        + (VAL[reveal.captured] ?? 0) - (VAL[evade.captured] ?? 0)
+        + (VAL[payoff.captured] ?? 0) - cost;
+      if (balance > 0) return true;
+    }
+  }
+
+  // Case B: Check-setup double attack where the moving piece itself wins a second target
+  if (!setup.san.endsWith('+')) return false;
   const pass = reveal.after.split(' ');
   pass[1] = reveal.color;
   pass[3] = '-';
@@ -1301,7 +1335,7 @@ export function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
     })();
     if (netLoss < 1) return null;
     if (firstQuiet && !['q', 'r', 'b', 'n'].some((t) => (bMe[t] - aMe[t]) > (bOpp[t] - aOpp[t]))) return null;
-    if (netLoss >= VAL.q - VAL.r && bMe.q - aMe.q > bOpp.q - aOpp.q) return 'a queen';
+    if (netLoss >= VAL.q - VAL.r && bMe.q > aMe.q && bMe.q - aMe.q > bOpp.q - aOpp.q) return 'a queen';
     return describeMaterialSwing(bMe, aMe, bOpp, aOpp, netLoss);
   } catch { return null; }
 }

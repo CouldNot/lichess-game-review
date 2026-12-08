@@ -10,6 +10,7 @@
     "build:book": "node scripts/build-book.mjs",
     "test": "node --test test/*.test.mjs",
     "bench:coach": "node scripts/bench-coach.mjs",
+    "audit:truth": "node scripts/audit-truth.mjs",
     "e2e": "node scripts/e2e.mjs"
   },
   "devDependencies": {

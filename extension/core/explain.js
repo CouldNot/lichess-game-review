@@ -1126,8 +1126,10 @@ export function explainMove({
       if (check) return explainAlso(`This permits the opponent to win material through a ${check.kind}.`);
       if (replyPv?.[0] === replyUci && bestUci && bestUci !== uci && winsThroughDelayedDiscovery(fenAfter, replyPv)) {
         const best = moveOnBoard(fenBefore, bestUci);
-        if (best && !winsThroughDelayedDiscovery(best.after, replyPv)
-          && !(bestPv?.[0] === bestUci && winsThroughDelayedDiscovery(best.after, bestPv.slice(1)))) {
+        const bestAllows = best && (bestPv?.[0] === bestUci
+          ? winsThroughDelayedDiscovery(best.after, bestPv.slice(1))
+          : winsThroughDelayedDiscovery(best.after, replyPv));
+        if (best && !bestAllows) {
           return explainAlso('This allows the opponent to win material through an eventual discovered attack.');
         }
       }

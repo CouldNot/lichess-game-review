@@ -2125,3 +2125,29 @@ test('a missed checking fork names the piece won on the next turn', () => {
     ...args, fenBefore: moveRook(args.fenBefore), fenAfter: moveRook(args.fenAfter),
   }), /win a rook/);
 });
+
+test('delayed capture-setup discovered attack and blockable skewer (R16rkCEB 9. h3?)', () => {
+  const fenBefore = '2kr2nr/1pp1qppp/p1nb4/8/4P1b1/2N2N2/PPP1BPPP/R1BQ1RK1 w - - 2 9';
+  const fenAfter = '2kr2nr/1pp1qppp/p1nb4/8/4P1b1/2N2N1P/PPP1BPP1/R1BQ1RK1 b - - 0 9';
+  assert.equal(detectPinOrSkewer(fenBefore, 'c1g5'), null, 'f6 safely blocks Bg5-Qe7-Rd8');
+  assert.equal(explainMove({
+    ply: 17, label: 'mistake', san: 'h3', uci: 'h2h3', color: 'white',
+    keyMoment: true, tacticalError: true,
+    fenBefore, fenAfter, bestUci: 'c1g5', bestScore: { cp: 0 }, bestPv: ['c1g5', 'f7f6', 'g5e3'],
+    playedScore: { cp: -130 }, replyUci: 'g4f3', replyScore: { cp: 130 },
+    replyPv: ['g4f3', 'e2f3', 'd6h2', 'g1h2', 'd8d1', 'f1d1'],
+  }), 'This allows the opponent to win material through an eventual discovered attack.');
+});
+
+test('opponent pawn promotion never claims mover loses a ghost queen', () => {
+  const msg = explainMove({
+    ply: 102, label: 'blunder', san: 'Kd4', uci: 'e3d4', color: 'black',
+    keyMoment: true, tacticalError: true,
+    fenBefore: '8/P7/8/3b1R1p/2p3p1/4kpP1/1PP1r3/3K4 b - - 2 51',
+    fenAfter: '8/P7/8/3b1R1p/2pk2p1/5pP1/1PP1r3/3K4 w - - 3 52',
+    bestUci: 'e2e8', bestScore: { cp: -200 }, bestPv: ['e2e8', 'f5h5', 'e8a8'],
+    playedScore: { cp: -900 }, replyUci: 'f5d5', replyScore: { cp: 900 },
+    replyPv: ['f5d5', 'd4d5', 'a7a8q', 'd5c5', 'a8a5', 'c5d6'],
+  });
+  assert.doesNotMatch(msg, /loses a queen/i);
+});

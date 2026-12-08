@@ -1,0 +1,751 @@
+// Mechanical Truth Auditor for coach explanations.
+// Verifies factual claims emitted by explainMove() against independent chess.js
+// board geometry and Stockfish PV ground truth across all cached games.
+//
+// Usage:
+//   npm run audit:truth                    # Audit all cached games
+//   npm run audit:truth -- --verbose       # Show up to 10 examples per bug class
+//   npm run audit:truth -- --rule=FAKE_DISCOVERED_ATTACK
+//   npm run audit:truth -- --strict        # Exit non-zero if any violation found
+import fs from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
+import { Chess } from '../extension/vendor/chess.js';
+import { classificationInput, labelPlies, preparePlies } from '../extension/core/analyze.js';
+import { CONFIG_VERSION } from '../extension/core/config.js';
+
+const args = process.argv.slice(2);
+const VERBOSE = args.includes('--verbose');
+const STRICT = args.includes('--strict');
+const RULE_FILTER = args.find((a) => a.startsWith('--rule='))?.slice('--rule='.length) || null;
+const MAX_EXAMPLES = VERBOSE ? 12 : 4;
+
+const PIECE_NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const NAME_PIECE = { pawn: 'p', knight: 'n', bishop: 'b', rook: 'r', queen: 'q', king: 'k' };
+const PIECE_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+const PIECE_RE = '(pawn|knight|bishop|rook|queen|king)';
+
+function loadJsonl(path) {
+  if (!fs.existsSync(path)) return [];
+  return fs.readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+function pgnToSans(pgn) {
+  if (!pgn) return [];
+  const ch = new Chess();
+  try {
+    ch.loadPgn(pgn);
+    return ch.history();
+  } catch {
+    return [];
+  }
+}
+
+function loadCorpus() {
+  const evals = new Map();
+  for (const p of [
+    'calibration/cache/evals-sf30.jsonl',
+    'calibration/cache/evals-bril120.jsonl',
+    'calibration/cache/evals-extra.jsonl',
+  ]) {
+    for (const r of loadJsonl(p)) {
+      if (r.fen && r.lines && !evals.has(r.fen)) evals.set(r.fen, r.lines);
+    }
+  }
+
+  // Collect unique games by move-list signature
+  const seen = new Set();
+  const games = [];
+  const sources = [
+    'calibration/chesscom-coach-lines.jsonl',
+    'calibration/chesscom-coach-extra.jsonl',
+    'calibration/chesscom-reviews.jsonl',
+    'calibration/chesscom-reviews-2.jsonl',
+    'calibration/chesscom-reviews-brilliant-balanced.jsonl',
+  ];
+
+  // Also map URL -> SANs from PGN sources so coach-lines games without PGN can be hydrated
+  const sansByUrl = new Map();
+  for (const src of sources) {
+    for (const g of loadJsonl(src)) {
+      const sans = g.sans || (g.pgn ? pgnToSans(g.pgn) : (g.moves ? g.moves.map((m) => m.san).filter(Boolean) : []));
+      if (sans.length && g.url) sansByUrl.set(g.url, sans);
+    }
+  }
+
+  for (const src of sources) {
+    for (const g of loadJsonl(src)) {
+      const sans = g.sans || (g.pgn ? pgnToSans(g.pgn) : null) || (g.url ? sansByUrl.get(g.url) : null) || (g.moves ? g.moves.map((m) => m.san).filter(Boolean) : null);
+      if (!sans?.length) continue;
+      const sig = sans.join(' ');
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      const id = (g.url || `${src}#${games.length}`).split('/').at(-1);
+      games.push({ id, sans, src });
+    }
+  }
+  return { evals, games };
+}
+
+// ---------- Independent Chess Geometry Helpers (zero shared code with tactics.js) ----------
+
+function sqToCoords(sq) {
+  return [sq.charCodeAt(0) - 97, parseInt(sq[1], 10) - 1];
+}
+
+function coordsToSq(f, r) {
+  if (f < 0 || f > 7 || r < 0 || r > 7) return null;
+  return String.fromCharCode(97 + f) + (r + 1);
+}
+
+function applyUci(fen, uci) {
+  if (!uci || uci.length < 4) return null;
+  const ch = new Chess(fen);
+  try {
+    const m = ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+    if (!m) return null;
+    return { move: m, after: ch, fenAfter: ch.fen() };
+  } catch {
+    return null;
+  }
+}
+
+function piecesOf(ch, color, type = null) {
+  const out = [];
+  for (const row of ch.board()) {
+    for (const cell of row) {
+      if (cell && cell.color === color && (!type || cell.type === type)) out.push(cell);
+    }
+  }
+  return out;
+}
+
+// Independent discovered-attack verifier for move `uci` played from `fenBefore`.
+// Returns array of { sliderSq, sliderType, targetSq, targetType } actually uncovered by vacating m.from.
+function findTrueDiscoveries(fenBefore, uci) {
+  const res = applyUci(fenBefore, uci);
+  if (!res) return [];
+  const { move, after } = res;
+  const moverColor = move.color;
+  const oppColor = moverColor === 'w' ? 'b' : 'w';
+  const before = new Chess(fenBefore);
+  const [ff, fr] = sqToCoords(move.from);
+  const out = [];
+
+  const dirs = [
+    [1, 0, ['r', 'q']], [-1, 0, ['r', 'q']], [0, 1, ['r', 'q']], [0, -1, ['r', 'q']],
+    [1, 1, ['b', 'q']], [1, -1, ['b', 'q']], [-1, 1, ['b', 'q']], [-1, -1, ['b', 'q']],
+  ];
+
+  for (const [df, dr, sliderTypes] of dirs) {
+    // 1. Scan backward from m.from on the BEFORE board to find a friendly slider
+    //    that existed BEFORE the move and was blocked by m.from.
+    let sliderSq = null;
+    let sliderType = null;
+    for (let step = 1; step < 8; step++) {
+      const sq = coordsToSq(ff - df * step, fr - dr * step);
+      if (!sq) break;
+      const p = before.get(sq);
+      if (!p) continue;
+      if (p.color === moverColor && sliderTypes.includes(p.type)) {
+        sliderSq = sq;
+        sliderType = p.type;
+      }
+      break;
+    }
+    if (!sliderSq) continue;
+    // The slider MUST still be at sliderSq after the move (obviously true since m.from != sliderSq),
+    // and m.to must NOT lie on the segment between sliderSq and targetSq (otherwise the mover
+    // stayed on the ray and didn't uncover anything!).
+    let targetSq = null;
+    let targetType = null;
+    for (let step = 1; step < 8; step++) {
+      const sq = coordsToSq(ff + df * step, fr + dr * step);
+      if (!sq) break;
+      const p = after.get(sq);
+      if (!p) continue;
+      if (p.color === oppColor) {
+        targetSq = sq;
+        targetType = p.type;
+      }
+      break;
+    }
+    if (!targetSq) continue;
+    // Also make sure m.to did not land between sliderSq and m.from
+    let blockedBack = false;
+    for (let step = 1; step < 8; step++) {
+      const sq = coordsToSq(ff - df * step, fr - dr * step);
+      if (sq === sliderSq) break;
+      if (after.get(sq)) { blockedBack = true; break; }
+    }
+    if (blockedBack) continue;
+    out.push({ sliderSq, sliderType, targetSq, targetType });
+  }
+  return out;
+}
+
+// Independent direct-attack finder from `sq` on `ch` (respecting chess.js pseudo-legal attacks).
+function directTargetsFrom(ch, sq, attackerColor) {
+  const piece = ch.get(sq);
+  if (!piece || piece.color !== attackerColor) return [];
+  const opp = attackerColor === 'w' ? 'b' : 'w';
+  const [f0, r0] = sqToCoords(sq);
+  const targets = [];
+
+  const addIfOpp = (f, r) => {
+    const s = coordsToSq(f, r);
+    if (!s) return false;
+    const p = ch.get(s);
+    if (!p) return true; // continue sliding
+    if (p.color === opp) targets.push({ sq: s, type: p.type });
+    return false;
+  };
+
+  if (piece.type === 'p') {
+    const dr = attackerColor === 'w' ? 1 : -1;
+    addIfOpp(f0 - 1, r0 + dr);
+    addIfOpp(f0 + 1, r0 + dr);
+  } else if (piece.type === 'n') {
+    for (const [df, dr] of [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]]) {
+      addIfOpp(f0 + df, r0 + dr);
+    }
+  } else if (piece.type === 'k') {
+    for (let df = -1; df <= 1; df++) for (let dr = -1; dr <= 1; dr++) {
+      if (df || dr) addIfOpp(f0 + df, r0 + dr);
+    }
+  } else {
+    const dirs = [];
+    if (piece.type === 'r' || piece.type === 'q') dirs.push([1, 0], [-1, 0], [0, 1], [0, -1]);
+    if (piece.type === 'b' || piece.type === 'q') dirs.push([1, 1], [1, -1], [-1, 1], [-1, -1]);
+    for (const [df, dr] of dirs) {
+      for (let step = 1; step < 8; step++) {
+        if (!addIfOpp(f0 + df * step, r0 + dr * step)) break;
+      }
+    }
+  }
+  return targets;
+}
+
+// Independent pin/skewer finder on `ch` for `attackerColor` sliders.
+// Returns { pins: [{ sliderSq, pinnedSq, pinnedType, behindSq, behindType }], skewers: [...] }
+function findTruePinsAndSkewers(ch, attackerColor) {
+  const opp = attackerColor === 'w' ? 'b' : 'w';
+  const pins = [];
+  const skewers = [];
+  const dirs = [
+    [1, 0, ['r', 'q']], [-1, 0, ['r', 'q']], [0, 1, ['r', 'q']], [0, -1, ['r', 'q']],
+    [1, 1, ['b', 'q']], [1, -1, ['b', 'q']], [-1, 1, ['b', 'q']], [-1, -1, ['b', 'q']],
+  ];
+  for (const row of ch.board()) {
+    for (const cell of row) {
+      if (!cell || cell.color !== attackerColor) continue;
+      const [f0, r0] = sqToCoords(cell.square);
+      for (const [df, dr, types] of dirs) {
+        if (!types.includes(cell.type)) continue;
+        let first = null;
+        let second = null;
+        for (let step = 1; step < 8; step++) {
+          const sq = coordsToSq(f0 + df * step, r0 + dr * step);
+          if (!sq) break;
+          const p = ch.get(sq);
+          if (!p) continue;
+          if (!first) {
+            if (p.color === opp) first = { sq, type: p.type };
+            else break;
+          } else {
+            if (p.color === opp) second = { sq, type: p.type };
+            break;
+          }
+        }
+        if (first && second) {
+          if (PIECE_VAL[second.type] > PIECE_VAL[first.type] || second.type === 'k') {
+            pins.push({ sliderSq: cell.square, pinnedSq: first.sq, pinnedType: first.type, behindSq: second.sq, behindType: second.type });
+          }
+          if (PIECE_VAL[first.type] > PIECE_VAL[second.type] || first.type === 'k') {
+            skewers.push({ sliderSq: cell.square, frontSq: first.sq, frontType: first.type, behindSq: second.sq, behindType: second.type });
+          }
+        }
+      }
+    }
+  }
+  return { pins, skewers };
+}
+
+// Simulate up to `maxPlies` of a UCI PV from `fen` and return captured pieces per side + mate info.
+function tracePv(fen, pv = [], maxPlies = 8) {
+  const ch = new Chess(fen);
+  const capturedBy = { w: [], b: [] };
+  let promotedBy = { w: false, b: false };
+  let deliveredMate = false;
+  let moves = [];
+  for (const uci of pv.slice(0, maxPlies)) {
+    if (!uci || uci.length < 4) break;
+    try {
+      const m = ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+      if (!m) break;
+      moves.push(m);
+      if (m.captured) capturedBy[m.color].push(m.captured);
+      if (m.promotion) promotedBy[m.color] = true;
+      if (ch.isCheckmate()) { deliveredMate = true; break; }
+    } catch {
+      break;
+    }
+  }
+  const sum = (arr) => arr.reduce((s, t) => s + PIECE_VAL[t], 0);
+  return { moves, capturedBy, promotedBy, deliveredMate, netW: sum(capturedBy.w) - sum(capturedBy.b) };
+}
+
+// Check if `side` has a legal mate-in-1 if it were their turn in `fen`.
+function hasMateInOneIfTurn(fen, side) {
+  const parts = fen.split(' ');
+  parts[1] = side;
+  parts[3] = '-'; // clear ep to avoid illegal fen
+  try {
+    const ch = new Chess(parts.join(' '));
+    // If opponent king is already in check, passing turn isn't legal, skip
+    for (const m of ch.moves({ verbose: true })) {
+      ch.move(m);
+      const mate = ch.isCheckmate();
+      ch.undo();
+      if (mate) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+// ---------- Audit Rules ----------
+
+function auditPly(gid, p, inp) {
+  const msg = p.explanation || '';
+  if (!msg) return [];
+  const findings = [];
+  const push = (rule, detail) => findings.push({ rule, gid, ply: p.ply, moveNum: Math.ceil(p.ply / 2), color: p.color, san: p.san, label: p.label, msg, detail });
+
+  const mover = p.color === 'white' ? 'w' : 'b';
+  const opp = mover === 'w' ? 'b' : 'w';
+  const before = new Chess(inp.fenBefore);
+  const after = new Chess(inp.fenAfter);
+  const played = applyUci(inp.fenBefore, p.uci)?.move || null;
+  const replyPv = inp.replyPv || [];
+  const bestPv = inp.best?.pv || [];
+  const replyUci = inp.reply || replyPv[0] || null;
+  const bestUci = p.best || inp.best?.move || bestPv[0] || null;
+  const pvAfterTrace = tracePv(inp.fenAfter, replyPv, 8);
+  const pvBeforeTrace = tracePv(inp.fenBefore, bestPv, 8);
+
+  // Split into primary clause and secondary ("This misses..." / "This also...") clause
+  const sentences = msg.split(/(?<=[.!?])\s+/);
+
+  // 1. Surface invariants
+  if (msg.includes('—')) push('EM_DASH', 'contains em-dash');
+  if (/\b([KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h]x[a-h][1-8]|[a-h][1-8][+#]|O-O(?:-O)?)\b/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
+  if (/\s{2,}|::|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)) push('FORMAT', 'formatting artifact');
+
+  // 2. Discovered attack / check truth
+  for (const s of sentences) {
+    const isAllows = /\b(?:allows|permits)\b.*\bdiscovered (check|attack)\b/i.test(s);
+    const isMisses = /\bmiss(?:es|ed)\b.*\bdiscovered (check|attack)\b/i.test(s);
+    const isOwn = !isAllows && !isMisses && /\b(?:discovers (?:a check|an attack)|with a discovered (?:check|attack)|creates a discovered (?:check|attack)|discovered (?:check|attack))\b/i.test(s);
+    const isThreat = /\bthreaten(?:s|ing) a discovered\b/i.test(s);
+
+    if (isAllows && replyUci) {
+      // Check replyUci AND subsequent opponent moves in replyPv (replyPv[2], replyPv[4]) for eventual discoveries
+      const disc = [];
+      let curFen = inp.fenAfter;
+      for (let k = 0; k < Math.min(replyPv.length, 5); k++) {
+        const u = replyPv[k];
+        if (k % 2 === 0) disc.push(...findTrueDiscoveries(curFen, u));
+        const nxt = applyUci(curFen, u);
+        if (!nxt) break;
+        curFen = nxt.fenAfter;
+      }
+      if (!disc.length) {
+        push('FAKE_DISCOVERED_ATTACK', `replyPv=${replyPv.slice(0, 5).join(' ')} has NO true discovered attack`);
+      } else {
+        const isCheck = /discovered check/i.test(s);
+        if (isCheck && !disc.some((d) => d.targetType === 'k')) {
+          push('FAKE_DISCOVERED_CHECK', `replyPv=${replyPv.slice(0, 4).join(' ')} discovered targets=${disc.map((d) => d.targetType).join(',')} (no king)`);
+        }
+        const mTarget = s.match(new RegExp(`discovered attack on the ${PIECE_RE}`, 'i'));
+        if (mTarget) {
+          const want = NAME_PIECE[mTarget[1].toLowerCase()];
+          if (!disc.some((d) => d.targetType === want)) {
+            push('WRONG_DISCOVERED_TARGET', `claimed ${mTarget[1]} but true discovered targets=${disc.map((d) => PIECE_NAME[d.targetType]).join(',')}`);
+          }
+        }
+      }
+    } else if (isOwn && !isThreat && p.uci) {
+      const disc = findTrueDiscoveries(inp.fenBefore, p.uci);
+      if (!disc.length) {
+        push('FAKE_OWN_DISCOVERED', `played=${p.uci} has NO true discovered attack`);
+      } else {
+        const mTarget = s.match(new RegExp(`discovered attack on the ${PIECE_RE}`, 'i'));
+        if (mTarget) {
+          const want = NAME_PIECE[mTarget[1].toLowerCase()];
+          if (!disc.some((d) => d.targetType === want)) {
+            push('WRONG_DISCOVERED_TARGET', `claimed ${mTarget[1]} but true discovered targets=${disc.map((d) => PIECE_NAME[d.targetType]).join(',')}`);
+          }
+        }
+      }
+    } else if (isMisses && bestUci) {
+      const disc = [];
+      let curFen = inp.fenBefore;
+      for (let k = 0; k < Math.min(bestPv.length || 1, 5); k++) {
+        const u = bestPv[k] || (k === 0 ? bestUci : null);
+        if (!u) break;
+        if (k % 2 === 0) disc.push(...findTrueDiscoveries(curFen, u));
+        const nxt = applyUci(curFen, u);
+        if (!nxt) break;
+        curFen = nxt.fenAfter;
+      }
+      if (!disc.length) {
+        push('FAKE_MISSED_DISCOVERED', `best=${bestUci} (bestPv=${bestPv.slice(0, 4).join(' ')}) has NO true discovered attack`);
+      }
+    }
+  }
+
+  // 3. Fork truth
+  for (const s of sentences) {
+    const isAllows = /\b(?:allows|permits)\b.*\bfork\b/i.test(s);
+    const isMisses = /\bmiss(?:es|ed)\b.*\bfork\b/i.test(s);
+    const isOwn = !isAllows && !isMisses && !/\b(?:prevents|stops|avoids|defends against) a fork\b/i.test(s) && /\b(?:forks |creates a fork|wins material with a fork|with a fork)\b/i.test(s);
+
+    const checkForkMove = (fen, uci, tag) => {
+      const r = applyUci(fen, uci);
+      if (!r) return;
+      const targets = directTargetsFrom(r.after, r.move.to, r.move.color);
+      if (targets.length < 2) {
+        push(tag, `move=${uci} only attacks ${targets.length} enemy piece(s) (${targets.map((t) => PIECE_NAME[t.type] + '@' + t.sq).join(', ')})`);
+      }
+    };
+
+    if (isAllows && replyUci) {
+      let maxTargets = 0;
+      let curFen = inp.fenAfter;
+      for (let k = 0; k < Math.min(replyPv.length || 1, 5); k++) {
+        const u = replyPv[k] || (k === 0 ? replyUci : null);
+        if (!u) break;
+        const r = applyUci(curFen, u);
+        if (!r) break;
+        if (k % 2 === 0) maxTargets = Math.max(maxTargets, directTargetsFrom(r.after, r.move.to, r.move.color).length);
+        curFen = r.fenAfter;
+      }
+      if (maxTargets < 2) {
+        push('FAKE_ALLOWS_FORK', `replyPv=${replyPv.slice(0, 5).join(' ')} never attacks >=2 enemy pieces (max=${maxTargets})`);
+      }
+    } else if (isOwn && p.uci) {
+      checkForkMove(inp.fenBefore, p.uci, 'FAKE_OWN_FORK');
+    } else if (isMisses && bestUci) {
+      let maxTargets = 0;
+      let curFen = inp.fenBefore;
+      for (let k = 0; k < Math.min(bestPv.length || 1, 5); k++) {
+        const u = bestPv[k] || (k === 0 ? bestUci : null);
+        if (!u) break;
+        const r = applyUci(curFen, u);
+        if (!r) break;
+        if (k % 2 === 0) maxTargets = Math.max(maxTargets, directTargetsFrom(r.after, r.move.to, r.move.color).length);
+        curFen = r.fenAfter;
+      }
+      if (maxTargets < 2) {
+        push('FAKE_MISSED_FORK', `bestPv=${bestPv.slice(0, 5).join(' ')} never attacks >=2 enemy pieces (max=${maxTargets})`);
+      }
+    }
+  }
+
+  // 4. Pin / Skewer truth
+  for (const s of sentences) {
+    const mOwnPin = s.match(new RegExp(`(?:^This pins the ${PIECE_RE}|(?:This creates a|Great) pin on the ${PIECE_RE} and ${PIECE_RE})`, 'i'));
+    if (mOwnPin) {
+      const want = NAME_PIECE[(mOwnPin[1] || mOwnPin[2]).toLowerCase()];
+      const { pins } = findTruePinsAndSkewers(after, mover);
+      if (!pins.some((x) => x.pinnedType === want)) {
+        push('FAKE_OWN_PIN', `claimed pin on ${PIECE_NAME[want]} but true pins=${pins.map((x) => PIECE_NAME[x.pinnedType]).join(',') || 'none'}`);
+      }
+    }
+    const mAllowsPin = !/\b(?:stops|prevents|avoids)\b/i.test(s) && s.match(new RegExp(`(?:allows a pin on the ${PIECE_RE}|pinning a piece to the king)`, 'i'));
+    if (mAllowsPin && replyUci) {
+      const r = applyUci(inp.fenAfter, replyUci);
+      const want = mAllowsPin[1] ? NAME_PIECE[mAllowsPin[1].toLowerCase()] : null;
+      const { pins } = r ? findTruePinsAndSkewers(r.after, opp) : { pins: [] };
+      const beforePins = findTruePinsAndSkewers(after, opp).pins;
+      const allPins = [...pins, ...beforePins];
+      if (want ? !allPins.some((x) => x.pinnedType === want) : !allPins.some((x) => x.behindType === 'k')) {
+        push('FAKE_ALLOWS_PIN', `claimed pin${want ? ' on ' + PIECE_NAME[want] : ' to king'} but no true pin after ${replyUci}`);
+      }
+    }
+    if (/\ballows a skewer\b/i.test(s) && replyUci) {
+      const r = applyUci(inp.fenAfter, replyUci);
+      const { skewers } = r ? findTruePinsAndSkewers(r.after, opp) : { skewers: [] };
+      let sk2 = [];
+      if (!skewers.length && r && replyPv[1] && replyPv[2]) {
+        const rMid = applyUci(r.fenAfter, replyPv[1]);
+        const r3 = rMid ? applyUci(rMid.fenAfter, replyPv[2]) : null;
+        if (r3) sk2 = findTruePinsAndSkewers(r3.after, opp).skewers;
+      }
+      if (!skewers.length && !sk2.length) {
+        push('FAKE_ALLOWS_SKEWER', `reply=${replyUci} creates no true skewer`);
+      }
+    }
+    if (/(?:^This skewers |(?:This creates a|Great) skewer on )/i.test(s)) {
+      const { skewers } = findTruePinsAndSkewers(after, mover);
+      if (!skewers.length) {
+        push('FAKE_OWN_SKEWER', `played=${p.uci} creates no true skewer`);
+      }
+    }
+    const mMissSkewer = s.match(new RegExp(`misses a skewer on the ${PIECE_RE} and ${PIECE_RE}`, 'i'));
+    if (mMissSkewer && bestUci) {
+      const r = applyUci(inp.fenBefore, bestUci);
+      const frontWant = NAME_PIECE[mMissSkewer[1].toLowerCase()];
+      const backWant = NAME_PIECE[mMissSkewer[2].toLowerCase()];
+      const { skewers } = r ? findTruePinsAndSkewers(r.after, mover) : { skewers: [] };
+      const match = skewers.find((x) => x.frontType === frontWant && x.behindType === backWant);
+      if (!match) {
+        push('FAKE_MISSED_SKEWER', `best=${bestUci} does not skewer ${mMissSkewer[1]} and ${mMissSkewer[2]}`);
+      } else {
+        // Check if opponent's PV response simply blocks the skewer (e.g. f7-f6 against Bg5-Qe7-Rd8)
+        // AND the back piece is never actually captured in bestPv!
+        const backWonInPv = pvBeforeTrace.capturedBy[mover].includes(backWant);
+        const oppReply = bestPv[1];
+        if (!backWonInPv && oppReply && oppReply.slice(0, 2) !== match.frontSq) {
+          push('BLOCKED_OR_UNREAL_SKEWER', `best=${bestUci} claims skewer on ${mMissSkewer[1]}/${mMissSkewer[2]}, but opp plays ${oppReply} (not moving ${match.frontSq}) and ${mMissSkewer[2]} is never won in bestPv=${bestPv.slice(0, 5).join(' ')}`);
+        }
+      }
+    }
+  }
+
+  // 5. Captures / Free piece / Hanging piece truth
+  const mFreeCap = msg.match(new RegExp(`This (?:captures|takes) a free ${PIECE_RE}`, 'i'));
+  if (mFreeCap) {
+    const want = NAME_PIECE[mFreeCap[1].toLowerCase()];
+    if (!played?.captured) {
+      push('FREE_NOT_CAPTURE', `not a capture`);
+    } else if (played.captured !== want) {
+      push('WRONG_CAPTURED_PIECE', `claimed free ${mFreeCap[1]}, actually captured ${PIECE_NAME[played.captured]}`);
+    } else {
+      // Check if opponent can immediately recapture on played.to with equal/lower material loss
+      const oppRecaps = after.moves({ verbose: true }).filter((m) => m.to === played.to);
+      if (oppRecaps.length && PIECE_VAL[played.captured] <= PIECE_VAL[played.piece]) {
+        // Check if opponent's best reply actually recaptures on played.to
+        if (replyUci && replyUci.slice(2, 4) === played.to) {
+          push('FREE_CAPTURE_IS_RECAPTURED', `claimed free ${mFreeCap[1]} but opponent immediately recaptures with ${replyUci}`);
+        }
+      }
+    }
+  }
+
+  const mMissFree = msg.match(new RegExp(`miss(?:es|ed) (?:an opportunity to (?:capture|win) a free|a free) ${PIECE_RE}`, 'i'));
+  if (mMissFree && bestUci) {
+    const want = NAME_PIECE[mMissFree[1].toLowerCase()];
+    const bestRes = applyUci(inp.fenBefore, bestUci);
+    const capInPv = pvBeforeTrace.capturedBy[mover];
+    if (bestRes?.move?.captured !== want && !capInPv.includes(want)) {
+      push('FAKE_MISSED_FREE_PIECE', `claimed free ${mMissFree[1]}, best=${bestUci} captures ${bestRes?.move?.captured ? PIECE_NAME[bestRes.move.captured] : 'nothing'} (bestPv=${bestPv.slice(0, 4).join(' ')})`);
+    }
+  }
+
+  const mLeavesHang = msg.match(new RegExp(`(?:leaves (?:the|a) ${PIECE_RE} (?:hanging|undefended|unprotected|open to being captured)|ignores the threat on the ${PIECE_RE})`, 'i'));
+  if (mLeavesHang) {
+    const want = NAME_PIECE[(mLeavesHang[1] || mLeavesHang[2]).toLowerCase()];
+    const oppCaps = after.moves({ verbose: true }).filter((m) => m.captured === want);
+    if (!oppCaps.length) {
+      push('FAKE_HANGING_PIECE', `claimed ${PIECE_NAME[want]} hanging/threatened, but opponent has NO legal capture of any ${PIECE_NAME[want]} in fenAfter`);
+    }
+  }
+
+  const mUnsafeSq = msg.match(new RegExp(`moves the ${PIECE_RE} to an unsafe square`, 'i'));
+  if (mUnsafeSq && played) {
+    const want = NAME_PIECE[mUnsafeSq[1].toLowerCase()];
+    if (played.piece !== want) {
+      push('WRONG_MOVED_PIECE', `claimed moved ${mUnsafeSq[1]} to unsafe square, actually moved ${PIECE_NAME[played.piece]}`);
+    } else {
+      const oppCapsOnTo = after.moves({ verbose: true }).filter((m) => m.to === played.to);
+      if (!oppCapsOnTo.length) {
+        push('FAKE_UNSAFE_SQUARE', `claimed ${PIECE_NAME[want]} moved to unsafe square ${played.to}, but opponent cannot legally capture on ${played.to}`);
+      }
+    }
+  }
+
+  // 6. Named moved-piece sanity ("develops the X", "saves the X", "retreats the X", "activates the X", "centralizes the X")
+  const mMovedPiece = msg.match(new RegExp(`^This (?:develops|activates|centralizes|retreats|saves|moves) the ${PIECE_RE}\\b`, 'i'));
+  if (mMovedPiece && played) {
+    const want = NAME_PIECE[mMovedPiece[1].toLowerCase()];
+    if (played.piece !== want && !p.san.startsWith('O-O')) {
+      push('WRONG_MOVED_PIECE', `claimed "${mMovedPiece[0]}", actually moved ${PIECE_NAME[played.piece]} (${p.san})`);
+    }
+  }
+
+  // 7. "gives away / loses / leads to losing / allows opponent to win a <piece>" material consistency
+  const mLoses = msg.match(new RegExp(`(?:gives away (?:a free |a |the )|loses (?:a |the )|leads to losing (?:a |the )|drops (?:a |the )|blunders (?:a |the )|(?:allows|permits) the opponent to win (?:a |the ))${PIECE_RE}\\b`, 'i'));
+  if (mLoses && !/exchange|pawn/i.test(mLoses[0])) {
+    const want = NAME_PIECE[mLoses[1].toLowerCase()];
+    const moverPiecesAfter = piecesOf(after, mover, want);
+    const lostInPv = pvAfterTrace.capturedBy[opp].includes(want);
+    const wasCapturedImmediately = played?.piece === want && after.moves({ verbose: true }).some((m) => m.to === played.to);
+    if (!moverPiecesAfter.length && played?.piece !== want) {
+      push('GHOST_LOST_PIECE', `claimed loses ${mLoses[1]} but mover has no ${mLoses[1]} on board`);
+    } else if (!lostInPv && !wasCapturedImmediately && !pvAfterTrace.deliveredMate) {
+      const oppNetGain = mover === 'w' ? -pvAfterTrace.netW : pvAfterTrace.netW;
+      if (oppNetGain < PIECE_VAL[want] - 1) {
+        push('UNVERIFIED_PIECE_LOSS', `claimed loses ${mLoses[1]} (val ${PIECE_VAL[want]}), but replyPv=${replyPv.slice(0, 6).join(' ')} has oppNetGain=${oppNetGain}, oppCaps=[${pvAfterTrace.capturedBy[opp].map((t) => PIECE_NAME[t]).join(',')}]`);
+      }
+    }
+  }
+
+  // 7b. Own attack / kick claims: "This attacks the <piece>." / "This kicks the <piece>." / "Great move! Kicks the <piece>."
+  const mAttacks = msg.match(new RegExp(`(?:^This (?:attacks|kicks) the ${PIECE_RE}|^Great move! Kicks the ${PIECE_RE})\\b`, 'i'));
+  if (mAttacks && played) {
+    const want = NAME_PIECE[(mAttacks[1] || mAttacks[2]).toLowerCase()];
+    const direct = directTargetsFrom(after, played.to, mover);
+    const disc = findTrueDiscoveries(inp.fenBefore, p.uci);
+    if (!direct.some((t) => t.type === want) && !disc.some((d) => d.targetType === want)) {
+      push('FAKE_ATTACK_OR_KICK', `claimed attacks/kicks ${PIECE_NAME[want]}, but ${p.san} attacks [${direct.map((t) => PIECE_NAME[t.type]).join(',')}]`);
+    }
+  }
+
+  // 7c. Trapped piece claims: "This traps the <piece>" / "allows the <piece> to be trapped"
+  const mOwnTrap = msg.match(new RegExp(`(?:^This traps the ${PIECE_RE}|^Great move! Traps the ${PIECE_RE})`, 'i'));
+  if (mOwnTrap) {
+    const want = NAME_PIECE[(mOwnTrap[1] || mOwnTrap[2]).toLowerCase()];
+    if (!piecesOf(after, opp, want).length) {
+      push('GHOST_TRAPPED_PIECE', `claimed traps ${PIECE_NAME[want]} but opponent has none`);
+    }
+  }
+  const mAllowsTrap = msg.match(new RegExp(`allows the ${PIECE_RE} to be trapped`, 'i'));
+  if (mAllowsTrap) {
+    const want = NAME_PIECE[mAllowsTrap[1].toLowerCase()];
+    if (!piecesOf(after, mover, want).length) {
+      push('GHOST_TRAPPED_PIECE', `claimed allows ${PIECE_NAME[want]} to be trapped but mover has none`);
+    }
+  }
+
+  // 8. Check / Escapes check / Checkmate / Castling / Promotion truth
+  if (/^This (?:gives|delivers) check\b/i.test(msg) && !/[+#]$/.test(p.san)) {
+    push('CHECK_NOT_CHECK', `san=${p.san} is not check`);
+  }
+  if (/^Checkmate\./i.test(msg) && !p.san.endsWith('#')) {
+    push('MATE_NOT_MATE', `san=${p.san} is not checkmate`);
+  }
+  if (/\b(?:gets out of check|escapes check|blocks the check|answers the check)\b/i.test(msg) && !before.inCheck()) {
+    push('FAKE_ESCAPE_CHECK', `claimed check evasion, but mover was NOT in check before ${p.san}`);
+  }
+  if (/^This castles\b/i.test(msg) && !p.san.startsWith('O-O')) {
+    push('FAKE_CASTLING', `san=${p.san} is not castling`);
+  }
+  if (/\b(?:allows checkmate|leads to checkmate|allows forced checkmate)\b/i.test(msg)) {
+    // inp.replyScore is from OPPONENT's perspective, so positive mate means opponent forces mate
+    const oppMates = (inp.replyScore?.mate != null && inp.replyScore.mate > 0) || inp.allowsMate;
+    if (!oppMates && !pvAfterTrace.deliveredMate) {
+      push('FAKE_ALLOWS_MATE', `claimed allows checkmate, but replyScore=${JSON.stringify(inp.replyScore)} replyPv=${replyPv.slice(0, 4).join(' ')}`);
+    }
+  }
+  if (/\bmiss(?:es|ed) (?:a )?(?:forced )?checkmate\b/i.test(msg) && !/checkmate threat/i.test(msg)) {
+    // inp.best.score is from MOVER's perspective, so positive mate means mover had forced mate
+    const moverHadMate = inp.best?.score?.mate != null && inp.best.score.mate > 0;
+    if (!moverHadMate && !pvBeforeTrace.deliveredMate) {
+      push('FAKE_MISSED_MATE', `claimed missed checkmate, but bestScore=${JSON.stringify(inp.best?.score)} bestPv=${bestPv.slice(0, 4).join(' ')}`);
+    }
+  }
+  if (/^This threatens checkmate\b/i.test(msg)) {
+    const moverMates = inp.replyScore?.mate != null && inp.replyScore.mate < 0;
+    if (!moverMates && !hasMateInOneIfTurn(inp.fenAfter, mover)) {
+      push('FAKE_MATE_THREAT', `claimed threatens checkmate, but no mate-in-1 if turn passed and replyScore=${JSON.stringify(inp.replyScore)}`);
+    }
+  }
+
+  // 9. Self-abandon check
+  const mAbandon = msg.match(new RegExp(`Moving the ${PIECE_RE} leaves the ${PIECE_RE} undefended`, 'i'));
+  if (mAbandon && mAbandon[1].toLowerCase() === mAbandon[2].toLowerCase()) {
+    const cnt = piecesOf(after, mover, NAME_PIECE[mAbandon[1].toLowerCase()]).length;
+    if (cnt < 2) push('SELF_ABANDON', `only ${cnt} ${mAbandon[1]} on board`);
+  }
+
+  // 10. Blamed "misses ..." when the position was NOT winning and the move actually ALLOWED a concrete tactic/material loss
+  if (/^This misses\b/i.test(msg) && !/\b(?:allows|permits|leaves|ignores|loses|gives away)\b/i.test(msg)) {
+    const bestCp = inp.best?.score?.mate != null ? (inp.best.score.mate > 0 ? 10000 : -10000) : (inp.best?.score?.cp ?? 0);
+    const oppNetGain = mover === 'w' ? -pvAfterTrace.netW : pvAfterTrace.netW;
+    const oppMates = (inp.replyScore?.mate != null && inp.replyScore.mate > 0) || inp.allowsMate;
+    if (bestCp < 150 && (oppNetGain >= 2 || oppMates)) {
+      push('MISSED_INSTEAD_OF_ALLOWED', `bestScore=${bestCp}cp (not winning) but replyPv=${replyPv.slice(0, 6).join(' ')} wins net=${oppNetGain}${oppMates ? ' (MATE)' : ''}`);
+    }
+  }
+
+  return findings;
+}
+
+// ---------- Worker / Main Runner ----------
+
+if (!isMainThread) {
+  const { games, book, evals } = workerData;
+  let gamesAudited = 0;
+  let pliesAudited = 0;
+  const findings = [];
+  for (const g of games) {
+    const prepared = preparePlies(g.sans, book);
+    if (prepared.some((ply) => !ply.book && !evals.has(ply.fenBefore))) continue;
+    const input = classificationInput(prepared, evals);
+    const plies = labelPlies(input);
+    gamesAudited++;
+    for (let i = 0; i < plies.length; i++) {
+      pliesAudited++;
+      const errs = auditPly(g.id, plies[i], input[i]);
+      for (const e of errs) findings.push(e);
+    }
+  }
+  parentPort.postMessage({ gamesAudited, pliesAudited, findings });
+} else {
+  const t0 = Date.now();
+  const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
+  const { evals, games } = loadCorpus();
+
+  const workers = Math.max(1, Math.min(availableParallelism(), games.length));
+  const buckets = Array.from({ length: workers }, () => []);
+  games.forEach((g, i) => buckets[i % workers].push(g));
+
+  const thisFile = fileURLToPath(import.meta.url);
+  const results = await Promise.all(
+    buckets.filter((b) => b.length).map(
+      (chunk) =>
+        new Promise((resolve, reject) => {
+          const w = new Worker(thisFile, { workerData: { games: chunk, book, evals } });
+          w.on('message', resolve);
+          w.on('error', reject);
+        }),
+    ),
+  );
+
+  let gamesAudited = 0;
+  let pliesAudited = 0;
+  const byRule = new Map();
+  for (const r of results) {
+    gamesAudited += r.gamesAudited;
+    pliesAudited += r.pliesAudited;
+    for (const e of r.findings) {
+      if (RULE_FILTER && e.rule !== RULE_FILTER) continue;
+      if (!byRule.has(e.rule)) byRule.set(e.rule, []);
+      byRule.get(e.rule).push(e);
+    }
+  }
+
+  const totalViolations = [...byRule.values()].reduce((s, a) => s + a.length, 0);
+  const elapsedMs = Date.now() - t0;
+
+  console.log(`=== Mechanical Truth Audit (v${CONFIG_VERSION}) ===`);
+  console.log(`Audited ${gamesAudited} games / ${pliesAudited} plies in ${(elapsedMs / 1000).toFixed(2)}s (${workers} workers)`);
+  console.log(`Total violations: ${totalViolations} (${((100 * totalViolations) / Math.max(1, pliesAudited)).toFixed(2)}% of plies)\n`);
+
+  const sorted = [...byRule.entries()].sort((a, b) => b[1].length - a[1].length);
+  for (const [rule, list] of sorted) {
+    console.log(`[${String(list.length).padStart(3)}x] ${rule}`);
+    for (const ex of list.slice(0, MAX_EXAMPLES)) {
+      const side = ex.color === 'white' ? '.' : '...';
+      console.log(`    ${ex.gid} ${ex.moveNum}${side}${ex.san} (${ex.label}): "${ex.msg}"`);
+      console.log(`      -> ${ex.detail}`);
+    }
+    console.log('');
+  }
+
+  if (STRICT && totalViolations > 0) process.exit(1);
+}
