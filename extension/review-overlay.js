@@ -102,6 +102,74 @@
     return [];
   }
 
+  function extractMoveText(el) {
+    let raw = '';
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3) raw += n.textContent;
+      else if (n.nodeType === 1 && !n.classList?.contains('lgr-mv-badge') && !n.matches?.('glyph, eval, comment')) {
+        raw += n.textContent;
+      }
+    }
+    return raw.trim();
+  }
+
+  function parseMoveToken(el) {
+    const raw = extractMoveText(el);
+    const numMatch = /^(\d+)(\.{1,3})\s*(.+)$/.exec(raw);
+    let branchLen = null;
+    let san = raw;
+    if (numMatch) {
+      branchLen = (Number(numMatch[1]) - 1) * 2 + (numMatch[2].length >= 2 ? 1 : 0);
+      san = numMatch[3].trim();
+    }
+    san = san.replace(/[!?]+$/, '').trim();
+    return { san, branchLen };
+  }
+
+  /** Reconstruct the full SAN list from ply 1 up to the currently active variation move in Lichess's .tview2. */
+  function readVariationSans(mainPlies) {
+    const tview = document.querySelector('.tview2, rm6');
+    const active = tview?.querySelector('move.active, move.a1t, kwdb.active, kwdb.a1t');
+    if (!active) return null;
+
+    // Collect nested <line> segments from innermost up to .tview2
+    const segments = [];
+    let cur = active;
+    while (cur && cur !== tview) {
+      const line = cur.closest('line');
+      if (!line || !tview.contains(line)) break;
+      const segMoves = [];
+      let firstBranchLen = null;
+      for (const child of line.children) {
+        if (child.tagName === 'MOVE' || child.tagName === 'KWDB') {
+          const tok = parseMoveToken(child);
+          if (firstBranchLen == null && tok.branchLen != null) firstBranchLen = tok.branchLen;
+          if (tok.san) segMoves.push(tok.san);
+          if (child === cur || child.contains(cur)) break;
+        } else if (child.contains(cur)) {
+          break;
+        }
+      }
+      if (segMoves.length) segments.unshift({ moves: segMoves, branchLen: firstBranchLen });
+      cur = line.parentElement?.closest('line') || line.parentElement?.closest('interrupt')?.previousElementSibling || null;
+      if (cur && !cur.closest('line')) break;
+    }
+    if (!segments.length) return null;
+
+    // Start from mainline prefix using the outermost variation's move number
+    const rootBranch = segments[0].branchLen;
+    if (rootBranch == null || rootBranch < 0 || rootBranch > mainPlies.length) return null;
+    let full = mainPlies.slice(0, rootBranch).map((p) => p.san);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (i > 0 && seg.branchLen != null && seg.branchLen <= full.length) {
+        full = full.slice(0, seg.branchLen);
+      }
+      full.push(...seg.moves);
+    }
+    return full.length ? full : null;
+  }
+
   function readLichessPosition() {
     const moves = getLichessMoves();
     const idx = moves.findIndex((el) => el.classList.contains('a1t') || el.classList.contains('active'));
@@ -166,6 +234,10 @@
     plies.forEach((p, idx) => { if (p.keyMoment) keyIndices.push(idx + 1); });
     let currentPly = 0;
     let inVariation = false;
+    let activeVarPly = null;
+    let activeVarKey = null;
+    let varReqToken = 0;
+    const varCache = new Map();
     let bestArrowOverride = null; // null = default arrow, true = force green best arrow, false = hide default green arrow
 
     const isLight = (() => {
@@ -594,7 +666,7 @@
       overlayEl.style.width = `${r.width}px`;
       overlayEl.style.height = `${r.height}px`;
 
-      const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
+      const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
       if (!p || !p.to) {
         document.documentElement.style.removeProperty('--lgr-move-tint');
         badgeEl.hidden = true;
@@ -714,19 +786,19 @@
     }
 
     function renderState() {
-      document.documentElement.classList.toggle('lgr-in-variation', inVariation);
-      const p = !inVariation && currentPly > 0 ? plies[currentPly - 1] : null;
+      const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
+      document.documentElement.classList.toggle('lgr-in-variation', inVariation && !p);
       const coachIcon = $('.coach-icon');
       const coachMove = $('.coach-move');
       const evalPill = $('.eval-pill');
       const coachNote = $('.coach-note');
       const coachExtra = $('.coach-extra');
 
-      if (inVariation) {
+      if (inVariation && !p) {
         coachIcon.classList.remove('wide');
         coachIcon.innerHTML = ICONS.branch;
         coachIcon.style.background = '#6e6a64';
-        coachMove.textContent = 'Variation';
+        coachMove.textContent = activeVarKey ? 'Evaluating…' : 'Variation';
         coachMove.style.color = isLight ? '#5c5853' : '#c7c5c1';
         evalPill.hidden = true;
         stopTypewriter();
@@ -754,8 +826,8 @@
         const ev = formatEval(p.evalAfter);
         evalPill.hidden = !ev;
         if (ev) evalPill.textContent = ev;
-        renderCoachNote(coachNote, p, currentPly);
-        coachExtra.hidden = true;
+        renderCoachNote(coachNote, p, inVariation ? activeVarKey : currentPly);
+        coachExtra.hidden = !inVariation;
       }
 
       const nextKey = keyIndices.find((k) => k > currentPly);
@@ -800,6 +872,9 @@
       const clamped = Math.max(0, Math.min(plies.length, ply));
       currentPly = clamped;
       inVariation = false;
+      activeVarPly = null;
+      activeVarKey = null;
+      varReqToken++;
       bestArrowOverride = null;
       renderState();
       if (driveLichess) {
@@ -862,8 +937,8 @@
       }
     }));
     function toggleBestArrow() {
-      if (isAnimating || inVariation) return;
-      const p = currentPly > 0 ? plies[currentPly - 1] : null;
+      if (isAnimating) return;
+      const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
       const isError = Boolean(p && (p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder'));
       if (!isError || !p.best || p.best === p.uci) return;
       const defaultIsGreen = arrowForPly(p, myColor)?.color === 'green';
@@ -896,12 +971,42 @@
         return;
       }
       if (pos.inVariation) {
-        if (!inVariation) {
+        const sans = readVariationSans(plies);
+        const key = sans ? sans.join(' ') : null;
+        if (!inVariation || key !== activeVarKey) {
           inVariation = true;
-          renderState();
+          activeVarKey = key;
+          bestArrowOverride = null;
+          varReqToken++;
+          const token = varReqToken;
+          if (key && varCache.has(key)) {
+            activeVarPly = varCache.get(key);
+            renderState();
+          } else {
+            activeVarPly = null;
+            renderState();
+            if (sans) {
+              chrome.runtime.sendMessage({
+                type: 'variation',
+                sans,
+                ratings: { white: meta?.white?.rating, black: meta?.black?.rating },
+              }, (res) => {
+                if (chrome.runtime.lastError) return;
+                const vPly = res?.ply || null;
+                if (vPly) varCache.set(key, vPly);
+                if (token === varReqToken && activeInstance && inVariation) {
+                  activeVarPly = vPly;
+                  renderState();
+                }
+              });
+            }
+          }
         }
       } else if (inVariation || (pos.ply !== currentPly && pos.ply <= plies.length)) {
         inVariation = false;
+        activeVarPly = null;
+        activeVarKey = null;
+        varReqToken++;
         currentPly = pos.ply;
         bestArrowOverride = null;
         renderState();

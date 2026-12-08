@@ -400,3 +400,19 @@ export async function analyzeGame({
   }
   return { configVersion: CONFIG_VERSION, engine: { ...ENGINE }, positions: fens.length, plies, summary };
 }
+
+/**
+ * Evaluate and classify a single live variation move (the last move in `sans`).
+ * Only searches the last move's before/after positions (~100-200 ms when `fenBefore` is cached).
+ */
+export async function evaluateVariationMove({ sans, book, evaluate, ratings = {} }) {
+  if (!Array.isArray(sans) || !sans.length) return null;
+  const prepared = preparePlies(sans, book);
+  if (!prepared.length) return null;
+  const last = prepared[prepared.length - 1];
+  const fens = last.terminal ? [last.fenBefore] : [last.fenBefore, last.fenAfter];
+  const evals = await evaluate(fens, () => {});
+  const input = classificationInput([last], evals).map((p) => ({ ...p, rating: ratings[p.color] }));
+  const [ply] = labelPlies(input);
+  return ply || null;
+}

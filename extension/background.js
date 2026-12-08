@@ -10,6 +10,7 @@ chrome.storage.local.get('debug').then((r) => { debug = Boolean(r.debug); });
 chrome.storage.onChanged.addListener((c) => { if ('debug' in c) debug = Boolean(c.debug.newValue); });
 const log = (...a) => { if (debug) console.info('[lichess-game-review]', ...a); };
 const jobs = new Map(); // jobId -> port
+const varReqs = new Map(); // reqId -> sendResponse
 let creatingOffscreen = null;
 
 async function ensureOffscreen() {
@@ -102,14 +103,31 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Messages from content scripts (on-demand coach explanation) and offscreen document.
+// Messages from content scripts (on-demand coach explanation / live variation) and offscreen document.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'explain' && sender.tab && msg.args) {
     try { sendResponse({ text: explainMove(msg.args) || '' }); }
     catch { sendResponse({ text: '' }); }
     return;
   }
+  if (msg.type === 'variation' && sender.tab && Array.isArray(msg.sans) && msg.sans.length) {
+    const reqId = crypto.randomUUID();
+    varReqs.set(reqId, sendResponse);
+    ensureOffscreen().then(() => {
+      chrome.runtime.sendMessage({ target: 'offscreen', type: 'variation', reqId, sans: msg.sans, ratings: msg.ratings || {} });
+    }).catch(() => {
+      varReqs.delete(reqId);
+      try { sendResponse({ ply: null }); } catch {}
+    });
+    return true;
+  }
   if (msg.target !== 'background' || sender.url !== chrome.runtime.getURL(OFFSCREEN_URL)) return;
+  if (msg.type === 'variation-result') {
+    const respond = varReqs.get(msg.reqId);
+    varReqs.delete(msg.reqId);
+    if (respond) { try { respond({ ply: msg.ply || null }); } catch {} }
+    return;
+  }
   const job = jobs.get(msg.jobId);
   if (msg.type !== 'progress') log('offscreen ->', msg.type, msg.reason ?? '', msg.detail ?? '');
   if (!job) return;
