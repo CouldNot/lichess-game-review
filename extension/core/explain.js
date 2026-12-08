@@ -1,6 +1,6 @@
 // Deterministic 4-tier tactical & positional coach explainer (notation-free, pure JS, no LLM).
 import { Chess } from '../vendor/chess.js';
-import { USE_PUZZLER_MOTIFS } from './config.js';
+import { PUZZLER_MODE } from './config.js';
 import { exchangeGain } from './exchange.js';
 import { explainPuzzlerAllows, explainPuzzlerMisses } from './explain/puzzler.js';
 import { createsLadderThreat, ladderMateInLine } from './ladder.js';
@@ -388,6 +388,10 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     return bestScore.mate < playedScore.mate ? 'A faster checkmate was available.' : '';
   }
   if (!bestUci) return '';
+  if (PUZZLER_MODE === 'primary' && bestUci !== uci && bestPv?.[0] === bestUci) {
+    const pz = explainPuzzlerMisses(fenBefore, bestPv);
+    if (pz) return pz.text;
+  }
   const trade = bestUci !== uci ? winningCaptureSequence(fenBefore, bestUci, bestPv) : null;
   if (trade && (trade !== 'pawn' || crossSquarePawnTrade(fenBefore, bestPv) !== 'win'
     || replyPv?.[0] !== replyUci || crossSquarePawnTrade(fenBefore, [uci, ...(replyPv ?? [])]) !== 'win')) {
@@ -469,7 +473,7 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     }
     return `This misses a chance to win ${won}.`;
   }
-  if (USE_PUZZLER_MOTIFS && bestPv?.[0] === bestUci) {
+  if (PUZZLER_MODE === 'fallback' && bestPv?.[0] === bestUci) {
     const pz = explainPuzzlerMisses(fenBefore, bestPv);
     if (pz) return pz.text;
   }
@@ -1118,6 +1122,10 @@ export function explainMove({
       );
     }
     if (replyUci) {
+      if (PUZZLER_MODE === 'primary' && replyPv?.[0] === replyUci) {
+        const pz = explainPuzzlerAllows(fenBefore, uci, replyPv, { includeHanging: true });
+        if (pz) return explainAlso(pz.text);
+      }
       if (ignoresRelativePin(fenBefore, uci, bestUci, replyUci)) return explainAlso(IGNORED_RELATIVE_PIN);
       const missedOverload = bestUci !== uci && bestPv?.[0] === bestUci && overloadInLine(fenBefore, bestPv);
       if (missedOverload && detectFreeCapture(fenAfter, replyUci, { includePawns: true, allowTrade: false }) === 'pawn'
@@ -1217,7 +1225,7 @@ export function explainMove({
         }
       }
       if (replyAct && replyAct !== 'This allows a strong check.') return replyAct;
-      if (USE_PUZZLER_MOTIFS && replyPv?.[0] === replyUci) {
+      if (PUZZLER_MODE === 'fallback' && replyPv?.[0] === replyUci) {
         const pz = explainPuzzlerAllows(fenBefore, uci, replyPv);
         if (pz) return explainAlso(pz.text);
       }

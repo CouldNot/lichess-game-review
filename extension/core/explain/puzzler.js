@@ -1,8 +1,9 @@
-// PV-verified tactical motif classifier ported from ornicar/lichess-puzzler (tagger/cook.py & util.py).
+// PV-verified tactical motif classifier ported from ornicar/lichess-puzzler (tagger/cook.py & util.py),
+// enhanced with concrete piece-name extraction for natural coaching explanations.
 // License: GPL-3.0-or-later (matching both ornicar/lichess-puzzler and this repository).
-// Controlled by USE_PUZZLER_MOTIFS in extension/core/config.js so it can be toggled off cleanly.
+// Controlled by PUZZLER_MODE ('primary' | 'fallback' | 'off') in extension/core/config.js.
 import { Chess } from '../../vendor/chess.js';
-import { toMoveObj } from './board.js';
+import { NAMES, toMoveObj } from './board.js';
 
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 const KING_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 99 };
@@ -150,11 +151,28 @@ function findKingSq(chess, color) {
   return null;
 }
 
+function materialDiff(chess, side) {
+  let diff = 0;
+  for (const row of chess.board()) {
+    for (const cell of row) {
+      if (!cell || cell.type === 'k') continue;
+      diff += (cell.color === side ? 1 : -1) * VAL[cell.type];
+    }
+  }
+  return diff;
+}
+
+function formatPair(types) {
+  const unique = [...types].sort((a, b) => KING_VAL[b] - KING_VAL[a]).slice(0, 2);
+  if (unique.length < 2) return '';
+  if (unique[0] === unique[1]) return `two ${NAMES[unique[0]]}s`;
+  return `the ${NAMES[unique[0]]} and ${NAMES[unique[1]]}`;
+}
+
 /**
  * Build a mainline array matching cook.py's `Puzzle.mainline`:
  * - nodes[0] is the trigger move (e.g. opponent's mistake/blunder)
- * - nodes[1], nodes[3], nodes[5], ... are the punishing side (`pov`)'s PV moves
- * - nodes[2], nodes[4], ... are the defending side's PV responses
+ * - nodes[1], nodes[3], ... are the punishing side (`pov`)'s PV moves
  */
 function buildMainline(fenStart, ucis, maxPlies = 6) {
   const chess = new Chess(fenStart);
@@ -169,27 +187,64 @@ function buildMainline(fenStart, ucis, maxPlies = 6) {
       break;
     }
     if (!move) break;
-    nodes.push({
-      beforeFen,
-      afterFen: chess.fen(),
-      move,
-      before: () => new Chess(beforeFen),
-      after: () => new Chess(chess.fen()),
-    });
-  }
-  // Memoize Chess instances per node so repeated checks are fast
-  return nodes.map((n) => {
+    const afterFen = chess.fen();
     let b = null;
     let a = null;
-    return {
-      ...n,
-      get boardBefore() { return b || (b = new Chess(n.beforeFen)); },
-      get boardAfter() { return a || (a = new Chess(n.afterFen)); },
-    };
-  });
+    nodes.push({
+      beforeFen,
+      afterFen,
+      move,
+      get boardBefore() { return b || (b = new Chess(beforeFen)); },
+      get boardAfter() { return a || (a = new Chess(afterFen)); },
+    });
+  }
+  return nodes;
 }
 
-// ---------- Ported cook.py Motif Detectors ----------
+// ---------- Ported cook.py Motif Detectors (with piece details) ----------
+
+function detectBackRankMate(nodes, pov) {
+  const last = nodes[nodes.length - 1];
+  if (!last || last.move.color !== pov) return null;
+  const board = last.boardAfter;
+  if (!board.isCheckmate()) return null;
+  const opp = pov === 'w' ? 'b' : 'w';
+  const kingSq = findKingSq(board, opp);
+  if (!kingSq) return null;
+  const [kf, kr] = sqCoords(kingSq);
+  const backRank = pov === 'w' ? 7 : 0;
+  if (kr !== backRank) return null;
+  const shieldRank = pov === 'w' ? 6 : 1;
+  for (const df of [-1, 0, 1]) {
+    const s = coordsSq(kf + df, shieldRank);
+    if (!s) continue;
+    const p = board.get(s);
+    if (!p || p.color === pov || board.attackers(s, pov).length > 0) return null;
+  }
+  const checkers = board.attackers(kingSq, pov);
+  return checkers.some((c) => sqCoords(c)[1] === backRank) ? { tag: 'backRankMate' } : null;
+}
+
+function detectSmotheredMate(nodes, pov) {
+  const last = nodes[nodes.length - 1];
+  if (!last || last.move.color !== pov || last.move.piece !== 'n') return null;
+  const board = last.boardAfter;
+  if (!board.isCheckmate()) return null;
+  const opp = pov === 'w' ? 'b' : 'w';
+  const kingSq = findKingSq(board, opp);
+  if (!kingSq) return null;
+  const [kf, kr] = sqCoords(kingSq);
+  for (let df = -1; df <= 1; df++) {
+    for (let dr = -1; dr <= 1; dr++) {
+      if (!df && !dr) continue;
+      const s = coordsSq(kf + df, kr + dr);
+      if (!s) continue;
+      const p = board.get(s);
+      if (!p || p.color !== opp) return null;
+    }
+  }
+  return { tag: 'smotheredMate' };
+}
 
 function detectDiscoveredCheck(nodes) {
   for (let i = 1; i < nodes.length; i += 2) {
@@ -201,19 +256,20 @@ function detectDiscoveredCheck(nodes) {
     const kingSq = findKingSq(board, opp);
     if (!kingSq) continue;
     const checkers = board.attackers(kingSq, node.move.color);
-    if (checkers.length > 0 && !checkers.includes(node.move.to)) return true;
+    if (checkers.length > 0 && !checkers.includes(node.move.to)) {
+      return { tag: 'discoveredCheck' };
+    }
   }
-  return false;
+  return null;
 }
 
 function detectDiscoveredAttack(nodes) {
-  if (detectDiscoveredCheck(nodes)) return true;
   for (let i = 3; i < nodes.length; i += 2) {
     const node = nodes[i];
     if (!node.move.captured) continue;
     const prevOp = nodes[i - 1];
     const prevPov = nodes[i - 2];
-    if (prevOp.move.to === node.move.to) return false;
+    if (prevOp.move.to === node.move.to) return null;
     const between = betweenSquares(node.move.from, node.move.to);
     if (
       between.includes(prevPov.move.from)
@@ -221,27 +277,31 @@ function detectDiscoveredAttack(nodes) {
       && node.move.from !== prevPov.move.to
       && !isCastling(prevPov.move)
     ) {
-      return true;
+      return { tag: 'discoveredAttack', target: NAMES[node.move.captured], targetType: node.move.captured };
     }
   }
-  return false;
+  return null;
 }
 
 function detectSkewer(nodes) {
   for (let i = 3; i < nodes.length; i += 2) {
     const node = nodes[i];
     const prev = nodes[i - 1];
-    if (!node.move.captured || !RAY_TYPES.has(node.move.piece) || node.boardAfter.isCheckmate()) continue;
+    if (!node.move.captured || node.move.captured === 'p' || !RAY_TYPES.has(node.move.piece) || node.boardAfter.isCheckmate()) continue;
     const between = betweenSquares(node.move.from, node.move.to);
     if (prev.move.to === node.move.to || !between.includes(prev.move.from)) continue;
     if (
       KING_VAL[prev.move.piece] > KING_VAL[node.move.captured]
       && isInBadSpot(prev.boardAfter, node.move.to)
     ) {
-      return true;
+      return {
+        tag: 'skewer',
+        front: NAMES[prev.move.piece],
+        back: NAMES[node.move.captured],
+      };
     }
   }
-  return false;
+  return null;
 }
 
 function detectFork(nodes, pov) {
@@ -250,19 +310,21 @@ function detectFork(nodes, pov) {
     const node = nodes[i];
     const board = node.boardAfter;
     if (isInBadSpot(board, node.move.to)) continue;
-    let count = 0;
+    const targets = [];
     for (const { piece, sq } of attackedOpponentSquares(board, node.move.to, pov)) {
       if (piece.type === 'p') continue;
       if (
         KING_VAL[piece.type] > KING_VAL[node.move.piece]
         || (isHanging(board, piece, sq) && !board.attackers(node.move.to, opp).includes(sq))
       ) {
-        count++;
+        targets.push(piece.type);
       }
     }
-    if (count > 1) return true;
+    if (targets.length > 1) {
+      return { tag: 'fork', targets, pairText: formatPair(targets) };
+    }
   }
-  return false;
+  return null;
 }
 
 function detectCapturingDefender(nodes) {
@@ -288,10 +350,14 @@ function detectCapturingDefender(nodes) {
       && initBoard.attackers(node.move.to, defender.color).includes(defenderSq)
       && !initBoard.inCheck()
     ) {
-      return true;
+      return {
+        tag: 'capturingDefender',
+        defender: NAMES[defender.type],
+        target: capture ? NAMES[capture.type] : null,
+      };
     }
   }
-  return false;
+  return null;
 }
 
 function detectDeflection(nodes) {
@@ -316,10 +382,14 @@ function detectDeflection(nodes) {
       )
       && !attacksFrom(prevOp.boardAfter, prevOp.move.to).includes(sq)
     ) {
-      return true;
+      return {
+        tag: 'deflection',
+        deflected: NAMES[prevOp.move.piece],
+        target: captured ? NAMES[captured.type] : null,
+      };
     }
   }
-  return false;
+  return null;
 }
 
 function detectAttraction(nodes, pov) {
@@ -331,11 +401,11 @@ function detectAttraction(nodes, pov) {
     const attractedSq = opReply.move.to;
     const follow = nodes[i + 2];
     if (!follow.boardAfter.attackers(attractedSq, pov).includes(follow.move.to)) continue;
-    if (opReply.move.piece === 'k') return true;
+    if (opReply.move.piece === 'k') return { tag: 'attraction', piece: 'king' };
     const n3 = nodes[i + 4];
-    if (n3 && n3.move.to === attractedSq) return true;
+    if (n3 && n3.move.to === attractedSq) return { tag: 'attraction', piece: NAMES[opReply.move.piece] };
   }
-  return false;
+  return null;
 }
 
 function detectIntermezzo(nodes, pov) {
@@ -352,10 +422,10 @@ function detectIntermezzo(nodes, pov) {
     if (prevOp.move.to === capSq && prevOp.move.captured) {
       const wasLegal = prevOp.boardAfter.moves({ verbose: true })
         .some((m) => m.from === node.move.from && m.to === node.move.to);
-      if (wasLegal) return true;
+      if (wasLegal) return { tag: 'intermezzo' };
     }
   }
-  return false;
+  return null;
 }
 
 function detectInterference(nodes) {
@@ -371,10 +441,10 @@ function detectInterference(nodes) {
     const defenderSq = defenders[0];
     const defender = defenderSq ? initBoard.get(defenderSq) : null;
     if (defender && RAY_TYPES.has(defender.type) && betweenSquares(sq, defenderSq).includes(prevPov.move.to)) {
-      return true;
+      return { tag: 'interference', target: NAMES[cap.type] };
     }
   }
-  return false;
+  return null;
 }
 
 function detectXRay(nodes) {
@@ -385,9 +455,11 @@ function detectXRay(nodes) {
     const prevPov = nodes[i - 2];
     if (prevOp.move.to !== node.move.to || prevOp.move.piece === 'k') continue;
     if (prevPov.move.to !== prevOp.move.to) continue;
-    if (betweenSquares(node.move.from, node.move.to).includes(prevOp.move.from)) return true;
+    if (betweenSquares(node.move.from, node.move.to).includes(prevOp.move.from)) {
+      return { tag: 'xRay', target: NAMES[node.move.captured] };
+    }
   }
-  return false;
+  return null;
 }
 
 function detectTrappedPiece(nodes) {
@@ -398,57 +470,145 @@ function detectTrappedPiece(nodes) {
     const cap = prev.boardAfter.get(sq);
     if (!cap || cap.type === 'p') continue;
     if (prev.move.to === sq) sq = prev.move.from;
-    if (isTrapped(prev.boardBefore, sq)) return true;
+    if (isTrapped(prev.boardBefore, sq)) return { tag: 'trappedPiece', piece: NAMES[cap.type] };
   }
-  return false;
+  return null;
 }
 
-function detectBackRankMate(nodes, pov) {
-  const last = nodes[nodes.length - 1];
-  if (!last || last.move.color !== pov) return false;
-  const board = last.boardAfter;
-  if (!board.isCheckmate()) return false;
-  const opp = pov === 'w' ? 'b' : 'w';
-  const kingSq = findKingSq(board, opp);
-  if (!kingSq) return false;
-  const [kf, kr] = sqCoords(kingSq);
-  const backRank = pov === 'w' ? 7 : 0;
-  if (kr !== backRank) return false;
-  const shieldRank = pov === 'w' ? 6 : 1;
-  for (const df of [-1, 0, 1]) {
-    const s = coordsSq(kf + df, shieldRank);
-    if (!s) continue;
-    const p = board.get(s);
-    if (!p || p.color === pov || board.attackers(s, pov).length > 0) return false;
+function detectHangingPiece(nodes, pov) {
+  if (nodes.length < 2) return null;
+  const trigger = nodes[0];
+  const reply = nodes[1];
+  const to = reply.move.to;
+  const captured = trigger.boardAfter.get(to);
+  if (!captured || captured.type === 'p') return null;
+  if (trigger.boardAfter.inCheck() && captured.type === 'p') return null;
+  if (!isHanging(trigger.boardAfter, captured, to)) return null;
+  // Exclude equal/higher recaptures on the same square
+  const opCap = trigger.boardBefore.get(trigger.move.to);
+  if (opCap && VAL[opCap.type] >= VAL[captured.type] && trigger.move.to === to) return null;
+  if (nodes.length >= 4 && materialDiff(nodes[3].boardAfter, pov) < materialDiff(reply.boardAfter, pov)) {
+    return null;
   }
-  const checkers = board.attackers(kingSq, pov);
-  return checkers.some((c) => sqCoords(c)[1] === backRank);
+  return { tag: 'hangingPiece', piece: NAMES[captured.type] };
+}
+
+// ---------- Collection & Natural Phrasing ----------
+
+function collectMotifs(nodes, pov, { includeHanging = false } = {}) {
+  const out = [];
+  const add = (m) => { if (m) out.push(m); };
+  add(detectBackRankMate(nodes, pov));
+  add(detectSmotheredMate(nodes, pov));
+  const dc = detectDiscoveredCheck(nodes);
+  if (dc) add(dc);
+  else add(detectDiscoveredAttack(nodes));
+  add(detectSkewer(nodes));
+  add(detectFork(nodes, pov));
+  add(detectDeflection(nodes));
+  add(detectAttraction(nodes, pov));
+  add(detectCapturingDefender(nodes));
+  add(detectIntermezzo(nodes, pov));
+  add(detectInterference(nodes));
+  add(detectXRay(nodes));
+  add(detectTrappedPiece(nodes));
+  if (includeHanging) add(detectHangingPiece(nodes, pov));
+  return out;
+}
+
+function phraseAllows(m) {
+  switch (m.tag) {
+    case 'backRankMate': return 'This allows a back-rank checkmate.';
+    case 'smotheredMate': return 'This allows a smothered checkmate.';
+    case 'discoveredCheck': return 'This allows a discovered check.';
+    case 'discoveredAttack':
+      return m.target && m.target !== 'pawn'
+        ? `This allows the opponent to win a ${m.target} through a discovered attack.`
+        : 'This allows the opponent to win material through an eventual discovered attack.';
+    case 'skewer':
+      return m.front && m.back
+        ? `This allows a skewer on the ${m.front} and ${m.back}.`
+        : 'This allows the opponent to win material through a skewer.';
+    case 'fork':
+      return m.pairText
+        ? `This allows a fork on ${m.pairText}.`
+        : 'This allows the opponent to win material through a fork.';
+    case 'deflection':
+      return m.deflected && m.target && m.target !== 'pawn'
+        ? `This allows the opponent to deflect the ${m.deflected} defending the ${m.target}.`
+        : 'This allows the opponent to deflect a key defender.';
+    case 'attraction':
+      return m.piece
+        ? `This allows the opponent to lure the ${m.piece} onto a vulnerable square.`
+        : 'This allows the opponent to lure a piece onto a vulnerable square.';
+    case 'capturingDefender':
+      return m.defender && m.target && m.target !== 'pawn'
+        ? `This allows the opponent to remove the ${m.defender} defending the ${m.target}.`
+        : 'This allows the opponent to remove a key defender.';
+    case 'intermezzo': return 'This allows a strong in-between move.';
+    case 'interference': return 'This allows an interference tactic.';
+    case 'xRay': return 'This allows an x-ray tactic.';
+    case 'trappedPiece':
+      return m.piece ? `This allows the ${m.piece} to be trapped.` : 'This allows a piece to be trapped.';
+    case 'hangingPiece':
+      return m.piece ? `This leaves the ${m.piece} hanging.` : null;
+    default: return null;
+  }
+}
+
+function phraseMisses(m) {
+  switch (m.tag) {
+    case 'backRankMate': return 'This misses a back-rank checkmate.';
+    case 'smotheredMate': return 'This misses a smothered checkmate.';
+    case 'discoveredCheck': return 'This misses a discovered check.';
+    case 'discoveredAttack':
+      return m.target && m.target !== 'pawn'
+        ? `This misses an opportunity to win a ${m.target} through a discovered attack.`
+        : 'This misses an opportunity to win material through a discovered attack.';
+    case 'skewer':
+      return m.front && m.back
+        ? `This misses a skewer on the ${m.front} and ${m.back}.`
+        : 'This misses an opportunity to win material through a skewer.';
+    case 'fork':
+      return m.pairText
+        ? `This misses a fork on ${m.pairText}.`
+        : 'This misses an opportunity to win material through a fork.';
+    case 'deflection':
+      return m.deflected && m.target && m.target !== 'pawn'
+        ? `This misses an opportunity to deflect the ${m.deflected} defending the ${m.target}.`
+        : 'This misses an opportunity to deflect a key defender.';
+    case 'attraction':
+      return m.piece
+        ? `This misses an opportunity to lure the ${m.piece} onto a vulnerable square.`
+        : 'This misses an opportunity to lure a piece onto a vulnerable square.';
+    case 'capturingDefender':
+      return m.defender && m.target && m.target !== 'pawn'
+        ? `This misses an opportunity to remove the ${m.defender} defending the ${m.target}.`
+        : 'This misses an opportunity to remove a key defender.';
+    case 'intermezzo': return 'This misses a strong in-between move.';
+    case 'interference': return 'This misses an interference tactic.';
+    case 'xRay': return 'This misses an x-ray tactic.';
+    case 'trappedPiece':
+      return m.piece ? `This misses a chance to trap the ${m.piece}.` : 'This misses a chance to trap a piece.';
+    default: return null;
+  }
 }
 
 // ---------- Public API ----------
 
-/**
- * Run lichess-puzzler's PV motif detectors on an error move (`playedUci`) and its punishment (`replyPv`).
- * Returns an ordered array of verified tag names (highest-signal first).
- */
-export function cookPunishmentTags(fenBefore, playedUci, replyPv) {
+export function cookPunishmentTags(fenBefore, playedUci, replyPv, options = {}) {
   if (!fenBefore || !playedUci || !replyPv?.length) return [];
   const nodes = buildMainline(fenBefore, [playedUci, ...replyPv], 6);
   if (nodes.length < 2) return [];
   const pov = nodes[1].move.color;
-  return collectTags(nodes, pov);
+  return collectMotifs(nodes, pov, options).map((m) => m.tag);
 }
 
-/**
- * Run lichess-puzzler's PV motif detectors on a missed or played winning line (`pv` starting at `fenBefore`).
- * Inserts a synthetic no-op index 0 so `nodes[1], nodes[3], ...` are `pov`'s moves.
- */
 export function cookWinningTags(fenBefore, pv) {
   if (!fenBefore || !pv?.length) return [];
   const raw = buildMainline(fenBefore, pv, 5);
   if (!raw.length) return [];
   const pov = raw[0].move.color;
-  // Prepend a placeholder node 0 whose boardAfter is fenBefore (used only for index parity)
   const dummy = {
     beforeFen: fenBefore,
     afterFen: fenBefore,
@@ -456,76 +616,44 @@ export function cookWinningTags(fenBefore, pv) {
     boardBefore: raw[0].boardBefore,
     boardAfter: raw[0].boardBefore,
   };
-  return collectTags([dummy, ...raw], pov);
+  return collectMotifs([dummy, ...raw], pov).map((m) => m.tag);
 }
-
-function collectTags(nodes, pov) {
-  const tags = [];
-  if (detectBackRankMate(nodes, pov)) tags.push('backRankMate');
-  if (detectDiscoveredCheck(nodes)) tags.push('discoveredCheck');
-  else if (detectDiscoveredAttack(nodes)) tags.push('discoveredAttack');
-  if (detectSkewer(nodes)) tags.push('skewer');
-  if (detectFork(nodes, pov)) tags.push('fork');
-  if (detectDeflection(nodes)) tags.push('deflection');
-  if (detectAttraction(nodes, pov)) tags.push('attraction');
-  if (detectCapturingDefender(nodes)) tags.push('capturingDefender');
-  if (detectIntermezzo(nodes, pov)) tags.push('intermezzo');
-  if (detectInterference(nodes)) tags.push('interference');
-  if (detectXRay(nodes)) tags.push('xRay');
-  if (detectTrappedPiece(nodes)) tags.push('trappedPiece');
-  return tags;
-}
-
-const ALLOWS_TEXT = {
-  backRankMate: 'This allows a back-rank checkmate.',
-  discoveredCheck: 'This allows a discovered check.',
-  discoveredAttack: 'This allows the opponent to win material through an eventual discovered attack.',
-  skewer: 'This allows the opponent to win material through a skewer.',
-  fork: 'This allows the opponent to win material through a fork.',
-  deflection: 'This allows the opponent to deflect a key defender.',
-  attraction: 'This allows the opponent to lure a piece onto a vulnerable square.',
-  capturingDefender: 'This allows the opponent to remove a key defender.',
-  intermezzo: 'This allows a strong in-between move.',
-  interference: 'This allows an interference tactic.',
-  xRay: 'This allows an x-ray tactic.',
-  trappedPiece: 'This allows a piece to be trapped.',
-};
-
-const MISSES_TEXT = {
-  backRankMate: 'This misses a back-rank checkmate.',
-  discoveredCheck: 'This misses a discovered check.',
-  discoveredAttack: 'This misses an opportunity to win material through a discovered attack.',
-  skewer: 'This misses an opportunity to win material through a skewer.',
-  fork: 'This misses an opportunity to win material through a fork.',
-  deflection: 'This misses an opportunity to deflect a key defender.',
-  attraction: 'This misses an opportunity to lure a piece onto a vulnerable square.',
-  capturingDefender: 'This misses an opportunity to remove a key defender.',
-  intermezzo: 'This misses a strong in-between move.',
-  interference: 'This misses an interference tactic.',
-  xRay: 'This misses an x-ray tactic.',
-  trappedPiece: 'This misses a chance to trap a piece.',
-};
 
 /**
- * Explain a punishment line using cook.py motifs (only when a verified PV tactic is found).
- * Returns null if no motif fires (caller falls back normally).
+ * Explain a punishment line using cook.py motifs with concrete piece names.
+ * Returns `{ tag, text }` or `null`.
  */
-export function explainPuzzlerAllows(fenBefore, playedUci, replyPv) {
-  const tags = cookPunishmentTags(fenBefore, playedUci, replyPv);
-  for (const tag of tags) {
-    if (ALLOWS_TEXT[tag]) return { tag, text: ALLOWS_TEXT[tag] };
+export function explainPuzzlerAllows(fenBefore, playedUci, replyPv, { includeHanging = false } = {}) {
+  if (!fenBefore || !playedUci || !replyPv?.length) return null;
+  const nodes = buildMainline(fenBefore, [playedUci, ...replyPv], 6);
+  if (nodes.length < 2) return null;
+  const pov = nodes[1].move.color;
+  for (const m of collectMotifs(nodes, pov, { includeHanging })) {
+    const text = phraseAllows(m);
+    if (text) return { tag: m.tag, text };
   }
   return null;
 }
 
 /**
- * Explain a missed winning line using cook.py motifs.
- * Returns null if no motif fires (or if the played line had the same motif).
+ * Explain a missed winning line using cook.py motifs with concrete piece names.
+ * Returns `{ tag, text }` or `null`.
  */
 export function explainPuzzlerMisses(fenBefore, bestPv) {
-  const tags = cookWinningTags(fenBefore, bestPv);
-  for (const tag of tags) {
-    if (MISSES_TEXT[tag]) return { tag, text: MISSES_TEXT[tag] };
+  if (!fenBefore || !bestPv?.length) return null;
+  const raw = buildMainline(fenBefore, bestPv, 5);
+  if (!raw.length) return null;
+  const pov = raw[0].move.color;
+  const dummy = {
+    beforeFen: fenBefore,
+    afterFen: fenBefore,
+    move: { from: 'a1', to: 'a1', piece: 'p', color: pov === 'w' ? 'b' : 'w', captured: null },
+    boardBefore: raw[0].boardBefore,
+    boardAfter: raw[0].boardBefore,
+  };
+  for (const m of collectMotifs([dummy, ...raw], pov)) {
+    const text = phraseMisses(m);
+    if (text) return { tag: m.tag, text };
   }
   return null;
 }
