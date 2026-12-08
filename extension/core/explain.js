@@ -990,10 +990,10 @@ function winningAbsolutePin(chess, move) {
   return pin?.kind === 'pin' && pin.back === 'king' && pinWins(chess, pin) ? pin.front : null;
 }
 
-/** A quiet move can stop a direct mate by guarding the mating square. */
+/** A move can stop a direct mate by guarding the mating square. */
 function guardsAgainstImmediateMate(fen, uci) {
   const move = moveOnBoard(fen, uci);
-  if (!move || move.captured || /[+#]$/.test(move.san)) return false;
+  if (!move || /[+#]$/.test(move.san)) return false;
   const after = new Chess(move.after);
   const pass = move.before.split(' ');
   pass[1] = after.turn();
@@ -2424,6 +2424,41 @@ function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
   } catch { return ''; }
 }
 
+/** Identify a previously exposed pawn whose defense explains the engine's recommendation. */
+function defendThreatenedPawn(best, played, replyUci) {
+  if (!played || best.to === played.to || best.captured
+    || !'qbnr'.includes(best.piece) || /[+#]$/.test(best.san)) return '';
+  const before = new Chess(best.before);
+  if (before.inCheck()) return '';
+  const pass = best.before.split(' ');
+  pass[1] = new Chess(best.after).turn();
+  pass[3] = '-';
+  const opponent = new Chess(pass.join(' '));
+  const recommended = new Chess(best.after);
+  const actual = new Chess(played.after);
+  const replyAgainstBest = moveOnBoard(best.after, replyUci);
+  const replyAgainstPlayed = replyAgainstBest && moveOnBoard(played.after, replyUci);
+  for (const take of opponent.moves({ verbose: true })) {
+    if (take.captured !== 'p' || netCaptureValue(take) <= 0
+      || exchangeGain(recommended, take.to) > 0) continue;
+    const answered = moveOnBoard(best.after, take.lan);
+    const newDefense = recommended.attackers(take.to, best.color).includes(best.to)
+      || (answered && moveOnBoard(answered.after, best.to + take.to)?.captured);
+    const counterattack = answered && moveOnBoard(answered.after, best.to + take.from)?.captured;
+    if (!newDefense && !counterattack) continue;
+    if (exchangeGain(actual, take.to) > 0) {
+      return 'The better move was to defend a pawn that was under attack.';
+    }
+    if (newDefense && actual.attackers(take.to, played.color).includes(played.to) && replyAgainstPlayed
+      && new Chess(replyAgainstPlayed.after).attackers(take.to, take.color).includes(replyAgainstPlayed.to)
+      && exchangeGain(new Chess(replyAgainstBest.after), replyAgainstBest.to) > 0
+      && exchangeGain(new Chess(replyAgainstPlayed.after), replyAgainstPlayed.to) === 0) {
+      return 'This misses a better way to defend a pawn that was under attack.';
+    }
+  }
+  return '';
+}
+
 function opposingRookChallengesOpenFile(played, best, replyUci) {
   const reply = moveOnBoard(played.after, replyUci);
   if (reply?.piece !== 'r' || reply.captured || reply.from[0] === reply.to[0]) return false;
@@ -2729,7 +2764,7 @@ function explainBetterMoveAction({
       && pieceMobilityGain(fenBefore, uci, { safeOnly: true }) < 2) {
       return 'The best option was to move a bishop to a more active position.';
     }
-    return '';
+    return defendThreatenedPawn(m, played, replyUci);
   } catch { return ''; }
 }
 
@@ -3491,7 +3526,11 @@ export function explainMove({
     const pinnedWin = pinnedPawnWin(fenBefore, uci);
     if (pinnedWin) return pinnedWin;
     const freeGreat = detectFreeCapture(fenBefore, uci, { includePawns: true, allowTrade: false });
-    if (freeGreat) return `This captures a free ${freeGreat}.`;
+    if (freeGreat) {
+      const capture = `This captures a free ${freeGreat}.`;
+      return freeGreat === 'pawn' && guardsAgainstImmediateMate(fenBefore, uci)
+        ? capture + ' This prevents checkmate.' : capture;
+    }
     const saved = detectSavesPiece(fenBefore, uci);
     if (saved) return `This saves the ${saved}.`;
     const defended = detectDefendsPiece(fenBefore, uci);

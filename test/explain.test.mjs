@@ -2069,3 +2069,32 @@ test('a knight check can uncover a free pawn without attributing later material 
   }), /uncovers an attack/);
   assert.doesNotMatch(explainMove({ ...args, replyPv: args.replyPv.slice(0, 2) }), /wins material/);
 });
+
+test('a recommended move can defend an already threatened pawn outside the played reply', () => {
+  const args = {
+    label: 'inaccuracy', color: 'black', san: 'Nxb6', uci: 'd7b6',
+    fenBefore: '1r2k2r/1pqnp1bp/pNnpp1p1/8/2B1P3/2P1B3/P4PPP/1R1Q1RK1 b k - 3 16',
+    fenAfter: '1r2k2r/1pq1p1bp/pnnpp1p1/8/2B1P3/2P1B3/P4PPP/1R1Q1RK1 w k - 0 17',
+    bestUci: 'c6d8', bestPv: ['c6d8', 'b6d7'], replyUci: 'e3b6', replyPv: ['e3b6', 'c7c8'],
+    bestScore: { cp: -88 }, playedScore: { cp: -179 },
+  };
+  assert.equal(explainMove(args), 'The better move was to defend a pawn that was under attack.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('1pqnp1bp', '1pqnppbp'),
+    fenAfter: args.fenAfter.replace('1pq1p1bp', '1pq1ppbp'),
+  }), /defend a pawn that was under attack/);
+});
+
+test('a free pawn capture can also defend against mate on the next move', () => {
+  const args = {
+    label: 'great', color: 'black', san: 'Qxf4', uci: 'd2f4',
+    fenBefore: '2r4k/4Q2p/p2p2p1/3BP3/3b1P2/2p5/P2q2PP/1R5K b - - 0 32',
+    fenAfter: '2r4k/4Q2p/p2p2p1/3BP3/3b1q2/2p5/P5PP/1R5K w - - 0 33',
+    replyUci: 'e7b7',
+  };
+  assert.equal(explainMove(args), 'This captures a free pawn. This prevents checkmate.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('4Q2p', 'Q6p'),
+    fenAfter: args.fenAfter.replace('4Q2p', 'Q6p'),
+  }), /prevents checkmate/);
+});
