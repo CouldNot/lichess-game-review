@@ -1198,6 +1198,47 @@ function winningCheckContinuation(fen, uci, pv) {
   } catch { return null; }
 }
 
+/** A check can set up a discovered double attack whose moving piece wins the second target. */
+function winsThroughDelayedDiscovery(fen, pv) {
+  if (!pv?.[4]) return false;
+  const setup = moveOnBoard(fen, pv[0]);
+  if (!setup?.san.endsWith('+')) return false;
+  const response = moveOnBoard(setup.after, pv[1]);
+  const reveal = response && moveOnBoard(response.after, pv[2]);
+  if (!reveal) return false;
+  const discovery = detectedDiscovery(response.after, pv[2]);
+  if (discovery?.kind !== 'attack') return false;
+
+  const pass = reveal.after.split(' ');
+  pass[1] = reveal.color;
+  pass[3] = '-';
+  const threatFen = pass.join(' ');
+  const sliderCapture = moveOnBoard(threatFen, discovery.sliderSq + discovery.targetSq);
+  if (netCaptureValue(sliderCapture) <= 0) return false;
+  const targets = new Map(new Chess(threatFen).moves({ square: reveal.to, verbose: true })
+    .filter((move) => move.captured && move.captured !== 'p' && move.to !== discovery.targetSq
+      && netCaptureValue(move) > 0)
+    .map((move) => [move.to, move.captured]));
+  if (!targets.size) return false;
+
+  const chess = new Chess(reveal.after);
+  let balance = (VAL[setup.captured] ?? 0) + (VAL[reveal.captured] ?? 0) - (VAL[response.captured] ?? 0);
+  try {
+    for (const uci of pv.slice(3, MATERIAL.plies + 1)) {
+      const move = chess.move(toMoveObj(uci));
+      if (move.to === reveal.to) return false;
+      if (move.from === reveal.to) {
+        const gain = netCaptureValue(move);
+        return targets.get(move.to) === move.captured && gain > 0 && balance + gain > 0;
+      }
+      balance += (move.color === reveal.color ? 1 : -1) * (VAL[move.captured] ?? 0);
+      targets.delete(move.from);
+      targets.delete(move.to);
+    }
+  } catch {}
+  return false;
+}
+
 /** Resolve a pawn capture answered by a pawn capture on a different square. */
 function crossSquarePawnTrade(fen, pv) {
   if (!pv?.[0] || !pv[1] || pv[0].slice(2, 4) === pv[1].slice(2, 4)) return null;
@@ -1262,6 +1303,21 @@ function winningCaptureSequence(fen, uci, pv) {
   } catch { return null; }
 }
 
+/** Recognize a completed exchange of two minor pieces for a rook. */
+function tradesTwoActivePiecesForRook(fen, pv) {
+  if (!pv?.[3] || pv.slice(1, 4).some((uci) => uci.slice(2, 4) !== pv[0].slice(2, 4))) return false;
+  const start = moveOnBoard(fen, pv[0]);
+  if (!start || !'bn'.includes(start.piece) || !start.san.endsWith('+')
+    || (start.captured && start.captured !== 'p')) return false;
+  const takeMinor = moveOnBoard(start.after, pv[1]);
+  if (takeMinor?.piece !== 'r' || takeMinor.captured !== start.piece) return false;
+  const takeRook = moveOnBoard(takeMinor.after, pv[2]);
+  if (!takeRook || !'bn'.includes(takeRook.piece) || takeRook.captured !== 'r') return false;
+  const takeSecondMinor = moveOnBoard(takeRook.after, pv[3]);
+  return Boolean(takeSecondMinor?.captured === takeRook.piece
+    && exchangeGain(new Chess(takeSecondMinor.after), takeSecondMinor.to) === 0);
+}
+
 /** Describe a completed equal exchange rather than an incidental effect of its first capture. */
 function equalCaptureSequence(first, replyPv) {
   if (!first?.captured || first.promotion || replyPv?.[0]?.slice(2, 4) !== first.to) return '';
@@ -1280,6 +1336,49 @@ function equalCaptureSequence(first, replyPv) {
     return net === 0 && !chess.moves({ verbose: true }).some((move) => move.to === first.to && move.captured)
       ? pieceTrade : '';
   } catch { return ''; }
+}
+
+/** A forcing exchange can put off the retreat of a different attacked piece. */
+function tradeDelaysRetreat(first, replyPv) {
+  if (!replyPv?.[1] || first.piece !== first.captured || first.piece === 'p') return false;
+  const exchange = moveOnBoard(first.after, replyPv[0]);
+  if (!exchange?.captured || exchange.to !== first.to) return false;
+  const retreat = moveOnBoard(exchange.after, replyPv[1]);
+  if (!retreat || retreat.captured || retreat.from === first.to
+    || !detectSavesPiece(exchange.after, replyPv[1], { allowLosingCaptures: true })) return false;
+
+  const original = new Chess(first.before);
+  if (original.inCheck()) return false;
+  const turns = first.before.split(' ');
+  turns[1] = exchange.color;
+  turns[3] = '-';
+  const wasAttacked = new Chess(turns.join(' ')).moves({ verbose: true }).some((take) =>
+    take.to === retreat.from && take.captured === retreat.piece && netCaptureValue(take) > 0);
+  if (!wasAttacked) return false;
+
+  const after = first.after.split(' ');
+  after[1] = first.color;
+  after[3] = '-';
+  return new Chess(after.join(' ')).moves({ square: first.to, verbose: true }).some((take) =>
+    take.captured === 'q' && !original.attackers(take.to, first.color).includes(first.from)
+    && netCaptureValue(take) > 0);
+}
+
+/** A checking capture can uncover a pawn attack while the chosen continuation wins material elsewhere. */
+function checkingTradeUncoversPawn(first, replyPv) {
+  if (!first?.san.endsWith('+') || first.piece !== 'n' || !first.captured || !replyPv?.[3]) return false;
+  const recapture = moveOnBoard(first.after, replyPv[0]);
+  if (recapture?.to !== first.to || recapture.captured !== first.piece) return false;
+  const before = new Chess(first.before);
+  const after = new Chess(first.after);
+  const next = new Chess(recapture.after);
+  const revealed = next.moves({ verbose: true }).some((take) =>
+    take.captured === 'p' && RAYS[take.piece] && after.get(take.to)?.type === 'p'
+    && after.attackers(take.to, first.color).includes(take.from)
+    && !before.attackers(take.to, first.color).includes(take.from)
+    && netCaptureValue(take) > 0);
+  if (!revealed) return false;
+  return pvNetMaterialChange(first.before, [first.lan, ...replyPv], first.color)?.netDelta > 0;
 }
 
 function explainsPromotion(piece) {
@@ -3070,6 +3169,9 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
       if (crossSquarePawnTrade(fenBefore, [uci, ...replyPv]) === 'equal') return 'This is an equal trade.';
     }
+    if (replyUci && replyPv?.[0] === replyUci && checkingTradeUncoversPawn(m, replyPv)) {
+      return 'This uncovers an attack on a pawn. The continuation wins material.';
+    }
     if (m.captured && VAL[m.captured] === VAL[m.piece] && replyUci && replyPv?.[0] === replyUci) {
       const doubled = moveDoublesPawns(m, replyUci);
       if (doubled === 'isolated') return 'This forces the opponent to have isolated doubled pawns.';
@@ -3287,6 +3389,13 @@ export function explainMove({
 
   if (exposesQueen) return 'This gives away a free queen.';
 
+  if ((label === 'mistake' || label === 'miss' || label === 'inaccuracy')
+    && bestUci !== uci && bestPv?.[0] === bestUci && replyPv?.[0] === replyUci
+    && tradesTwoActivePiecesForRook(fenBefore, [uci, ...(replyPv ?? [])])
+    && !tradesTwoActivePiecesForRook(fenBefore, bestPv)) {
+    return 'This exchange gives up two active pieces for a single rook.';
+  }
+
   if (san?.startsWith('K') && !(replyScore?.mate > 0) && !(bestScore?.mate > 0)) {
     const queenLoss = queenLossAfterEvasion({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, bestScore, playedScore });
     if (queenLoss?.discoveredCheck) return 'This allows the opponent to win a queen through a discovered check.';
@@ -3343,8 +3452,17 @@ export function explainMove({
     const laterFork = replyPv?.length && winningForkSequence(fenBefore, [uci, ...replyPv]);
     if (laterFork) return explainForkWin(laterFork, 'This will win');
     if (replyPv?.[0]?.slice(2, 4) === uci?.slice(2, 4) && fenBefore && uci) {
-      const equalTrade = equalCaptureSequence(moveOnBoard(fenBefore, uci), replyPv);
-      if (equalTrade) return equalTrade;
+      const first = moveOnBoard(fenBefore, uci);
+      const equalTrade = equalCaptureSequence(first, replyPv);
+      if (equalTrade) {
+        if (tradeDelaysRetreat(first, replyPv)) {
+          return 'This delays answering the threat by creating an immediate threat first.';
+        }
+        if (checkingTradeUncoversPawn(first, replyPv)) {
+          return 'This uncovers an attack on a pawn. The continuation wins material.';
+        }
+        return equalTrade;
+      }
     }
     const pawnFork = pawnCaptureForkThreat(fenBefore, uci, replyUci, replyPv);
     if (pawnFork) return pawnFork;
@@ -3447,6 +3565,13 @@ export function explainMove({
       }
       const check = winningCheckContinuation(fenAfter, replyUci, replyPv);
       if (check) return explainAlso(`This permits the opponent to win material through a ${check.kind}.`);
+      if (replyPv?.[0] === replyUci && bestUci && bestUci !== uci && winsThroughDelayedDiscovery(fenAfter, replyPv)) {
+        const best = moveOnBoard(fenBefore, bestUci);
+        if (best && !winsThroughDelayedDiscovery(best.after, replyPv)
+          && !(bestPv?.[0] === bestUci && winsThroughDelayedDiscovery(best.after, bestPv.slice(1)))) {
+          return explainAlso('This allows the opponent to win material through an eventual discovered attack.');
+        }
+      }
       const fork = detectFork(fenAfter, replyUci);
       if (fork) return explainAlso(`This allows a fork on ${formatForkTargets(fork.pieces)}.`);
       const ps = detectPinOrSkewer(fenAfter, replyUci);
@@ -3542,6 +3667,7 @@ export function explainMove({
       if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return 'This allows a back-rank checkmate.';
       return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
     }
+
     const replyFork = replyPv?.[0] === replyUci && forkFollowedByCapture(fenAfter, replyPv);
     if (replyFork && bestUci && bestUci !== uci) {
       const best = moveOnBoard(fenBefore, bestUci);

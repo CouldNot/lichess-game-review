@@ -2009,3 +2009,63 @@ test('a quiet rook move prevents mate when the rook can now take on the mating s
     replyUci: 'h2h7', replyPv: ['h2h7'],
   }), /prevents checkmate/);
 });
+
+test('an exchange of two active pieces for a rook requires both minor pieces to be lost', () => {
+  const args = {
+    label: 'mistake', color: 'black', san: 'Bxf2+', uci: 'a7f2',
+    fenBefore: 'r2q1rk1/bbpp1ppp/p1n5/1p2p3/4P1n1/2PP1N2/PPBNRPPP/R1BQ2K1 b - - 7 11',
+    fenAfter: 'r2q1rk1/1bpp1ppp/p1n5/1p2p3/4P1n1/2PP1N2/PPBNRbPP/R1BQ2K1 w - - 0 12',
+    bestUci: 'd7d6', bestPv: ['d7d6', 'd2f1'],
+    replyUci: 'e2f2', replyPv: ['e2f2', 'g4f2', 'g1f2'],
+  };
+  assert.equal(explainMove(args), 'This exchange gives up two active pieces for a single rook.');
+  assert.equal(explainMove({ ...args, tacticalError: true }), explainMove(args));
+  const addDefense = (fen) => fen.replace('bpp1ppp/', '1pp1ppp/').replace('1p2p3/', '1pb1p3/');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: addDefense(args.fenBefore), fenAfter: addDefense(args.fenAfter),
+  }), /two active pieces/);
+  assert.doesNotMatch(explainMove({ ...args, replyPv: args.replyPv.slice(0, 2) }), /two active pieces/);
+});
+
+test('an eventual discovered double attack needs a newly uncovered threat and a verified payoff', () => {
+  const args = {
+    label: 'blunder', color: 'black', san: 'Ke8', uci: 'f7e8',
+    fenBefore: 'r1bq2nr/pppp1kpp/8/n1b1N3/4P3/2P5/PP1P1PPP/RNBQK2R b KQ - 0 6',
+    fenAfter: 'r1bqk1nr/pppp2pp/8/n1b1N3/4P3/2P5/PP1P1PPP/RNBQK2R w KQ - 1 7',
+    bestUci: 'f7f8', bestPv: ['f7f8', 'd2d4'],
+    replyUci: 'd1h5', replyPv: ['d1h5', 'g7g6', 'e5g6', 'g8f6', 'h5e5', 'c5e7', 'g6h8'],
+  };
+  assert.equal(explainMove(args), 'This allows the opponent to win material through an eventual discovered attack.');
+  const alreadyOpen = (fen) => fen.replace('n1b1N3/4P3', 'n1b5/4PN2');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: alreadyOpen(args.fenBefore), fenAfter: alreadyOpen(args.fenAfter),
+    replyPv: args.replyPv.map(uci => uci === 'e5g6' ? 'f4g6' : uci),
+  }), /eventual discovered attack/);
+  assert.doesNotMatch(explainMove({ ...args, replyPv: args.replyPv.slice(0, -1) }), /eventual discovered attack/);
+});
+
+test('an equal exchange can delay a retreat with a verified counterthreat', () => {
+  const args = {
+    label: 'great', color: 'black', san: 'Nxd4', uci: 'f5d4',
+    fenBefore: 'r3kb1r/pp3pp1/1q2p3/3pnnBp/3N3P/1NP5/PP2QPP1/2KR3R b kq - 1 15',
+    replyUci: 'b3d4', replyPv: ['b3d4', 'e5g4'],
+  };
+  assert.equal(explainMove(args), 'This delays answering the threat by creating an immediate threat first.');
+  assert.equal(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('PP2QPP1/2KR3R', 'PP3PP1/2KRQ2R'),
+  }), 'This is an equal trade.');
+});
+
+test('a knight check can uncover a free pawn without attributing later material to that pawn', () => {
+  const args = {
+    label: 'great', color: 'black', san: 'Nxb3+', uci: 'd4b3',
+    fenBefore: 'r3kb1r/pp3pp1/1q2p3/3pQ1Bp/3n3P/1NP5/PP3PP1/2KR3R b kq - 0 16',
+    replyUci: 'a2b3', replyPv: ['a2b3', 'f7f6', 'e5e2', 'f6g5', 'd1d5', 'f8e7'],
+  };
+  assert.equal(explainMove(args), 'This uncovers an attack on a pawn. The continuation wins material.');
+  assert.equal(explainMove({ ...args, label: 'best' }), explainMove(args));
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('1q2p3', 'q3p3'),
+  }), /uncovers an attack/);
+  assert.doesNotMatch(explainMove({ ...args, replyPv: args.replyPv.slice(0, 2) }), /wins material/);
+});
