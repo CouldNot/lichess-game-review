@@ -8,7 +8,7 @@ import { blocksAttackOn, explainMove } from './explain.js';
 import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
-import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL } from './config.js';
+import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL, MATE_VERIFICATION } from './config.js';
 
 /** Material balance in pawns from `color`'s point of view ('w' or 'b'). */
 export function materialBalance(fen, color) {
@@ -139,6 +139,48 @@ export function newSacrifice(fenBefore, fenAfter, move, capturedValue) {
   const chess = new Chess(fenAfter);
   const moved = exchangeGain(chess, move.to) - capturedValue;
   return moved >= after ? after : 0;
+}
+
+function canProbeMissedMate(p) {
+  if (p.book || p.terminal || p.legalMoves === 1 || !p.best?.uci || p.best.uci === p.uci) return false;
+  const best = p.best.score?.cp;
+  const played = p.played?.cp;
+  if (!Number.isFinite(best) || !Number.isFinite(played)
+    || best < MATE_VERIFICATION.minBestCp || played > MATE_VERIFICATION.maxPlayedCp
+    || best - played < MATE_VERIFICATION.minDropCp) return false;
+  try {
+    const chess = new Chess(p.fenBefore);
+    chess.move(p.best.uci);
+    return chess.inCheck();
+  } catch { return false; }
+}
+
+function lineEndsInMate(fen, line) {
+  if (!(line?.score?.mate > 0) || line.pv?.[0] !== line.uci) return false;
+  try {
+    const chess = new Chess(fen);
+    const attacker = chess.turn();
+    for (const move of line.pv) chess.move(move);
+    return chess.isCheckmate() && chess.turn() !== attacker;
+  } catch { return false; }
+}
+
+/** Recheck severe drops when a promising check might have hidden a forced mate. */
+export async function verifyMissedMates(input, evaluate) {
+  const candidates = input.filter(canProbeMissedMate);
+  if (!candidates.length) return input;
+  const fens = [...new Set(candidates.flatMap((ply) => [ply.fenBefore, ply.fenAfter]))];
+  const deeper = await evaluate(fens, () => {}, { nodes: MATE_VERIFICATION.nodes });
+  const confirmed = new Map();
+  for (const ply of candidates) {
+    const reply = deeper.get(ply.fenAfter)?.[0];
+    const mate = deeper.get(ply.fenBefore)?.find((line) => line.uci === ply.best.uci);
+    if (!Number.isFinite(reply?.score?.cp) || reply.score.cp < -MATE_VERIFICATION.maxPlayedCp
+      || !lineEndsInMate(ply.fenBefore, mate)) continue;
+    confirmed.set(ply, mate);
+  }
+  return confirmed.size ? input.map((ply) => confirmed.has(ply)
+    ? { ...ply, verifiedMissedMate: confirmed.get(ply) } : ply) : input;
 }
 
 /** Replay SAN moves; record what classification needs for each ply. */
@@ -274,7 +316,8 @@ export function labelPlies(input, params, { openingName = null } = {}) {
       label: p.label, san: p.san, uci: p.uci, color: p.color,
       keyMoment: keys[i], tacticalError: p.tacticalError,
       fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
-      bestUci: p.best, bestScore: input[i].best?.score ?? null, bestPv: input[i].best?.pv ?? null,
+      bestUci: p.best, bestScore: (input[i].verifiedMissedMate ?? input[i].best)?.score ?? null,
+      bestPv: (input[i].verifiedMissedMate ?? input[i].best)?.pv ?? null,
       playedScore: input[i].played ?? null,
       secondScore: input[i].second?.score ?? null,
       replyUci: p.reply, replyScore: input[i].replyScore ?? null, replyPv: input[i].replyPv ?? null,
@@ -301,7 +344,9 @@ export async function analyzeGame({ sans, book, evaluate, ratings = {}, openingN
   onProgress(0, fens.length);
   const evals = await evaluate(fens, (done) => onProgress(done, fens.length));
   const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: ratings[p.color] }));
-  const plies = labelPlies(input, undefined, { openingName });
+  // Keep the primary review if the supplemental search fails.
+  const checked = await verifyMissedMates(input, evaluate).catch(() => input);
+  const plies = labelPlies(checked, undefined, { openingName });
   const accuracy = gameAccuracy(plies);
   const summary = {};
   for (const color of ['white', 'black']) {

@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '85';
+export const CONFIG_VERSION = '86';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -22,6 +22,13 @@ export const EP = {
 export const BEST_TOLERANCE = 0;
 
 export const BOOK_MAX_PLY = 14;
+
+export const MATE_VERIFICATION = {
+  nodes: 500_000,
+  minBestCp: 1500,
+  maxPlayedCp: 800,
+  minDropCp: 600,
+};
 
 // chess.com: "a blunder must lose material or allow a forced checkmate"; otherwise it is a
 // Mistake (or a Miss, if it missed a chance). Material is read off the engine's best line,

@@ -13,7 +13,7 @@ const align = args.includes('--aligned');
 if (!file) throw new Error('Pass a JSONL file containing fenBefore, san, and the observed review');
 const root = path.resolve(directory);
 const load = (file) => import(pathToFileURL(path.join(root, file)));
-const { labelPlies, classificationInput, newSacrifice } = await load('extension/core/analyze.js');
+const { labelPlies, classificationInput, newSacrifice, verifyMissedMates } = await load('extension/core/analyze.js');
 const { CONFIG_VERSION, MATERIAL } = await load('extension/core/config.js');
 const { explainMove } = await load('extension/core/explain.js');
 
@@ -65,14 +65,14 @@ try {
     return { uci: branch.uci, score, pv: [branch.uci, ...(line?.pv ?? [])] };
   };
   for (const [i, position] of positions.entries()) {
-    const input = classificationInput([position], evals)[0];
+    const [input] = await verifyMissedMates(classificationInput([position], evals), engine.evaluate);
     const { bestSan, replySan, label, explanation, tacticalError } = labelPlies([input])[0];
     const { fenBefore, san, ...reference } = cases[i];
     const local = { version: CONFIG_VERSION, bestSan, replySan, label, explanation };
     const branch = branches[i];
     const output = { fenBefore, san, reference, local };
     if (branch && (branch.best || branch.reply)) {
-      const best = continuation(branch.best, input.best);
+      const best = continuation(branch.best, input.verifiedMissedMate ?? input.best);
       const reply = continuation(branch.reply, { uci: input.reply, score: input.replyScore, pv: input.replyPv });
       const alignedInput = { ...position, label: reference.label, keyMoment: true,
         tacticalError: Boolean(branch.reply) || (!branch.best && tacticalError),

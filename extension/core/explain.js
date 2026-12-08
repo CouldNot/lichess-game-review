@@ -1977,7 +1977,12 @@ function recommendedPieceOffer(fen, uci, bestUci, bestScore, playedScore) {
 /** Tier 1 missed-opportunity check on `bestUci` (aligned with the green arrow). */
 function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me }) {
   if (bestScore?.mate > 0) {
-    if (!(playedScore?.mate > 0)) return 'This misses forced checkmate.';
+    if (!(playedScore?.mate > 0)) {
+      const free = uci?.slice(2, 4) !== replyUci?.slice(2, 4)
+        && detectFreeCapture(fenAfter, replyUci, { allowTrade: false });
+      return free ? `This leaves a ${free} undefended. This misses an opportunity to deliver checkmate.`
+        : 'This misses forced checkmate.';
+    }
     return bestScore.mate < playedScore.mate ? 'A faster checkmate was available.' : '';
   }
   if (!bestUci) return '';

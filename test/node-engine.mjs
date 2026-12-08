@@ -34,13 +34,13 @@ export async function createNodePool(size, { flavor = 'lite-single', nodes, hash
     const r = e.waitFor(/^readyok/); e.send('isready'); await r;
   }));
   return {
-    async evaluate(fens, onDone = () => {}) {
+    async evaluate(fens, onDone = () => {}, { nodes: searchNodes = nodes } = {}) {
       const results = new Map();
       let next = 0, done = 0;
       await Promise.all(engines.map(async (e) => {
         while (next < fens.length) {
           const fen = fens[next++];
-          const [newGame, ...rest] = searchCommands(fen, nodes);
+          const [newGame, ...rest] = searchCommands(fen, searchNodes);
           e.send(newGame);
           const r = e.waitFor(/^readyok/); e.send('isready'); await r;
           const c = createCollector();

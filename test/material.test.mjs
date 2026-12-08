@@ -116,3 +116,42 @@ test('a pawn at risk after an equal piece exchange does not make the move a sacr
   const withoutRecapture = new Chess(fen.replace('/p1n1pn2/2p5/', '/ppn1pn2/8/')).move('Nd4');
   assert.equal(newSacrifice(withoutRecapture.before, withoutRecapture.after, withoutRecapture, 0), 3);
 });
+
+test('deeper verification can find a missed mate while the played line drops a rook', async () => {
+  const { labelPlies, verifyMissedMates } = await import('../extension/core/analyze.js');
+  const { MATE_VERIFICATION } = await import('../extension/core/config.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const fen = 'r6r/p1kB4/2p5/6pp/1Q6/2P2b2/PP3PPP/3R2K1 w - - 1 28';
+  const board = new Chess(fen);
+  const legalMoves = board.moves().length;
+  const move = board.move('Bf5');
+  const input = [{
+    ply: 55, color: 'white', san: move.san, uci: move.lan, to: move.to,
+    fenBefore: fen, fenAfter: move.after, legalMoves, captured: false, book: false,
+    best: { uci: 'b4d6', score: { cp: 2635 } }, played: { cp: 569 },
+    playedMaterial: -5, reply: 'f3d1', replyPv: ['f3d1', 'b4a5'],
+  }];
+  const proof = new Chess(fen);
+  const pv = ['Qd6+', 'Kb7', 'gxf3', 'Rac8', 'Bxc8+', 'Rxc8', 'Qb4+', 'Ka6',
+    'Rd7', 'Rd8', 'Qb7+', 'Ka5', 'b4+', 'Ka4', 'Qa6#'].map((san) => proof.move(san).lan);
+  const deeper = new Map([
+    [fen, [{ uci: 'b4d6', score: { mate: 8 }, pv }]],
+    [move.after, [{ uci: 'f3d1', score: { cp: -589 } }]],
+  ]);
+  const evaluate = async (fens, onDone, options) => {
+    assert.deepEqual(fens, [fen, move.after]);
+    assert.equal(options.nodes, MATE_VERIFICATION.nodes);
+    return deeper;
+  };
+  const [review] = labelPlies(await verifyMissedMates(input, evaluate));
+  assert.equal(review.label, 'miss');
+  assert.equal(review.bestSan, 'Qd6+');
+  assert.equal(review.explanation,
+    'This leaves a rook undefended. This misses an opportunity to deliver checkmate.');
+
+  deeper.set(move.after, [{ uci: 'f3d1', score: { mate: -8 } }]);
+  assert.equal(await verifyMissedMates(input, evaluate), input);
+  deeper.set(move.after, [{ uci: 'f3d1', score: { cp: -589 } }]);
+  deeper.set(fen, [{ uci: 'b4d6', score: { mate: 8 }, pv: pv.slice(0, 3) }]);
+  assert.equal(await verifyMissedMates(input, evaluate), input);
+});

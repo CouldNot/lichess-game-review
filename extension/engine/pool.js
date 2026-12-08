@@ -26,8 +26,8 @@ class EngineWorker {
     for (const c of setupCommands()) this.send(c);
     const ready = this.waitFor(/^readyok/); this.send('isready'); await ready;
   }
-  async search(fen) {
-    const [newGame, ...rest] = searchCommands(fen);
+  async search(fen, nodes) {
+    const [newGame, ...rest] = searchCommands(fen, nodes);
     this.send(newGame);
     const ready = this.waitFor(/^readyok/); this.send('isready'); await ready;
     const c = createCollector();
@@ -56,14 +56,14 @@ export class EnginePool {
     return this.ready;
   }
 
-  async evaluate(fens, onDone = () => {}) {
+  async evaluate(fens, onDone = () => {}, { nodes } = {}) {
     await this.warm();
     const results = new Map();
     let next = 0, done = 0;
     await Promise.all(this.workers.map(async (w) => {
       while (next < fens.length) {
         const fen = fens[next++];
-        results.set(fen, await w.search(fen));
+        results.set(fen, await w.search(fen, nodes));
         onDone(++done);
       }
     }));

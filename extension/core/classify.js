@@ -17,6 +17,7 @@ function bucketOf(ep, b) {
  *   played?: object,  // score of the played move, mover's POV
  *   playedMaterial?: number,  // mover's material change (pawns) after the played move + best reply line
  *   sacrifice?: number,       // material the move newly leaves en prise (static exchange), pawns
+ *   verifiedMissedMate?: object,  // stronger search confirmed the shallow recommendation mates
  *   rating?: number,          // the mover's rating (chess.com scale); refRating if unknown
  * }>} plies
  * @param {typeof CLASSIFY} [P] thresholds (defaults from config.js; the calibration harness passes others)
@@ -79,7 +80,7 @@ export function classifyPlies(plies, P = CLASSIFY) {
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.
-    const brilliant = loss <= BRILLIANT.maxLoss
+    const brilliant = !p.verifiedMissedMate && loss <= BRILLIANT.maxLoss
       && (isTop || gap >= (BRILLIANT.nonTopMinGap ?? 0))
       && !(BRILLIANT.noKingMoves && /^K/.test(p.san ?? ''))  // castling still counts
       && (p.sacrifice ?? 0) >= BRILLIANT.minSacrifice
@@ -106,6 +107,10 @@ export function classifyPlies(plies, P = CLASSIFY) {
     const allowsMate = !isTop && 'mate' in p.played && p.played.mate < 0;
     const losesMaterial = playedMaterial <= -P.blunderLoss;
     const concrete = allowsMate || losesMaterial;
+
+    if (p.verifiedMissedMate && !allowsMate && !(label === 'blunder' && concrete)) {
+      return out.push({ label: 'miss', loss, gap });
+    }
 
     // Miss (chess.com): failing to capitalize on an opponent's error when the best move
     // at least equalized (epBest >= bucket.equal), or missing a forced checkmate. A Blunder
