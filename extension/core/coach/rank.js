@@ -12,7 +12,7 @@ const RELEVANCE = {
   intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
   shatters_king_shield: 120, weakens_king_shield: 78, opens_king_line: 82,
   castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76, breaches_king_shelter: 116,
-  clean_recapture: 56, equal_trade: 45, changes_capturer: 58, exchange_pawn: 84,
+  clean_recapture: 56, equal_trade: 45, offers_trade: 54, changes_capturer: 58, exchange_pawn: 84,
   saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, adds_attacker: 72, challenges_piece: 51, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
   pawn_offer_with_attack: 66,
   creates_passer: 65, advances_passer: 51, blockades_passer: 62,
@@ -72,6 +72,7 @@ function score(fact, args, preference, events, facts) {
   const genericPenalty = explainedPayoff ? 15
     : fact.id === 'material_gain' && !fact.meta.terms && !fact.meta.namedGain ? 13 : 0;
   const pawnDefense = ['saves_piece', 'defends_piece', 'blocks_attack'].includes(fact.id) && fact.meta.target === 'pawn' ? -12 : 0;
+  const pawnAttack = fact.id === 'attacks_piece' && fact.meta.target === 'pawn' ? -13 : 0;
   const pressure = fact.id === 'opens_king_line' && fact.meta.checks ? 6 : 0;
   const evasion = fact.id === 'check_evasion' && args.label === 'forced' ? 15 : 0;
   const concession = fact.branch === 'played' && ERROR_LABELS.has(args.label) && fact.domain === 'king_safety'
@@ -88,7 +89,7 @@ function score(fact, args, preference, events, facts) {
   const overshadowed = events.get(fact.branch)?.some((event) => event.ply < payoffDepth(fact) && event.magnitude > material);
   const weight = overshadowed ? decay * 0.25 : decay;
   return Math.round(((RELEVANCE[fact.id] ?? 0) * fact.confidence
-    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pressure + evasion + concession + forced + witnessedDetail
+    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pawnAttack + pressure + evasion + concession + forced + witnessedDetail
     - isolatedCheck - (forcingLead ? 24 : 0) + exchangeDetail
     + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
     + Math.min(5, fact.pieces.length * 2)) * weight);
@@ -96,6 +97,9 @@ function score(fact, args, preference, events, facts) {
 
 function complements(a, b) {
   if (!a || a === b) return false;
+  if (a.id === 'check_evasion') {
+    return b.id === 'offers_trade' && b.meta.checker && a.branch === b.branch && a.plyDepth === b.plyDepth;
+  }
   if (a.id === 'opening') {
     return ['develops_piece', 'center_control', 'pawn_break', 'pawn_chain', 'castles', 'free_capture', 'check_evasion'].includes(b.id);
   }
@@ -147,7 +151,9 @@ export function rankFacts(facts, args) {
     (candidate.id === 'ignored_hanging_threat' && candidate.materialDelta >= 3 && complements(candidate, highest))
     || (preference.allows > 12 && candidate.branch === 'allows'
       && (candidate.materialDelta >= 2 || candidate.domain === 'mate') && highest.domain !== 'mate'));
-  const primary = ignored || highest || null;
+  const evasion = candidates.find((fact) => fact.id === 'check_evasion' && fact.branch === 'played' && fact.plyDepth === 0);
+  const decisive = highest && (highest.domain === 'mate' || magnitude(highest) >= 2);
+  const primary = (!decisive && evasion) || ignored || highest || null;
   const secondary = candidates.find((candidate) => complements(primary, candidate)) ?? null;
   return { primary, secondary, candidates };
 }

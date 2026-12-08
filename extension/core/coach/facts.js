@@ -494,18 +494,39 @@ function pawnTarget(targetSquare) {
     region: index === 3 || index === 4 ? 'central' : index < 3 ? 'queenside' : 'kingside' };
 }
 
+function blocksChecker(node, square) {
+  const { before, move, victim } = node;
+  return !victim && move.piece !== 'k' && before.inCheck()
+    && before.attackers(king(before, move.color), other(move.color)).includes(square);
+}
+
 function attackRelationship(node, target) {
   const { before, after, move } = node;
   const { color, from, to, piece } = move;
   const previous = before.attackers(target.square, color);
   const current = after.attackers(target.square, color);
   if (!current.includes(to) || previous.includes(from)) return null;
-  const defended = after.isAttacked(target.square, target.color);
+  const defenders = after.attackers(target.square, target.color).length;
+  const checker = blocksChecker(node, target.square);
+  const equal = VALUES[piece] === VALUES[target.type];
+  const evidence = { target: NAMES[target.type], targetId: target.square, targetSquare: target.square,
+    beforeCount: previous.length, count: current.length, defenders, checker };
+  if (checker) {
+    const accepts = equal && legalMove(new Chess(after.fen()), target.square + to);
+    if (accepts?.captured === piece && exchangeGain(new Chess(accepts.after), to) >= VALUES[target.type]) {
+      return { id: 'offers_trade', meta: { ...evidence, acceptance: accepts.lan } };
+    }
+    return null;
+  }
+  const probe = asTurn(after, color);
+  const takes = legalMove(probe, to + target.square);
+  if (!takes?.captured) return null;
+  const gain = VALUES[target.type] - exchangeGain(probe, target.square);
   const adds = current.length > previous.length && previous.some((sq) => current.includes(sq));
-  const id = adds ? 'adds_attacker' : piece === target.type && defended ? 'challenges_piece' : 'attacks_piece';
-  if (id === 'attacks_piece' && canCapture(after, target.square) <= canCapture(before, target.square)) return null;
-  return { id, meta: { target: NAMES[target.type], targetId: target.square, targetSquare: target.square,
-    beforeCount: previous.length, count: current.length, defended } };
+  if (adds && (gain > 0 || current.length > defenders)) return { id: 'adds_attacker', meta: evidence };
+  if (equal && defenders) return { id: 'challenges_piece', meta: evidence };
+  if (gain <= 0 || gain <= canCapture(before, target.square)) return null;
+  return { id: 'attacks_piece', meta: evidence };
 }
 
 function shieldFacts(nodes, add) {
@@ -739,11 +760,14 @@ function compareQuietMoves(played, best, add) {
 
   if (!move.captured && !after.inCheck() && !canCapture(after, to)) {
     // Distinguish a genuine new threat of profitable capture from simple geometric contact.
-    const targets = betterBoard.filter((cell) => cell.color === enemy && cell.type !== 'k' && cell.type !== 'p');
+    const targets = betterBoard.filter((cell) => cell.color === enemy && cell.type !== 'k'
+      && (cell.type !== 'p' || piece !== 'p'));
     for (const target of targets) {
       const attack = attackRelationship(better, target);
       if (!attack || actual.after.attackers(target.square, color).length >= attack.meta.count) continue;
-      place(attack.id, attack.meta, [from, to, target.square], [name, NAMES[target.type]]);
+      if (attack.id === 'offers_trade') {
+        add(attack.id, 'trade', better, [name, NAMES[target.type]], [from, to, target.square], { ...attack.meta, piece: name });
+      } else place(attack.id, attack.meta, [from, to, target.square], [name, NAMES[target.type]]);
     }
   }
 }
@@ -821,7 +845,7 @@ function positionalFacts(nodes, ply, add) {
   }
   if (safe && !move.captured && !after.inCheck()) {
     const pressure = detectAddedPressure(before.fen(), node.uci);
-    if (pressure) {
+    if (pressure && !blocksChecker(node, pressure.targetSq)) {
       const atRisk = canCapture(after, pressure.targetSq);
       const targetSquare = pressure.targetSq;
       const beforeCount = before.attackers(targetSquare, color).length;
@@ -831,20 +855,20 @@ function positionalFacts(nodes, ply, add) {
       if (pressure.pinned && atRisk > 0) {
         ready('pressure_on_pin', evidence,
           [from, to, pressure.targetSq], [name, pressure.piece]);
-      } else if (atRisk > canCapture(before, pressure.targetSq)
-        || pressure.piece === 'pawn' && (atRisk > 0 || reply?.move.from === pressure.targetSq)) {
+      } else if (atRisk > 0 && atRisk > canCapture(before, pressure.targetSq)) {
         ready('builds_pressure', evidence,
           [from, to, pressure.targetSq], [name, pressure.piece], 0.9);
       }
     }
   }
+  const pawnOffer = !safe && piece === 'p' && !move.captured && !move.promotion && reply?.victimId === mover
+    && exchangeAfter(reply) === 0 && tempoAttack(reply.after.fen(), nodes[2]?.uci, nodes[3]?.uci)?.square === reply.move.to;
   for (const p of oldTargets.values()) {
-    if (p.type === 'p' || p.type === 'k' || p.square === node.victim) continue;
+    if (p.type === 'k' || p.square === node.victim || p.type === 'p' && piece === 'p') continue;
     if (!safe) {
       // A pawn can create an immediate threat even when the reply accepts the offer.
-      if (piece === 'p' && !move.captured && !move.promotion && reply?.victimId === mover
-        && after.attackers(p.square, color).includes(to) && !before.attackers(p.square, color).includes(from)
-        && exchangeAfter(reply) === 0 && canCapture(after, p.square) > canCapture(before, p.square)) {
+      const threat = pawnOffer && attackRelationship(node, p);
+      if (threat && ['attacks_piece', 'adds_attacker'].includes(threat.id)) {
         add('pawn_offer_with_attack', 'tactic', node, ['pawn', NAMES[p.type]], [from, to, p.square],
           { target: NAMES[p.type], targetId: p.square });
       }
@@ -853,7 +877,9 @@ function positionalFacts(nodes, ply, add) {
     const attack = attackRelationship(node, p);
     if (attack) {
       const kicks = piece === 'p' && reply?.mover === p.square && !reply.move.captured;
-      ready(kicks && attack.id === 'attacks_piece' ? 'kicks_piece' : attack.id, attack.meta,
+      if (attack.id === 'offers_trade') {
+        add(attack.id, 'trade', node, [name, NAMES[p.type]], [from, to, p.square], { ...attack.meta, piece: name });
+      } else ready(kicks && attack.id === 'attacks_piece' ? 'kicks_piece' : attack.id, attack.meta,
         [from, to, p.square], [name, NAMES[p.type]]);
     }
   }
@@ -876,9 +902,11 @@ function positionalFacts(nodes, ply, add) {
     if (destination !== to && !after.attackers(destination, color).includes(to)
       && !cutsAttack && !neighbors.has(p.square) && !move.captured) continue;
     const risk = canCapture(before, p.square);
-    if (risk > 0 && canCapture(after, destination) === 0) {
+    if (risk > 0 && canCapture(after, destination) === 0
+      && (reply?.victimId !== mover || exchangeAfter(reply) > 0 || !canCapture(reply.after, destination))) {
       const id = destination === to ? 'saves_piece' : cutsAttack && !move.captured ? 'blocks_attack' : 'defends_piece';
-      ready(id, { target: NAMES[p.type], targetId: p.square, risk, positionSquares: [destination] }, [from, to, p.square], [NAMES[p.type]]);
+      ready(id, { target: NAMES[p.type], targetId: p.square, risk, positionSquares: [destination] },
+        [from, to, p.square], [NAMES[p.type]]);
     }
   }
 }

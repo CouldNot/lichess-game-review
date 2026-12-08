@@ -447,3 +447,48 @@ test('tempo follow-up copy names the piece that acts later', () => {
   assert.equal(renderCoach({ primary }, {}), 'The knight can then attack the queen with tempo.');
   assert.match(renderCoach({ primary: { ...primary, branch: 'allows' } }, {}), /opponent’s knight can then attack/);
 });
+
+test('Qg1 blocks the check and offers a verified queen trade', () => {
+  const { text, primary, secondary, candidates } = explainMoveDebug({
+    label: 'best', ply: 71, uci: 'g2g1',
+    fenBefore: '8/pp4p1/2p2k2/8/P4b1R/7P/1P4Q1/3q3K w - - 2 36',
+    replyPv: ['d1d5', 'g1g2', 'g7g5', 'g2d5', 'c6d5'],
+  });
+  assert.equal(primary.id, 'check_evasion');
+  assert.equal(secondary.id, 'offers_trade');
+  assert.equal(text, 'This blocks the check and offers a queen trade.');
+  assert.ok(!candidates.some((fact) => fact.id === 'attacks_piece' && fact.meta.targetId === 'd1'));
+});
+
+test('defended queens and rooks face a trade or challenge', () => {
+  for (const [piece, name] of [['q', 'queen'], ['r', 'rook']]) {
+    const { candidates } = explainMoveDebug({
+      label: 'best', ply: 31, uci: 'b4d4',
+      fenBefore: `4k3/3${piece}4/8/8/1${piece.toUpperCase()}6/2P5/8/6K1 w - - 0 16`,
+    });
+    const confrontation = candidates.find((fact) => fact.meta.target === name && fact.meta.targetId === 'd7');
+    assert.ok(['offers_trade', 'challenges_piece'].includes(confrontation?.id));
+    assert.match(renderCoach({ primary: confrontation }, {}), new RegExp(`trade|challenge.*${name}`));
+    assert.ok(!candidates.some((fact) => fact.id === 'attacks_piece' && fact.meta.targetId === 'd7'));
+  }
+});
+
+test('a queen has no credible attack on a defended pawn, and can threaten an undefended pawn', () => {
+  const run = (kingSquare) => {
+    const fen = kingSquare === 'e8' ? '4k3/3p4/8/Q7/8/8/8/6K1 w - - 0 16' : '7k/3p4/8/Q7/8/8/8/6K1 w - - 0 16';
+    return explainMoveDebug({ label: 'best', ply: 31, uci: 'a5b5', fenBefore: fen }).candidates;
+  };
+  assert.ok(!run('e8').some((fact) => fact.id === 'attacks_piece' && fact.meta.targetId === 'd7'));
+  assert.ok(run('h8').some((fact) => fact.id === 'attacks_piece' && fact.meta.targetId === 'd7'));
+});
+
+test('defense and retreat credit require a profitable capture in the starting position', () => {
+  const facts = (uci, alreadyDefended = false) => explainMoveDebug({
+    label: 'best', ply: 31, uci,
+    fenBefore: `6k1/8/2b5/8/4N3/${alreadyDefended ? '3P4' : '8'}/R7/6K1 w - - 0 16`,
+  }).candidates;
+  assert.ok(facts('a2e2').some((fact) => fact.id === 'defends_piece' && fact.meta.targetId === 'e4'));
+  assert.ok(facts('e4f2').some((fact) => fact.id === 'saves_piece' && fact.meta.targetId === 'e4'));
+  assert.ok(!facts('a2e2', true).some((fact) => fact.id === 'defends_piece' && fact.meta.targetId === 'e4'));
+  assert.ok(!facts('e4f2', true).some((fact) => fact.id === 'saves_piece' && fact.meta.targetId === 'e4'));
+});

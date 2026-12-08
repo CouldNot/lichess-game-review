@@ -301,6 +301,26 @@ function fenForSide(board, color) {
   return fen.join(' ');
 }
 
+function checkersOn(node) {
+  const { before, move } = node;
+  if (!before.inCheck()) return [];
+  const kingSquare = before.findPiece({ type: 'k', color: move.color })[0];
+  return before.attackers(kingSquare, move.color === 'w' ? 'b' : 'w');
+}
+
+function attackEvidence(node, square) {
+  const { move, before, after } = node;
+  const target = after.get(square);
+  if (!target || target.color === move.color) return null;
+  const prior = before.attackers(square, move.color);
+  const current = after.attackers(square, move.color);
+  const defenders = after.attackers(square, target.color).length;
+  const block = move.piece !== 'k' && !move.captured && checkersOn(node).includes(square);
+  const capture = applyUci(fenForSide(after, move.color), move.to + square);
+  return { target, prior, current, defenders, block, capture,
+    gain: capture?.move.captured ? PIECE_VAL[target.type] - exchangeGain(capture.after, square) : 0 };
+}
+
 function hasRootCause(line, fact) {
   const { id, plyDepth: ply, meta: { rootCause: cause, setupPly } } = fact;
   const [root] = line;
@@ -360,6 +380,22 @@ function auditCoachFacts(args, debug, push) {
   const root = lines.played[0];
   const primary = debug.primary;
   const immediate = debug.candidates.some((fact) => fact.branch === 'played' && fact.plyDepth === 0);
+  const plainAttack = debug.text.match(new RegExp(`^This attacks the (?:opposing )?${PIECE_RE}\\b`, 'i'));
+  if (root && plainAttack) {
+    const named = NAME_PIECE[plainAttack[1].toLowerCase()];
+    const targets = directTargetsFrom(root.after, root.move.to, root.move.color).filter((target) => target.type === named);
+    const square = primary?.meta.targetSquare ?? primary?.meta.targetId;
+    const evidence = targets.filter((target) => !square || target.square === square)
+      .map((target) => attackEvidence(root, target.square)).filter(Boolean);
+    if (evidence.some((claim) => claim.block)) push('CHECK_BLOCK_AS_ATTACK', 'the move interposes on the named checker’s ray');
+    if (evidence.some((claim) => claim.defenders && root.move.piece === named)) {
+      push('DEFENDED_EQUAL_ATTACK', 'a defended same-piece confrontation is presented as an attack');
+    }
+    if (evidence.some((claim) => claim.defenders && claim.current.length === 1
+      && PIECE_VAL[root.move.piece] > PIECE_VAL[named] && claim.gain <= 0)) {
+      push('TOOTHLESS_ATTACK', 'the named defended target cannot be won by the sole attacker');
+    }
+  }
   if (positive && root && immediate && primary?.branch === 'played' && primary.plyDepth >= 2) {
     const attack = debug.text.split('.')[0].match(new RegExp(`\\battack(?:s|ing)? the (?:opposing )?${PIECE_RE}\\b`, 'i'));
     if (attack && !directTargetsFrom(root.after, root.move.to, root.move.color)
@@ -549,17 +585,49 @@ function auditCoachFacts(args, debug, push) {
         fail('pressure count or transition is missing from the board');
       }
     }
-    if (['attacks_piece', 'adds_attacker', 'challenges_piece'].includes(id)) {
-      const { from, to, color, piece } = node.move;
-      const target = node.after.get(meta.targetSquare);
-      const previous = node.before.attackers(meta.targetSquare, color);
-      const current = node.after.attackers(meta.targetSquare, color);
-      const defended = target && node.after.isAttacked(meta.targetSquare, target.color);
-      const adds = current.length > previous.length && previous.some((square) => current.includes(square));
-      const expected = adds ? 'adds_attacker' : target?.type === piece && defended ? 'challenges_piece' : 'attacks_piece';
-      if (!target || target.color === color || PIECE_NAME[target.type] !== meta.target || id !== expected
-        || previous.includes(from) || !current.includes(to) || previous.length !== meta.beforeCount
-        || current.length !== meta.count || defended !== meta.defended) fail('attack relationship has no board witness');
+    if (['attacks_piece', 'adds_attacker', 'challenges_piece', 'offers_trade', 'kicks_piece'].includes(id)) {
+      const query = attackEvidence(node, meta.targetSquare);
+      const { from, to, piece, color } = node.move;
+      if (!query || PIECE_NAME[query.target.type] !== meta.target || query.prior.includes(from)
+        || !query.current.includes(to) || query.prior.length !== meta.beforeCount
+        || query.current.length !== meta.count || query.defenders !== meta.defenders
+        || query.block !== meta.checker || exchangeGain(node.after, to) > 0) {
+        fail('attack relationship has no safe and newly attacking piece');
+      } else {
+        const equal = PIECE_VAL[piece] === PIECE_VAL[query.target.type];
+        const adds = query.current.length > query.prior.length && query.prior.some((sq) => query.current.includes(sq))
+          && (query.gain > 0 || query.current.length > query.defenders);
+        if (id === 'offers_trade') {
+          const acceptance = applyUci(node.fenAfter, meta.acceptance);
+          if (!query.block || !equal || acceptance?.move.from !== meta.targetSquare || moveVictim(acceptance?.move) !== to
+            || exchangeGain(acceptance.after, to) < PIECE_VAL[query.target.type]) fail('equal trade cannot be accepted and recaptured');
+        } else if (query.block || !query.capture?.move.captured
+          || (id === 'adds_attacker' ? !adds : id === 'challenges_piece' ? adds || !equal || !query.defenders
+            : adds || equal && query.defenders || query.gain <= 0
+            || query.gain <= exchangeGain(new Chess(fenForSide(node.before, color)), meta.targetSquare))) {
+          fail('the threat is not credible in context');
+        }
+      }
+    }
+    if (id === 'check_evasion') {
+      const checkers = checkersOn(node);
+      const method = checkers.includes(moveVictim(node.move)) ? 'capture' : node.move.piece === 'k' ? 'evade' : 'block';
+      if (!checkers.length || meta.method !== method) fail('check evasion has no matching legal witness');
+    }
+    if (['defends_piece', 'blocks_attack', 'saves_piece'].includes(id)) {
+      const { from, to, color } = node.move;
+      const attacker = color === 'w' ? 'b' : 'w';
+      const origin = meta.targetId;
+      const destination = id === 'saves_piece' ? to : origin;
+      const prior = new Chess(fenForSide(node.before, attacker));
+      if (node.before.get(origin)?.color !== color || (id === 'saves_piece') !== (origin === from)
+        || exchangeGain(prior, origin) <= 0 || exchangeGain(prior, origin) !== meta.risk
+        || exchangeGain(node.after, destination) !== 0
+        || (moveVictim(reply?.move) === to
+          && exchangeGain(reply.after, reply.move.to) === 0
+          && exchangeGain(new Chess(fenForSide(reply.after, attacker)), destination) > 0)) {
+        fail('the move does not remove a profitable threat to the claimed piece');
+      }
     }
     if (id === 'pawn_offer_with_attack') {
       const { from, to, color, piece } = node.move;

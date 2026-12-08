@@ -12,6 +12,9 @@ function action(branch, verb, thirdPerson) {
   return `This ${thirdPerson}`;
 }
 
+const tradeOffer = ({ piece, target }) => piece === target
+  ? `a ${piece} trade` : `to trade a ${piece} for a ${target}`;
+
 function tactic(fact, verb, thirdPerson) {
   if (fact.branch === 'allows') return `This allows the opponent to ${verb}`;
   if (fact.branch === 'misses') return `This misses a chance to ${verb}`;
@@ -181,6 +184,7 @@ function describe(fact) {
   switch (id) {
     case 'pawn_offer_with_attack': return action(branch,
       `attack the ${target} by offering a pawn`, `attacks the ${target} and offers the pawn`);
+    case 'offers_trade': return action(branch, `offer ${tradeOffer(meta)}`, `offers ${tradeOffer(meta)}`);
     case 'prevents_material_loss': {
       if (meta.action === 'saves_piece') return `This moves the threatened ${target} to safety`;
       if (meta.action === 'blocks_attack') return `This cuts off the attack on the ${target}`;
@@ -317,6 +321,7 @@ export function renderCoach({ primary, secondary }, args) {
   const first = describe(primary);
   if (!first) return fallback(args);
   if (!secondary) return `${first}.`;
+  if (primary.id === 'check_evasion' && secondary.id === 'offers_trade') return `${first} and offers ${tradeOffer(secondary.meta)}.`;
   if (secondary.id === 'forcing_checks') {
     if (primary.id === 'breaches_king_shelter' && secondary.meta.checks?.[1]) {
       return `${first}. A ${secondary.meta.checks[1].piece} check can follow.`;

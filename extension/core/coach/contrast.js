@@ -78,7 +78,7 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         }
         if (!error && ['isolated_pawn', 'doubled_pawns', 'backward_pawn', 'passive_retreat'].includes(fact.id)) return false;
         if (error) {
-          return fact.plyDepth === 0 && ['passive_retreat', 'doubled_pawns', 'isolated_pawn', 'backward_pawn'].includes(fact.id)
+          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat', 'doubled_pawns', 'isolated_pawn', 'backward_pawn'].includes(fact.id)
             && !missed.some((candidate) => shared(fact, candidate));
         }
         return true;
