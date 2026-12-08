@@ -159,7 +159,7 @@ function isSquareDefendedBy(board, sq, sideColor) {
 
 /**
  * Detect if playing `uci` on `fen` creates a fork:
- * - >= 2 genuinely threatened non-pawn targets (king, strictly higher value than forker, or undefended), OR
+ * - >= 2 genuinely threatened non-pawn targets (king, greater value than the forker, or a profitable capture), OR
  * - 1 genuinely threatened non-king piece + 1 undefended enemy pawn.
  * Rejects moves where the forking piece immediately hangs, or where a target is a defended lower/equal piece.
  */
@@ -178,14 +178,14 @@ function detectForkTargets(fen, uci) {
     const capMoves = probe.moves({ square: m.to, verbose: true })
       .filter((x) => x.captured && x.captured !== 'k');
     // A non-pawn piece is only a genuine fork target if it is strictly higher value than the forker
-    // OR undefended (and not an equal-value piece that can simply trade by capturing on `m.to`).
+    // or the forking piece can take it profitably (excluding a mutual equal-value capture).
     const nonPawns = capMoves
       .filter((x) => {
         if (x.captured === 'p') return false;
         if (VAL[x.captured] === VAL[m.piece] && oppMoves.some((om) => om.from === x.to && om.to === m.to)) {
           return false;
         }
-        return VAL[x.captured] > VAL[m.piece] || isUndefendedCapture(probe, x);
+        return VAL[x.captured] > VAL[m.piece] || VAL[x.captured] > exchangeGain(new Chess(x.after), x.to);
       });
     if (chess.inCheck()) {
       const king = chess.findPiece({ type: 'k', color: chess.turn() })[0];
@@ -1277,6 +1277,37 @@ function moveOnBoard(fen, uci) {
   try {
     return new Chess(fen).move(toMoveObj(uci));
   } catch { return null; }
+}
+
+/** Taking the sacrifice can draw a pinning piece onto the pinned piece's capture square. */
+function sacrificeReleasesPinnedPiece(fenBefore, uci, replyPv) {
+  const move = moveOnBoard(fenBefore, uci);
+  if (!move?.captured || !replyPv?.[1]) return null;
+  const takesSacrifice = moveOnBoard(move.after, replyPv[0]);
+  if (!takesSacrifice?.captured || takesSacrifice.to !== move.to) return null;
+  const released = moveOnBoard(takesSacrifice.after, replyPv[1]);
+  if (!released?.captured || released.to !== move.to
+    || VAL[move.piece] <= VAL[move.captured] + VAL[released.captured]) return null;
+
+  const before = new Chess(fenBefore);
+  return before.attackers(released.from, takesSacrifice.color).includes(takesSacrifice.from)
+    && isPinnedToKing(before.board(), released.from, takesSacrifice.from, takesSacrifice.color)
+    ? NAMES[move.piece] : null;
+}
+
+function ignoredPinnedCapture(fenAfter, replyUci, best) {
+  if (!best || !replyUci) return null;
+  const take = moveOnBoard(fenAfter, replyUci);
+  if (!take?.captured || take.captured === 'p' || VAL[take.piece] >= VAL[take.captured]) return null;
+  const board = new Chess(fenAfter);
+  const pieces = board.board();
+  const pinner = board.attackers(take.to, take.color).find((sq) =>
+    isPinnedToKing(pieces, take.to, sq, take.color));
+  if (!pinner || exchangeGain(board, take.to) <= 0) return null;
+  const againstBest = moveOnBoard(best.after, replyUci);
+  if (againstBest?.captured === take.captured && exchangeGain(new Chess(best.after), take.to) > 0
+    && exchangeGain(new Chess(againstBest.after), pinner) <= VAL[take.captured]) return null;
+  return NAMES[take.captured];
 }
 
 function replyWinningPinnedPressure(fenAfter, replyUci, replyPv) {
@@ -2592,6 +2623,8 @@ export function explainMove({
     const checkResponse = classifyCheckResponse(fenBefore, uci);
     if (checkResponse === 'block') return 'This blocks the check.';
     if (checkResponse === 'capture') return 'This captures the checking piece.';
+    const sacrificed = replyPv?.[0] === replyUci && sacrificeReleasesPinnedPiece(fenBefore, uci, replyPv);
+    if (sacrificed) return `The ${sacrificed} was sacrificed. A stunning move!`;
     const ignored = detectIgnoredThreat(fenBefore, uci, me);
     if (ignored) return `Brilliant! Ignoring the threat on the ${ignored}!`;
     const pinnedTarget = winsMaterialThroughPinnedPawn(fenBefore, uci);
@@ -2799,6 +2832,9 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
+    const ignoredPinned = label !== 'inaccuracy' && uci !== bestUci
+      && ignoredPinnedCapture(fenAfter, replyUci, moveOnBoard(fenBefore, bestUci));
+    if (ignoredPinned) return `That leaves a ${ignoredPinned} open to being captured.`;
     // Distinguish a single winning continuation from a generally favorable position.
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;

@@ -1281,3 +1281,54 @@ test('a challenge to a pawn chain takes priority over adding an attacker', () =>
   assert.equal(explainMove(move), 'This attacks a pawn chain.');
   assert.doesNotMatch(explainMove({ ...move, replyPv: ['d8c8', 'h3h4'] }), /attacks a pawn chain/);
 });
+
+test('a capture sacrifice that draws the pinning piece names the sacrificed piece', () => {
+  const args = {
+    label: 'brilliant', san: 'Qxc7', color: 'black', uci: 'b6c7',
+    fenBefore: 'rnRbk2r/2B2ppp/1q2pn2/p2p4/3P4/P4N2/1P3PPP/3QKb1R b Kkq - 1 15',
+    replyUci: 'c8c7', replyPv: ['c8c7', 'd8c7'],
+  };
+  const sacrifice = 'The queen was sacrificed. A stunning move!';
+  assert.equal(explainMove(args), sacrifice);
+  assert.notEqual(explainMove({...args, replyPv: ['c8c7']}), sacrifice);
+
+  const unpinned = args.fenBefore.replace('rnRbk2r/2B2ppp', 'rnRb3r/2B1kppp').replace('Kkq', 'K');
+  assert.notEqual(explainMove({...args, fenBefore: unpinned}), sacrifice);
+});
+
+test('explain the exposed pinned piece when the better move answers with a stronger threat', () => {
+  const args = {
+    label: 'mistake', san: 'Rxd2', color: 'black', uci: 'f2d2',
+    fenBefore: '8/p1r5/Qn1kb2p/P2pb1pB/2p5/2P3PP/3N1rPK/4R3 b - - 0 29',
+    fenAfter: '8/p1r5/Qn1kb2p/P2pb1pB/2p5/2P3PP/3r2PK/4R3 w - - 0 30',
+    bestUci: 'e6c8', bestScore: {cp: -329}, playedScore: {cp: -793},
+    replyUci: 'a5b6', replyPv: ['a5b6', 'a7b6', 'a6b6'],
+  };
+  const exposure = 'That leaves a knight open to being captured.';
+  assert.equal(explainMove(args), exposure);
+  assert.notEqual(explainMove({...args, bestUci: 'e6d7'}), exposure);
+  assert.notEqual(explainMove({...args,
+    fenBefore: args.fenBefore.replace('Qn1k', '1n1k'),
+    fenAfter: args.fenAfter.replace('Qn1k', '1n1k'),
+  }), exposure);
+});
+
+test('a fork can target a defended piece when recapturing would lose material', () => {
+  const fen = 'rnRbk2r/5ppp/1q2pn2/p2p4/3P1B2/P4N2/1P3PPP/3QKb1R w Kkq - 0 15';
+  const uci = 'f4c7';
+  assert.deepEqual(detectFork(fen, uci), { pieces: ['queen', 'bishop'] });
+  assert.equal(explainMove({label: 'best', san: 'Bc7', color: 'white', fenBefore: fen, uci}),
+    'This forks the queen and bishop.');
+
+  // Swap each minor piece out for an opposing knight to keep the rook lines blocked.
+  const withoutKnight = fen.replace('rnRbk2r', 'rNRbk2r').replace('P4N2', 'P7');
+  const withoutBishop = fen.replace('rnRbk2r', 'rnRNk2r').replace('P4N2', 'P7');
+  assert.deepEqual(detectFork(withoutKnight, uci), { pieces: ['queen', 'bishop'] });
+  assert.equal(detectFork(withoutBishop, uci), null);
+
+  const queenMoved = fen.replace('5ppp/1q2pn2', 'q4ppp/4pn2');
+  assert.equal(detectFork(queenMoved, uci), null);
+
+  const pinRemoved = fen.replace('rnRbk2r/5ppp', 'rnRb3r/4kppp').replace('Kkq', 'K');
+  assert.equal(detectFork(pinRemoved, uci), null);
+});
