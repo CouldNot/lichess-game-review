@@ -321,6 +321,77 @@ function attackEvidence(node, square) {
     gain: capture?.move.captured ? PIECE_VAL[target.type] - exchangeGain(capture.after, square) : 0 };
 }
 
+function frontOfKing(board, color) {
+  const [origin] = board.findPiece({ color, type: 'k' });
+  const [f, r] = sqToCoords(origin);
+  return [-1, 0, 1].map((df) => coordsToSq(f + df, r + (color === 'w' ? 1 : -1))).filter(Boolean);
+}
+
+function backRankConfined(board, color) {
+  const [square] = board.findPiece({ color, type: 'k' });
+  const enemy = color === 'w' ? 'b' : 'w';
+  return square[1] === (color === 'w' ? '1' : '8') && frontOfKing(board, color)
+    .every((sq) => board.get(sq)?.color === color || board.isAttacked(sq, enemy));
+}
+
+function auditMobility(board, from, color) {
+  const enemy = color === 'w' ? 'b' : 'w';
+  const probe = new Chess(fenForSide(board, color));
+  let safe = 0;
+  for (const move of probe.moves({ square: from, verbose: true })) {
+    if (move.captured === 'k') continue;
+    const after = new Chess(move.after);
+    if (after.attackers(move.to, enemy).some((sq) => after.get(sq)?.type === 'p')) continue;
+    if (exchangeGain(after, move.to) <= (PIECE_VAL[move.captured] ?? 0)) safe++;
+  }
+  return safe;
+}
+
+function auditSliderRay(board, ray, color) {
+  const [rear, front] = ray ?? [];
+  if (!rear || !front || rear === front) return false;
+  const [f, r] = sqToCoords(rear);
+  const [endF, endR] = sqToCoords(front);
+  const df = Math.sign(endF - f), dr = Math.sign(endR - r);
+  const diagonal = df && dr;
+  if (diagonal && Math.abs(endF - f) !== Math.abs(endR - r)) return false;
+  if ([rear, front].some((sq) => {
+    const piece = board.get(sq);
+    return piece?.color !== color || !(diagonal ? 'bq' : 'rq').includes(piece.type);
+  })) return false;
+  let reachedFront = false;
+  let openBeyond = false;
+  for (let step = 1; ; step++) {
+    const sq = coordsToSq(f + df * step, r + dr * step);
+    if (!sq) return openBeyond;
+    if (sq === front) reachedFront = true;
+    else if (board.get(sq)) return reachedFront && board.get(sq).color !== color;
+    else if (reachedFront) openBeyond = true;
+  }
+}
+
+function pawnWeakness(board, sq, color, kind) {
+  if (board.get(sq)?.type !== 'p' || board.get(sq).color !== color) return false;
+  const [f, r] = sqToCoords(sq);
+  const pawns = piecesOf(board, color, 'p').filter((pawn) => pawn.square !== sq);
+  const adjacent = pawns.filter((pawn) => Math.abs(sqToCoords(pawn.square)[0] - f) === 1);
+  if (kind === 'doubled_pawns') return pawns.some((pawn) => pawn.square[0] === sq[0]);
+  if (kind === 'isolated_pawn') return adjacent.length === 0;
+  const advance = coordsToSq(f, r + (color === 'w' ? 1 : -1));
+  const enemy = color === 'w' ? 'b' : 'w';
+  return Boolean(advance && !board.get(advance) && adjacent.length
+    && adjacent.every((pawn) => (sqToCoords(pawn.square)[1] - r) * (color === 'w' ? 1 : -1) > 0)
+    && !board.attackers(sq, color).some((square) => board.get(square).type === 'p')
+    && board.attackers(advance, enemy).some((square) => board.get(square).type === 'p'));
+}
+
+function positionsAfterReply(line) {
+  if (!line.length) return [];
+  const settled = line.findIndex(({ move }, ply) => ply >= 1 && !move.captured);
+  const end = Math.min(line.length - 1, 4, settled === 1 ? 1 : settled > 1 ? settled - 1 : 4);
+  return end === 4 && line[5]?.move.captured ? [] : line.slice(0, end + 1);
+}
+
 function hasRootCause(line, fact) {
   const { id, plyDepth: ply, meta: { rootCause: cause, setupPly } } = fact;
   const [root] = line;
@@ -385,8 +456,8 @@ function auditCoachFacts(args, debug, push) {
     const named = NAME_PIECE[plainAttack[1].toLowerCase()];
     const targets = directTargetsFrom(root.after, root.move.to, root.move.color).filter((target) => target.type === named);
     const square = primary?.meta.targetSquare ?? primary?.meta.targetId;
-    const evidence = targets.filter((target) => !square || target.square === square)
-      .map((target) => attackEvidence(root, target.square)).filter(Boolean);
+    const evidence = targets.filter((target) => !square || target.sq === square)
+      .map((target) => attackEvidence(root, target.sq)).filter(Boolean);
     if (evidence.some((claim) => claim.block)) push('CHECK_BLOCK_AS_ATTACK', 'the move interposes on the named checker’s ray');
     if (evidence.some((claim) => claim.defenders && root.move.piece === named)) {
       push('DEFENDED_EQUAL_ATTACK', 'a defended same-piece confrontation is presented as an attack');
@@ -613,6 +684,80 @@ function auditCoachFacts(args, debug, push) {
       const checkers = checkersOn(node);
       const method = checkers.includes(moveVictim(node.move)) ? 'capture' : node.move.piece === 'k' ? 'evade' : 'block';
       if (!checkers.length || meta.method !== method) fail('check evasion has no matching legal witness');
+    }
+    if (id === 'king_luft' || id === 'back_rank_weakness') {
+      const victim = id === 'king_luft' ? node.move.color : meta.victimColor;
+      const enemy = victim === 'w' ? 'b' : 'w';
+      const confined = id === 'king_luft' ? node.before : node.after;
+      const escape = node.move.from;
+      if (!backRankConfined(confined, victim) || !piecesOf(node.after, enemy).some(({ type }) => type === 'q' || type === 'r')
+        || (id === 'king_luft' && (!frontOfKing(node.before, victim).includes(escape)
+          || node.after.get(escape) || node.after.isAttacked(escape, enemy)))) {
+        fail('there is no confined back-rank king with an opposing major piece and matching escape context');
+      }
+    }
+    if (id === 'weakens_king_shield') {
+      const color = node.move.color;
+      const enemy = color === 'w' ? 'b' : 'w';
+      const attackers = piecesOf(node.after, enemy).filter(({ type }) => 'qrbn'.includes(type));
+      if (node.move.piece !== 'p' || !frontOfKing(node.before, color).includes(node.move.from)
+        || meta.king[1] !== (color === 'w' ? '1' : '8') || !['a', 'b', 'c', 'f', 'g', 'h'].includes(meta.king[0])
+        || !(attackers.some(({ type }) => type === 'q') || attackers.length >= 2)) {
+        fail('the sheltered king has no attack context for this pawn move');
+      }
+    }
+    if (id === 'activates_king') {
+      const units = node.before.board().flat().filter((p) => p && 'qrbn'.includes(p.type));
+      if (node.move.piece !== 'k' || (units.length > 3 && units.some(({ type }) => type === 'q'))) {
+        fail('king activation is presented with middlegame material');
+      }
+    }
+    if (id === 'rook_seventh') {
+      const { to, piece, color } = node.move;
+      const enemy = color === 'w' ? 'b' : 'w';
+      const target = node.after.get(meta.targetSquare);
+      const onRank = target?.color === enemy && meta.targetSquare[1] === to[1]
+        && node.after.attackers(meta.targetSquare, color).includes(to);
+      const cutsOff = target?.type === 'k' && target.color === enemy && backRankConfined(node.after, enemy)
+        && frontOfKing(node.after, enemy).some((sq) => node.after.attackers(sq, color).includes(to));
+      if (piece !== 'r' || to[1] !== (color === 'w' ? '7' : '2') || (!onRank && !cutsOff)) {
+        fail('the rook has neither a target on the seventh nor a confined enemy king');
+      }
+    }
+    if (id === 'improves_mobility' || id === 'more_active_piece' || id === 'opens_piece_lines') {
+      const { from, to, color } = node.move;
+      const destination = id === 'improves_mobility' ? to : meta.positionSquares.at(-1);
+      const origin = id === 'improves_mobility' ? from : meta.targetId;
+      const mobility = auditMobility(node.after, destination, color);
+      const increase = mobility - auditMobility(node.before, origin, color);
+      const requiredExtra = id === 'more_active_piece' && node.move.piece === 'n' ? 2 : 3;
+      if (meta.increase !== increase || (id === 'improves_mobility' ? increase < 5
+        : mobility - auditMobility(root.after, meta.actualSquare, color) !== meta.extra || meta.extra < requiredExtra)) {
+        fail('safe destination counts do not support the mobility claim');
+      }
+    }
+    if (id === 'coordinates_sliders' && !auditSliderRay(node.after, meta.ray, node.move.color)) {
+      fail('the aligned sliders have no open ray or opposing target');
+    }
+    if (id === 'kicks_piece' && (node.move.piece !== 'p' || PIECE_VAL[NAME_PIECE[meta.target]] <= PIECE_VAL.p
+      || exchangeGain(node.after, node.move.to) > 0)) fail('the pawn cannot safely drive away the more valuable target');
+    if (['isolated_pawn', 'backward_pawn', 'doubled_pawns', 'preserves_pawn_structure'].includes(id)) {
+      const played = id === 'preserves_pawn_structure' ? root : node;
+      const kind = meta.weakness ?? id;
+      const { from, to, color } = played.move;
+      const observed = positionsAfterReply(lines.played);
+      let bestSq = from;
+      const alternative = positionsAfterReply(lines.best);
+      const avoided = alternative.length && alternative.every(({ move, after }) => {
+        if (moveVictim(move) === bestSq) return false;
+        if (move.from === bestSq && move.color === color) bestSq = move.to;
+        return after.get(bestSq)?.type === 'p' && after.get(bestSq).color === color && !pawnWeakness(after, bestSq, color, kind);
+      });
+      if (pawnWeakness(played.before, from, color, kind) || observed.length < 2
+        || !observed.every(({ after }) => pawnWeakness(after, to, color, kind)) || !avoided
+        || (id !== 'preserves_pawn_structure' && !meta.avoidedByBest)) {
+        fail('the structural weakness does not persist through the reply or is also present in the better line');
+      }
     }
     if (['defends_piece', 'blocks_attack', 'saves_piece'].includes(id)) {
       const { from, to, color } = node.move;

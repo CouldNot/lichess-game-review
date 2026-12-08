@@ -10,6 +10,7 @@ const GAINS = new Set([
 const SHIELD = new Set(['shatters_king_shield', 'weakens_king_shield']);
 export const ERROR_LABELS = new Set(['blunder', 'mistake', 'miss', 'inaccuracy']);
 export const IMMEDIATE_MOVE_LABELS = new Set(['good', 'excellent', 'best']);
+export const PAWN_WEAKNESSES = new Set(['doubled_pawns', 'isolated_pawn', 'backward_pawn']);
 
 function shared(fact, alternative) {
   if (fact.id === 'material_gain' && Math.abs(fact.materialDelta - alternative.materialDelta) <= 1
@@ -70,15 +71,16 @@ export function contrastFacts({ facts, comparison, lines }, args) {
       case 'misses':
         if (MATES.has(fact.id) && args.playedScore?.mate > 0
           && args.playedScore.mate <= fact.meta.mateIn + 1) return false;
-        if (['check_evasion', 'isolated_pawn', 'doubled_pawns', 'backward_pawn', 'passive_retreat'].includes(fact.id)) return false;
+        if (PAWN_WEAKNESSES.has(fact.id) || ['check_evasion', 'passive_retreat'].includes(fact.id)) return false;
         return error && lines.best.length > 0 && !played.some((candidate) => shared(fact, candidate));
       case 'played':
         if (SHIELD.has(fact.id) || ['opens_king_line', 'back_rank_weakness'].includes(fact.id)) {
           return error && !adverse.some((candidate) => shared(fact, candidate));
         }
-        if (!error && ['isolated_pawn', 'doubled_pawns', 'backward_pawn', 'passive_retreat'].includes(fact.id)) return false;
+        if (PAWN_WEAKNESSES.has(fact.id)) return error && fact.plyDepth === 0 && fact.meta.avoidedByBest;
+        if (!error && fact.id === 'passive_retreat') return false;
         if (error) {
-          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat', 'doubled_pawns', 'isolated_pawn', 'backward_pawn'].includes(fact.id)
+          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat'].includes(fact.id)
             && !missed.some((candidate) => shared(fact, candidate));
         }
         return true;

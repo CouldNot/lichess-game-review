@@ -1,4 +1,4 @@
-import { branchPreference, ERROR_LABELS, IMMEDIATE_MOVE_LABELS } from './contrast.js';
+import { branchPreference, ERROR_LABELS, IMMEDIATE_MOVE_LABELS, PAWN_WEAKNESSES } from './contrast.js';
 
 const RELEVANCE = {
   simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
@@ -135,6 +135,13 @@ export function rankFacts(facts, args) {
   const preference = branchPreference(args);
   const events = decisiveEvents(facts);
   const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference, events, facts) }));
+  const concrete = Math.min(Infinity, ...candidates.filter(({ domain }) =>
+    ['mate', 'tactic', 'trade', 'king_safety'].includes(domain)).map((fact) => fact.score));
+  if (concrete !== Infinity) {
+    for (const fact of candidates.filter(({ id }) => PAWN_WEAKNESSES.has(id))) {
+      fact.score = Math.min(fact.score, concrete - 1);
+    }
+  }
   if (IMMEDIATE_MOVE_LABELS.has(args.label)) {
     const bestImmediate = Math.max(-Infinity, ...candidates.filter((fact) => fact.branch === 'played' && fact.plyDepth === 0)
       .map((fact) => fact.score));

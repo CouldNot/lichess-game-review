@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Chess } from '../extension/vendor/chess.js';
 import { explainMove, explainMoveDebug } from '../extension/core/explain.js';
-import { extractFacts, settledMaterial, survivesImmediateReply, traceLine } from '../extension/core/coach/facts.js';
+import { extractFacts, safeMobility, settledMaterial, survivesImmediateReply, traceLine } from '../extension/core/coach/facts.js';
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
 import { rankFacts } from '../extension/core/coach/rank.js';
 import { renderCoach } from '../extension/core/coach/render.js';
@@ -491,4 +491,81 @@ test('defense and retreat credit require a profitable capture in the starting po
   assert.ok(facts('e4f2').some((fact) => fact.id === 'saves_piece' && fact.meta.targetId === 'e4'));
   assert.ok(!facts('a2e2', true).some((fact) => fact.id === 'defends_piece' && fact.meta.targetId === 'e4'));
   assert.ok(!facts('e4f2', true).some((fact) => fact.id === 'saves_piece' && fact.meta.targetId === 'e4'));
+});
+
+test('luft requires a confined back-rank king and an opposing queen or rook', () => {
+  const ids = (fenBefore) => extractFacts({ label: 'best', fenBefore, uci: 'h2h3' }).facts.map(({ id }) => id);
+  assert.ok(ids('r6k/8/8/8/8/8/5PPP/6K1 w - - 0 25').includes('king_luft'));
+  assert.ok(!ids('7k/8/8/8/8/8/5PPP/6K1 w - - 0 25').includes('king_luft'));
+  assert.ok(!ids('r6k/8/8/8/8/8/6PP/6K1 w - - 0 25').includes('king_luft'));
+});
+
+test('a pawn advance weakens a sheltered king only against enough attacking material', () => {
+  const exposes = (fenBefore) => extractFacts({ label: 'mistake', fenBefore, uci: 'h2h4' }).facts
+    .some(({ id }) => id === 'weakens_king_shield');
+  assert.equal(exposes('q6k/8/8/8/8/8/5PPP/6K1 w - - 0 25'), true);
+  assert.equal(exposes('r6k/8/8/8/8/8/5PPP/6K1 w - - 0 25'), false);
+});
+
+test('king activity is credited in the endgame and gated with middlegame material', () => {
+  const active = (fenBefore) => extractFacts({ label: 'best', fenBefore, uci: 'g1f2' }).facts
+    .some(({ id }) => id === 'activates_king');
+  assert.equal(active('r6k/8/8/8/8/8/8/R5K1 w - - 0 25'), true);
+  assert.equal(active('r1q4k/8/8/8/8/8/8/R1Q3K1 w - - 0 25'), false);
+});
+
+test('a seventh-rank rook needs a target or a king confined to the back rank', () => {
+  const reaches = (fenBefore) => extractFacts({ label: 'best', fenBefore, uci: 'c1c7' }).facts
+    .find(({ id }) => id === 'rook_seventh');
+  assert.equal(reaches('7k/p7/8/8/8/8/8/2R3K1 w - - 0 25').meta.targetSquare, 'a7');
+  assert.equal(reaches('7k/8/8/8/8/8/8/2R3K1 w - - 0 25').meta.targetSquare, 'h8');
+  assert.equal(reaches('8/8/8/4k3/8/8/8/2R3K1 w - - 0 25'), undefined);
+});
+
+test('safe mobility excludes destinations controlled by a pawn or losing by exchange', () => {
+  const baseline = new Chess('7k/8/8/8/8/8/8/R5K1 w - - 0 25');
+  const pawn = new Chess('7k/8/8/8/1p6/8/8/R5K1 w - - 0 25');
+  const knight = new Chess('7k/8/8/8/2n5/8/8/R5K1 w - - 0 25');
+  assert.equal(safeMobility(pawn, 'a1', 'w'), safeMobility(baseline, 'a1', 'w') - 1);
+  assert.ok(safeMobility(knight, 'a1', 'w') < safeMobility(baseline, 'a1', 'w'));
+});
+
+test('aligned sliders do not get coordination credit behind a friendly pawn', () => {
+  const { facts } = extractFacts({
+    label: 'best', uci: 'c2d3', fenBefore: '7k/8/8/8/4P3/8/2B5/1Q4K1 w - - 0 25',
+  });
+  assert.ok(!facts.some(({ id }) => id === 'coordinates_sliders'));
+});
+
+test('a pawn only gets credit for kicking a knight when the push is safe', () => {
+  const kick = (fenBefore) => extractFacts({
+    label: 'best', fenBefore, uci: 'a2a3', replyPv: ['b4c6'],
+  }).facts.some(({ id }) => id === 'kicks_piece');
+  assert.equal(kick('7k/8/8/8/1n6/8/P7/4K3 w - - 0 25'), true);
+  assert.equal(kick('7k/8/8/8/1n6/7q/P7/4K3 w - - 0 25'), false);
+});
+
+test('doubled and isolated pawn claims require persistence and a better line that avoids them', () => {
+  for (const [id, fourth, pawns] of [['doubled_pawns', '2P5', 'PP6'], ['isolated_pawn', '2PP4', '8']]) {
+    const args = {
+      label: 'mistake', uci: 'c4b5', bestUci: 'g1f2', bestPv: ['g1f2', 'h8g8'],
+      fenBefore: `7k/8/8/1p6/${fourth}/8/${pawns}/6K1 w - - 0 25`,
+      replyPv: ['h8g8'],
+    };
+    assert.ok(explainMoveDebug(args).candidates.some((fact) => fact.id === id && fact.meta.avoidedByBest));
+    assert.ok(!explainMoveDebug({ ...args, bestUci: null, bestPv: [] }).candidates.some((fact) => fact.id === id));
+    assert.ok(!explainMoveDebug({
+      ...args, fenBefore: args.fenBefore.replace('7k/8/8/', '7k/8/p7/'), replyPv: ['a6b5'],
+    }).candidates.some((fact) => fact.id === id));
+  }
+});
+
+test('a pawn weakness ranks below concrete tactical and king-safety facts', () => {
+  const weakness = capture('isolated_pawn', 'played', { domain: 'positional', plyDepth: 0, materialDelta: 0 });
+  const tactic = capture('free_capture', 'misses', { plyDepth: 1 });
+  const check = capture('forcing_checks', 'allows', { domain: 'king_safety', plyDepth: 1, materialDelta: 0,
+    meta: { checkCount: 1 } });
+  const { candidates } = rankFacts([weakness, tactic, check], { label: 'mistake' });
+  assert.equal(candidates.at(-1).id, 'isolated_pawn');
+  assert.ok(candidates.at(-1).score < candidates.at(-2).score);
 });
