@@ -1336,7 +1336,7 @@ function detectDefendsPiece(fenBefore, uci, { pawnOnly = false } = {}) {
 }
 
 // An interposition protects a piece by putting the mover on the attacker's ray.
-function blocksAttackOn(fen, uci) {
+export function blocksAttackOn(fen, uci) {
   if (!fen || !uci) return null;
   try {
     const after = new Chess(fen);
@@ -1352,7 +1352,8 @@ function blocksAttackOn(fen, uci) {
       capture.captured && capture.captured !== 'k' && capture.to !== move.from
       && ['b', 'r', 'q'].includes(capture.piece));
     for (const attack of captures) {
-      if (!(VAL[attack.captured] > VAL[attack.piece] || isUndefendedCapture(opponent, attack))) continue;
+      const loosePawn = attack.captured === 'p' && exchangeGain(opponent, attack.to) > 0;
+      if (!(loosePawn || VAL[attack.captured] > VAL[attack.piece] || isUndefendedCapture(opponent, attack))) continue;
       if (attack.from === move.to || isHangingAfter(after, attack.to)) continue;
       if (after.attackers(attack.to).includes(attack.from)) continue;
       const { from, to } = attack;
@@ -2330,6 +2331,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
     if (saved) return `This moves the ${saved} to safety.`;
+    const block = blocksAttackOn(fenBefore, uci);
+    if (block) return `This blocks an attack on a ${block.piece}.`;
     const defended = detectDefendsPiece(fenBefore, uci);
     if (defended) return `This defends the attacked ${defended}.`;
     if (detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'This defends the attacked pawn.';

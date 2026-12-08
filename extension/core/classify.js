@@ -90,13 +90,15 @@ export function classifyPlies(plies, P = CLASSIFY) {
     // Great: the engine's move, and either the only move that keeps the outcome,
     // or the move that punishes the opponent's error. Trivial recaptures and
     // plain non-checking captures of hanging material don't count as Great.
+    // A sound interposition also qualifies if the runner-up gives up that pawn.
     if (label === 'best' && isTop) {
       const recapture = prev && prev.captured && p.captured && prev.to === p.to;
       const isCheck = /[+#]$/.test(p.san ?? '');
       const freeCapture = p.captured && !isCheck && (p.playedMaterial ?? 0) >= 2;
       const onlyMove = gap >= GREAT.onlyMoveGap && bucket(epBest) !== bucket(epSecond);
       const punish = ERRORS.has(prevLabel) && gap >= GREAT.punishGap;
-      if (!recapture && !freeCapture && epBest < GREAT.alreadyWonEp && (onlyMove || punish)) label = 'great';
+      const onlyPawnDefense = p.savesPawnByTrade && gap > EP.good;
+      if (!recapture && !freeCapture && epBest < GREAT.alreadyWonEp && (onlyMove || punish || onlyPawnDefense)) label = 'great';
     }
 
     // Blunder must be concrete: it loses material or allows a forced mate (chess.com's rule).

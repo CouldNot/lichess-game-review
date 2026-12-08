@@ -85,3 +85,34 @@ test('sacrifice: only what the move newly offers counts', async () => {
   assert.equal(play(hanging, 'Nc6'), 0);
   assert.equal(play('4k3/8/3p4/8/2N5/8/8/4K3 w - - 0 1', 'Ne5'), 3);  // a safe knight moved where the pawn takes it
 });
+
+test('a pawn at risk after an equal piece exchange does not make the move a sacrifice', async () => {
+  const { buildReview, newSacrifice } = await import('../extension/core/analyze.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const fen = 'r4rk1/2q1bppp/p1n1pn2/2p5/Np3N2/1P2Q1P1/PBP2P1P/3R1RK1 b - - 7 17';
+  const board = new Chess(fen);
+  const legalMoves = board.moves().length;
+  const move = board.move('Nd4');
+  const sacrifice = newSacrifice(move.before, move.after, move, 0);
+
+  assert.equal(sacrifice, 0);
+  const evals = new Map([
+    [move.before, [{ uci: move.lan, score: { cp: 167 }, pv: [move.lan, 'c2c3'] }, { uci: 'a8d8', score: { cp: 105 } }]],
+    [move.after, [{ uci: 'b2d4', score: { cp: -175 }, pv: ['b2d4', 'c5d4'] }]],
+  ]);
+  const ply = {
+    ply: 34, uci: move.lan, san: move.san, color: 'black', to: move.to,
+    fenBefore: move.before, fenAfter: move.after, captured: false, book: false, legalMoves, sacrifice,
+  };
+  const [review] = buildReview([ply], evals);
+  assert.equal(review.label, 'great');
+  assert.equal(review.keyMoment, true);
+  assert.equal(review.explanation, 'This blocks an attack on a pawn.');
+
+  const [best] = evals.get(move.before);
+  evals.set(move.before, [best, { uci: 'c6e5', score: { cp: 105 } }]);
+  assert.equal(buildReview([ply], evals)[0].label, 'best');
+
+  const withoutRecapture = new Chess(fen.replace('/p1n1pn2/2p5/', '/ppn1pn2/8/')).move('Nd4');
+  assert.equal(newSacrifice(withoutRecapture.before, withoutRecapture.after, withoutRecapture, 0), 3);
+});

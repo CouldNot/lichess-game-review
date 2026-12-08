@@ -4,7 +4,7 @@ import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments } from './keymoments.js';
-import { explainMove } from './explain.js';
+import { blocksAttackOn, explainMove } from './explain.js';
 import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
@@ -99,6 +99,23 @@ export function sacrificedMaterial(fenAfter, moverColor, capturedValue) {
   return mostEnPrise(new Chess(fenAfter), moverColor) - capturedValue;
 }
 
+/** A one-pawn remainder can come from a pawn recapturing after an equal piece swap. */
+function onlyPawnAtRiskAfterEqualExchange(chess, color) {
+  let pawnAtRisk = false;
+  for (const take of chess.moves({ verbose: true })) {
+    if (!take.captured || take.color === color || MATERIAL.values[take.captured] <= MATERIAL.values.p) continue;
+    const after = new Chess(take.after);
+    const gain = MATERIAL.values[take.captured] - exchangeGain(after, take.to);
+    if (gain <= 0) continue;
+    if (gain !== MATERIAL.values.p || MATERIAL.values[take.piece] !== MATERIAL.values[take.captured]) return false;
+    if (!after.moves({ verbose: true }).some((reply) => reply.to === take.to && reply.piece === 'p' && reply.captured)) {
+      return false;
+    }
+    pawnAtRisk = true;
+  }
+  return pawnAtRisk;
+}
+
 /**
  * The sacrifice the move itself makes. A piece that was already en prise before the move is not a
  * new offer, so only the increase counts, unless the piece en prise is the one that just moved
@@ -108,6 +125,8 @@ export function sacrificedMaterial(fenAfter, moverColor, capturedValue) {
  */
 export function newSacrifice(fenBefore, fenAfter, move, capturedValue) {
   const after = sacrificedMaterial(fenAfter, move.color, capturedValue);
+  if (capturedValue === 0 && after === MATERIAL.values.p
+    && onlyPawnAtRiskAfterEqualExchange(new Chess(fenAfter), move.color)) return 0;
   const before = new Chess(fenBefore);
   let already = 0;
   if (!before.inCheck()) {
@@ -162,6 +181,22 @@ export function positionsToSearch(prepared) {
   return [...fens];
 }
 
+function savesPawnByOfferingEqualTrade(p, best, second, reply) {
+  if (p.captured || p.sacrifice !== 0 || p.uci !== best?.uci || !second?.uci
+    || reply?.slice(2, 4) !== p.to) return false;
+  try {
+    const block = blocksAttackOn(p.fenBefore, p.uci);
+    if (block?.piece !== 'pawn') return false;
+    const after = new Chess(p.fenAfter);
+    if (exchangeGain(after, block.target) !== 0
+      || !onlyPawnAtRiskAfterEqualExchange(after, p.color === 'white' ? 'w' : 'b')) return false;
+
+    const alternative = new Chess(p.fenBefore);
+    alternative.move(second.uci);
+    return alternative.get(block.target)?.type === 'p' && exchangeGain(alternative, block.target) > 0;
+  } catch { return false; }
+}
+
 /** Everything the classifier needs per ply. Independent of thresholds, so it can be reused. */
 export function classificationInput(prepared, evals) {
   return prepared.map((p) => {
@@ -178,6 +213,7 @@ export function classificationInput(prepared, evals) {
       replyPv: after?.[0]?.pv ?? null,
       allowsMate: Boolean(after?.[0]?.score && 'mate' in after[0].score && after[0].score.mate > 0),
       allowsFork: isForkReply(p.fenAfter, after?.[0]?.uci ?? null),
+      savesPawnByTrade: savesPawnByOfferingEqualTrade(p, before?.[0], before?.[1], after?.[0]?.uci),
       // material the mover ends up with vs. before the move, after the opponent's best reply line
       playedMaterial: after ? settledBalance(p.fenAfter, after[0].pv, me) - base
         : materialBalance(p.fenAfter, me) - base,
