@@ -4,7 +4,7 @@ import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments } from './keymoments.js';
-import { blocksAttackOn, coordinatesBeforeEqualTrade, detectDiscoveredAttack, detectFork, detectPinOrSkewer, explainMove, pressuresPinnedPiece } from './explain.js';
+import { blocksAttackOn, coordinatesBeforeEqualTrade, detectDiscoveredAttack, detectFork, detectPinOrSkewer, explainMoveDebug, pressuresPinnedPiece } from './explain.js';
 import { detectFreeCapture, winsThroughDelayedDiscovery } from './explain/tactics.js';
 import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
@@ -370,8 +370,9 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
       prevCaptured: i > 0 ? Boolean(input[i - 1].captured) : false,
       openingName: input[i].bookOpening ?? (input[i].book ? null : openingName),
     };
-    if (lazyExplanations) return { ...p, keyMoment: keys[i], explanation: null, explainArgs };
-    return { ...p, keyMoment: keys[i], explanation: explainMove(explainArgs) };
+    if (lazyExplanations) return { ...p, keyMoment: keys[i], explanation: null, explainBranch: null, explainArgs };
+    const explained = explainMoveDebug(explainArgs);
+    return { ...p, keyMoment: keys[i], explanation: explained.text, explainBranch: explained.primary?.branch ?? null };
   });
 }
 

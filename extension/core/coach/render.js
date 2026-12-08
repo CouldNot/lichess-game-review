@@ -141,7 +141,9 @@ const POSITIONAL = {
   changes_capturer: ({ piece, target }) => [`take the ${target} with the ${piece}`, ''],
   gains_tempo: ({ piece, target, develops }) => develops
     ? [`develop the ${piece} with an attack on the ${target}`, `develops the ${piece} with an attack on the ${target}`]
-    : [`gain time by attacking the ${target}`, `gains time by attacking the ${target}`],
+    : (piece
+      ? [`gain time with the ${piece} by attacking the ${target}`, `gains time with the ${piece} by attacking the ${target}`]
+      : [`gain time by attacking the ${target}`, `gains time by attacking the ${target}`]),
   builds_pressure: ({ target, transition }) => transition === 'worsens'
     ? [`increase the pressure on the ${target}`, `increases the pressure on the ${target}`]
     : [`put pressure on the ${target}`, `puts pressure on the ${target}`],

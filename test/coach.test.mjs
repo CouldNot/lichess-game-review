@@ -569,3 +569,27 @@ test('a pawn weakness ranks below concrete tactical and king-safety facts', () =
   assert.equal(candidates.at(-1).id, 'isolated_pawn');
   assert.ok(candidates.at(-1).score < candidates.at(-2).score);
 });
+
+test('a pawn push hitting a knight and pawn is a pawn kick, not a fork (14...b4 in iEMVpkNS)', () => {
+  const fenBefore = 'r2q1rk1/1b1nbp1p/2p1p1pP/pp4B1/3P4/PBNQ1N2/1PP2PP1/2KR3R b - - 1 14';
+  const fenAfter = 'r2q1rk1/1b1nbp1p/2p1p1pP/p5B1/1p1P4/PBNQ1N2/1PP2PP1/2KR3R w - - 0 15';
+  const res = explainMoveDebug({
+    ply: 28, label: 'best', san: 'b4', uci: 'b5b4', color: 'black',
+    fenBefore, fenAfter, bestUci: 'b5b4', bestScore: { cp: 100 }, bestPv: ['b5b4', 'c3a4', 'b4a3'],
+    playedScore: { cp: 100 }, replyUci: 'c3a4', replyScore: { cp: -100 }, replyPv: ['c3a4', 'b4a3'],
+  });
+  assert.doesNotMatch(res.text, /fork/i);
+  assert.match(res.text, /drives the knight away/i);
+});
+
+test('allows tempo attack names the acting piece and sets allows branch for arrow alignment (23. b3 in iEMVpkNS)', () => {
+  const fenBefore = '5rk1/5p1p/r1p1p1pP/3nP3/1p6/8/1PP2PP1/1NKR3R w - - 0 23';
+  const fenAfter = '5rk1/5p1p/r1p1p1pP/3nP3/1p6/1P6/2P2PP1/1NKR3R b - - 0 23';
+  const res = explainMoveDebug({
+    ply: 45, label: 'mistake', san: 'b3', uci: 'b2b3', color: 'white',
+    fenBefore, fenAfter, bestUci: 'h1h4', bestScore: { cp: -30 }, bestPv: ['h1h4', 'a6a1', 'h4c4'],
+    playedScore: { cp: -105 }, replyUci: 'd5c3', replyScore: { cp: 105 }, replyPv: ['d5c3', 'd1e1', 'c6c5'],
+  });
+  assert.equal(res.primary?.branch, 'allows');
+  assert.match(res.text, /knight.*attacking the rook/i);
+});

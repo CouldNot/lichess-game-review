@@ -335,7 +335,7 @@ function rayAndForkFacts(nodes, node, next, gain, add) {
     && after.attackers(p.square, color).includes(to));
   const otherTarget = attacks.find((p) => p.square !== next.victim && (p.type === 'k'
     || (p.type !== 'p' && canCapture(after, p.square) > 0)));
-  if (next.move.from === to && attacks.some((p) => p.square === next.victim)
+  if (next.move.from === to && next.move.captured !== 'p' && attacks.some((p) => p.square === next.victim)
     && otherTarget && !canCapture(after, to)) {
     add('fork', 'tactic', node, [NAMES[move.piece], target, NAMES[otherTarget.type]],
       [to, next.victim, otherTarget.square], { ...meta, otherTarget: NAMES[otherTarget.type] }, gain);

@@ -33,6 +33,13 @@ test('arrowForPly matches chess.com 4-color convention', () => {
     { from: 'e8', to: 'f7', color: 'orange' });
   // Plain best -> no arrow
   assert.equal(arrowForPly({ color: 'white', label: 'best', uci: 'e2e4', best: 'e2e4' }, 'white'), null);
+  // Coach branch alignment: mistake/inaccuracy with explainBranch === 'allows' shows reply arrow (red/blue); 'misses' shows green
+  assert.deepEqual(arrowForPly({ color: 'white', label: 'mistake', tacticalError: false, explainBranch: 'allows', reply: 'd5c3', best: 'h1h4', uci: 'b2b3' }, 'white'),
+    { from: 'd5', to: 'c3', color: 'red' });
+  assert.deepEqual(arrowForPly({ color: 'black', label: 'inaccuracy', explainBranch: 'allows', reply: 'd5c3', best: 'h1h4', uci: 'b2b3' }, 'white'),
+    { from: 'd5', to: 'c3', color: 'blue' });
+  assert.deepEqual(arrowForPly({ color: 'white', label: 'mistake', tacticalError: true, explainBranch: 'misses', reply: 'd5c3', best: 'h1h4', uci: 'b2b3' }, 'white'),
+    { from: 'h1', to: 'h4', color: 'green' });
 });
 
 test('formatEval formats centipawns and mates from White POV', () => {

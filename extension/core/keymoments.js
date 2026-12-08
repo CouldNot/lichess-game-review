@@ -52,7 +52,9 @@ export function markKeyMoments(plies, P = CLASSIFY) {
 export function arrowForPly(p, viewerColor = 'white') {
   if (!p) return null;
   const toArrow = (uci, color) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), color });
-  const isPunish = p.label === 'blunder' || (p.label === 'mistake' && p.tacticalError);
+  const isPunish = p.label === 'blunder'
+    || (p.label === 'mistake' && (p.explainBranch ? p.explainBranch === 'allows' : p.tacticalError))
+    || (p.label === 'inaccuracy' && p.explainBranch === 'allows');
   if (isPunish && p.reply) {
     return toArrow(p.reply, p.color === viewerColor ? 'red' : 'blue');
   }

@@ -41,7 +41,9 @@
   function arrowForPly(p, viewerColor) {
     if (!p) return null;
     const toArrow = (uci, color) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), color });
-    const isPunish = p.label === 'blunder' || (p.label === 'mistake' && p.tacticalError);
+    const isPunish = p.label === 'blunder'
+      || (p.label === 'mistake' && (p.explainBranch ? p.explainBranch === 'allows' : p.tacticalError))
+      || (p.label === 'inaccuracy' && p.explainBranch === 'allows');
     if (isPunish && p.reply) {
       return toArrow(p.reply, p.color === viewerColor ? 'red' : 'blue');
     }
@@ -790,8 +792,14 @@
       chrome.runtime.sendMessage({ type: 'explain', args: p.explainArgs }, (res) => {
         if (chrome.runtime.lastError) return;
         const text = typeof res?.text === 'string' ? res.text : '';
+        const prevArrow = arrowForPly(p, myColor);
         p.explanation = text;
+        p.explainBranch = res?.branch ?? null;
         if (token === typeToken && activeInstance) {
+          const nextArrow = arrowForPly(p, myColor);
+          if (nextArrow?.color !== prevArrow?.color || nextArrow?.from !== prevArrow?.from || nextArrow?.to !== prevArrow?.to) {
+            renderBoardOverlay();
+          }
           streamCoachText(coachNote, text, plyIdx, token);
         }
       });
