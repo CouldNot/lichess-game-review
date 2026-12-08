@@ -1100,3 +1100,37 @@ test('a delayed skewer names the rear piece when it is won outright', () => {
     ...move, replyPv: ['d7h7', 'b6c7', 'd6c7', 'a8c8', 'd2e4'],
   }), /skewer/);
 });
+
+test('a forcing check can set up a later fork with a verified rook capture', () => {
+  const move = {
+    label: 'inaccuracy', color: 'white', ply: 61, san: 'Qxe4+', uci: 'd4e4',
+    fenBefore: '4k1r1/pr6/6q1/2B3p1/1P1Qp1p1/3P1PP1/8/2R2RK1 w - - 0 31',
+    fenAfter: '4k1r1/pr6/6q1/2B3p1/1P2Q1p1/3P1PP1/8/2R2RK1 b - - 0 31',
+    bestUci: 'd4e5', bestPv: ['d4e5', 'e8d8', 'e5d5', 'd8e8', 'f3e4'],
+    bestScore: { cp: 1527 }, playedScore: { cp: 602 }, replyUci: 'g6e4', replyPv: ['g6e4', 'f3e4', 'g8h8'],
+  };
+  assert.equal(explainMove(move), 'This misses an opportunity to win a rook through an eventual fork.');
+  assert.doesNotMatch(explainMove({
+    ...move,
+    fenBefore: move.fenBefore.replace('pr6/6q1', 'p7/1r4q1'),
+    fenAfter: move.fenAfter.replace('pr6/6q1', 'p7/1r4q1'),
+    bestPv: [...move.bestPv.slice(0, 4), 'd5g8', 'g6g8'],
+  }), /fork/);
+});
+
+test('a fork can win a pawn protected by the piece driven away', () => {
+  const move = {
+    label: 'miss', color: 'black', ply: 76, san: 'Rf6', uci: 'd6f6',
+    fenBefore: '6k1/5p1p/3r2p1/p7/Pp6/4NB1P/1P2QPPK/2q5 b - - 14 38',
+    fenAfter: '6k1/5p1p/5rp1/p7/Pp6/4NB1P/1P2QPPK/2q5 w - - 15 39',
+    bestUci: 'd6d2', bestPv: ['d6d2', 'e2b5', 'c1c7', 'h2g1', 'd2b2'],
+    bestScore: { cp: 0 }, playedScore: { cp: -358 }, replyUci: 'b2b3', replyPv: ['b2b3', 'h7h5'],
+  };
+  assert.equal(explainMove(move), 'This misses an opportunity to win a pawn through a fork.');
+  assert.doesNotMatch(explainMove({
+    ...move,
+    fenBefore: move.fenBefore.replace('4NB1P/1P2QPPK', '1P2NB1P/4QPPK'),
+    fenAfter: move.fenAfter.replace('4NB1P/1P2QPPK', '1P2NB1P/4QPPK'),
+    replyUci: undefined, replyPv: undefined,
+  }), /fork/);
+});

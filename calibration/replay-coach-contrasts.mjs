@@ -24,6 +24,14 @@ function follow(fen, san) {
   return { uci: move.lan, fen: chess.fen(), mate: chess.isCheckmate(), draw: chess.isDraw() };
 }
 
+function observedLine(fen, sans, first) {
+  if (!sans?.length) return null;
+  const chess = new Chess(fen);
+  const line = sans.map((san) => chess.move(san).lan);
+  if (line[0] !== first) throw new Error('Observed continuation starts with a different move');
+  return line;
+}
+
 const cases = (await fs.readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 if (!cases.length) throw new Error('The input must contain at least one position');
 const positions = cases.map(({ fenBefore, san, ply = 1 }) => {
@@ -39,8 +47,8 @@ const positions = cases.map(({ fenBefore, san, ply = 1 }) => {
     sacrifice: chess.isGameOver() ? 0 : newSacrifice(fenBefore, fenAfter, move, MATERIAL.values[move.captured] ?? 0),
   };
 });
-const branches = align ? cases.map(({ bestMove, replySan, replyLine }, i) => ({
-  best: follow(positions[i].fenBefore, bestMove),
+const branches = align ? cases.map(({ bestMove, bestLine, replySan, replyLine }, i) => ({
+  best: follow(positions[i].fenBefore, bestMove ?? bestLine?.[0]),
   reply: follow(positions[i].fenAfter, replySan ?? replyLine?.[0]),
 })) : [];
 const searchable = (branch) => branch && !branch.mate && !branch.draw ? branch.fen : null;
@@ -72,18 +80,19 @@ try {
         playedScore: input.played, secondScore: best?.uci === input.best?.uci ? input.second?.score : undefined,
         replyUci: reply.uci, replyScore: reply.score, replyPv: reply.pv };
       output.aligned = {
-        bestSan: reference.bestMove ?? bestSan,
+        bestSan: reference.bestMove ?? reference.bestLine?.[0] ?? bestSan,
         bestSource: branch.best ? 'chess.com' : 'local',
         replySan: reference.replySan ?? reference.replyLine?.[0] ?? replySan,
         replySource: branch.reply ? 'chess.com' : 'local',
         label: reference.label,
         explanation: explainMove(alignedInput),
       };
-      if (reference.replyLine?.length) {
-        const chess = new Chess(position.fenAfter);
-        const replyPv = reference.replyLine.map((san) => chess.move(san).lan);
-        if (replyPv[0] !== reply.uci) throw new Error('Observed reply does not match the first move of its line');
-        output.observedReplyExplanation = explainMove({ ...alignedInput, replyPv });
+      const bestPv = observedLine(position.fenBefore, reference.bestLine, best?.uci);
+      const replyPv = observedLine(position.fenAfter, reference.replyLine, reply.uci);
+      if (bestPv || replyPv) {
+        const explanation = explainMove({ ...alignedInput, bestPv: bestPv ?? best?.pv, replyPv: replyPv ?? reply.pv });
+        if (bestPv) output.observedLineExplanation = explanation;
+        else output.observedReplyExplanation = explanation;
       }
     }
     console.log(JSON.stringify(output));

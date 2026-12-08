@@ -163,7 +163,7 @@ function isSquareDefendedBy(board, sq, sideColor) {
  * - 1 genuinely threatened non-king piece + 1 undefended enemy pawn.
  * Rejects moves where the forking piece immediately hangs, or where a target is a defended lower/equal piece.
  */
-export function detectFork(fen, uci) {
+function detectForkTargets(fen, uci) {
   if (!fen || !uci) return null;
   try {
     const chess = new Chess(fen);
@@ -186,22 +186,108 @@ export function detectFork(fen, uci) {
           return false;
         }
         return VAL[x.captured] > VAL[m.piece] || isUndefendedCapture(probe, x);
-      })
-      .map((x) => x.captured);
+      });
     if (chess.inCheck()) {
       const king = chess.findPiece({ type: 'k', color: chess.turn() })[0];
-      if (chess.attackers(king, m.color).includes(m.to)) nonPawns.push('k');
+      if (chess.attackers(king, m.color).includes(m.to)) nonPawns.push({ captured: 'k', to: king });
     }
-    if (nonPawns.length >= 2) {
-      nonPawns.sort((a, b) => VAL[b] - VAL[a]);
-      return { pieces: [NAMES[nonPawns[0]], NAMES[nonPawns[1]]] };
-    }
-    if (nonPawns.length === 1 && nonPawns[0] !== 'k') {
+    if (nonPawns.length >= 2) return nonPawns.sort((a, b) => VAL[b.captured] - VAL[a.captured]);
+    if (nonPawns.length === 1 && nonPawns[0].captured !== 'k') {
       const undefPawn = capMoves.find((x) => x.captured === 'p' && isUndefendedCapture(probe, x));
-      if (undefPawn) return { pieces: [NAMES[nonPawns[0]], 'pawn'] };
+      if (undefPawn) return [nonPawns[0], undefPawn];
     }
     return null;
   } catch { return null; }
+}
+
+export function detectFork(fen, uci) {
+  const targets = detectForkTargets(fen, uci);
+  return targets && { pieces: targets.slice(0, 2).map((target) => NAMES[target.captured]) };
+}
+
+function forkOnPawnDefender(fen, pv) {
+  if (!fen || !pv || pv.length < 3) return null;
+  try {
+    const chess = new Chess(fen);
+    const move = chess.move(toMoveObj(pv[0]));
+    if (chess.inCheck()) return null;
+    const afterFork = chess.fen();
+    const defender = chess.move(toMoveObj(pv[1]));
+    if (VAL[defender.piece] <= VAL[move.piece] || defender.captured) return null;
+
+    // Check whether the threatened piece was also responsible for defending the pawn.
+    const pass = afterFork.split(' ');
+    pass[1] = move.color;
+    pass[3] = '-';
+    const beforeDefense = new Chess(pass.join(' '));
+    const captures = beforeDefense.moves({ square: move.to, verbose: true }).filter((take) => take.captured);
+    const landed = pv[2].startsWith(move.to) ? pv[2] : pv[4];
+    const pawn = captures.find((take) => take.lan === landed && take.captured === 'p');
+    if (!pawn || !captures.some((take) => take.to === defender.from)) return null;
+    const originallyDefended = new Chess(pawn.after);
+    const recapture = originallyDefended.moves({ square: defender.from, verbose: true })
+      .some((take) => take.to === pawn.to && take.captured);
+    if (!recapture) return null;
+
+    let payoff;
+    for (const next of pv.slice(2, landed === pv[2] ? 3 : 5)) payoff = chess.move(toMoveObj(next));
+    return payoff?.captured === 'p' && exchangeGain(chess, pawn.to) === 0
+      ? { gain: VAL.p, piece: 'pawn' } : null;
+  } catch { return null; }
+}
+
+/** Verify that an attacker's second turn forks two targets and can win one of them. */
+function winningDelayedFork(fen, pv) {
+  if (!fen || !pv || pv.length < 4) return null;
+  const [setup, response, fork, defense, payoff] = pv;
+  try {
+    const chess = new Chess(fen);
+    const first = chess.move(toMoveObj(setup));
+    const forcedSetup = chess.inCheck();
+    chess.move(toMoveObj(response));
+    const opp = first.color === 'w' ? 'b' : 'w';
+    const balance = (position) => matScore(countPieces(position, first.color)) - matScore(countPieces(position, opp));
+    const targets = detectForkTargets(chess.fen(), fork);
+    if (!targets) {
+      const pawn = forkOnPawnDefender(chess.fen(), pv.slice(2));
+      const cost = Math.max(0, balance(fen) - balance(chess.fen()));
+      return pawn && pawn.gain > cost ? { ...pawn, gain: pawn.gain - cost, delayed: true } : null;
+    }
+    const move = chess.move(toMoveObj(fork));
+    const givesCheck = chess.inCheck();
+    const reply = chess.move(toMoveObj(defense));
+    const earlierTargets = detectForkTargets(fen, fork);
+    const currentTargets = targets.filter((target) => target.to !== reply.from && target.to !== reply.to);
+    const captures = chess.moves({ square: move.to, verbose: true });
+    const costSoFar = Math.max(VAL[reply.captured] ?? 0, balance(fen) - balance(chess.fen()));
+    const verifyCapture = (capture) => {
+      const target = currentTargets.find((item) => item.to === capture.to && item.captured === capture.captured);
+      if (!target || earlierTargets?.some((item) => item.to === target.to && item.captured === target.captured)) return null;
+      const cost = exchangeGain(new Chess(capture.after), capture.to);
+      const gain = VAL[capture.captured] - cost - costSoFar;
+      return gain > 0 ? { gain, piece: cost || costSoFar ? null : NAMES[capture.captured], delayed: true } : null;
+    };
+    const played = captures.find((capture) => capture.lan === payoff);
+    if (played) {
+      const win = verifyCapture(played);
+      if (win) return win;
+    }
+    if (forcedSetup && givesCheck && reply.piece === 'k') {
+      const wins = captures.map(verifyCapture).filter(Boolean);
+      return wins.sort((a, b) => b.gain - a.gain)[0] ?? null;
+    }
+  } catch {}
+  return null;
+}
+
+function winningForkSequence(fen, pv) {
+  return winningDelayedFork(fen, pv) || forkOnPawnDefender(fen, pv);
+}
+
+function explainForkWin(fork, prefix) {
+  const target = fork.piece ? `a ${fork.piece}` : 'material';
+  const motif = fork.delayed ? 'an eventual fork' : 'a fork';
+  return `${prefix} ${target} through ${motif}.`;
 }
 
 function findPinOrSkewerFromSq(board, f0, r0, pieceType, color, fen) {
@@ -303,8 +389,8 @@ function winningDelayedSkewer(fen, pv) {
   } catch { return null; }
 }
 
-function explainDelayedSkewer(skewer, prefix) {
-  const target = skewer.piece ? `a ${skewer.piece}` : 'material';
+function explainDelayedSkewer(tactic, prefix) {
+  const target = tactic.piece ? `a ${tactic.piece}` : 'material';
   return `${prefix} ${target} through an eventual skewer.`;
 }
 
@@ -1805,6 +1891,10 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     if (skewer && skewer.gain > (winningDelayedSkewer(fenBefore, [uci, ...(replyPv ?? [])])?.gain ?? 0)) {
       return explainDelayedSkewer(skewer, 'This misses an opportunity to win');
     }
+    const fork = winningForkSequence(fenBefore, bestPv);
+    if (fork && fork.gain > (winningForkSequence(fenBefore, [uci, ...(replyPv ?? [])])?.gain ?? 0)) {
+      return explainForkWin(fork, 'This misses an opportunity to win');
+    }
   }
   if (bestUci !== uci && offersDecoy(fenBefore, bestUci) && !offersDecoy(fenBefore, uci)) {
     return 'This misses an opportunity to decoy a piece away from its post.';
@@ -2103,6 +2193,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (check) return `This will win material through a ${check.kind}.`;
     const skewer = replyPv?.length && winningDelayedSkewer(fenBefore, [uci, ...replyPv]);
     if (skewer) return explainDelayedSkewer(skewer, 'This will win');
+    const laterFork = replyPv?.length && winningForkSequence(fenBefore, [uci, ...replyPv]);
+    if (laterFork) return explainForkWin(laterFork, 'This will win');
     const equalTrade = equalCaptureSequence(m, replyPv);
     if (equalTrade) return equalTrade;
     const fork = detectFork(fenBefore, uci);
@@ -2308,6 +2400,8 @@ export function explainMove({
     if (check) return `This will win material through a ${check.kind}.`;
     const skewer = replyPv?.length && winningDelayedSkewer(fenBefore, [uci, ...replyPv]);
     if (skewer) return explainDelayedSkewer(skewer, 'This will win');
+    const laterFork = replyPv?.length && winningForkSequence(fenBefore, [uci, ...replyPv]);
+    if (laterFork) return explainForkWin(laterFork, 'This will win');
     if (replyPv?.[0]?.slice(2, 4) === uci?.slice(2, 4) && fenBefore && uci) {
       const equalTrade = equalCaptureSequence(moveOnBoard(fenBefore, uci), replyPv);
       if (equalTrade) return equalTrade;
@@ -2420,6 +2514,8 @@ export function explainMove({
       if (trapped) return `This allows the ${trapped} to be trapped.`;
       const skewer = replyPv?.[0] === replyUci ? winningDelayedSkewer(fenAfter, replyPv) : null;
       if (skewer) return explainAlso(explainDelayedSkewer(skewer, 'This allows the opponent to win'));
+      const laterFork = replyPv?.[0] === replyUci ? winningForkSequence(fenAfter, replyPv) : null;
+      if (laterFork) return explainAlso(explainForkWin(laterFork, 'This allows the opponent to win'));
       const lost = replyPv?.[0] === replyUci ? detectLostPieceInPv(fenBefore, fenAfter, replyPv, me) : null;
       if (lost === 'the exchange' && san?.startsWith('R') && uci?.slice(2, 4) === replyUci.slice(2, 4)) {
         return explainAlso('This moves the rook to an unsafe square and loses the exchange.');
@@ -2482,18 +2578,18 @@ export function explainMove({
         return action ? action + ' ' + reason : reason;
       }
     }
-    if (action) return action;
     if (replyPv?.[0] === replyUci && bestPv?.[0] === bestUci) {
-      const skewer = winningDelayedSkewer(fenAfter, replyPv);
-      if (skewer) {
-        const best = moveOnBoard(fenBefore, bestUci);
-        const bestReply = best && winningDelayedSkewer(best.after, bestPv.slice(1));
-        const sameLine = best && winningDelayedSkewer(best.after, replyPv);
-        if (best && skewer.gain > Math.max(bestReply?.gain ?? 0, sameLine?.gain ?? 0)) {
-          return explainDelayedSkewer(skewer, 'This allows the opponent to win');
+      const best = moveOnBoard(fenBefore, bestUci);
+      for (const [motif, find] of [['skewer', winningDelayedSkewer], ['fork', winningForkSequence]]) {
+        const found = motif === 'skewer' && action ? null : find(fenAfter, replyPv);
+        if (found && best && found.gain > Math.max(find(best.after, bestPv.slice(1))?.gain ?? 0,
+          find(best.after, replyPv)?.gain ?? 0)) {
+          return motif === 'fork' ? explainForkWin(found, 'This allows the opponent to win')
+            : explainDelayedSkewer(found, 'This allows the opponent to win');
         }
       }
     }
+    if (action) return action;
     const transition = explainEvaluationTransition(bestScore, playedScore, me);
     if (transition && replyUci && replyPv?.[0] === replyUci
       && replyUci.slice(2, 4) === uci?.slice(2, 4)
