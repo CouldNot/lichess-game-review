@@ -265,7 +265,11 @@ function winningDelayedFork(fen, pv) {
       if (!target || earlierTargets?.some((item) => item.to === target.to && item.captured === target.captured)) return null;
       const cost = exchangeGain(new Chess(capture.after), capture.to);
       const gain = VAL[capture.captured] - cost - costSoFar;
-      return gain > 0 ? { gain, piece: cost || costSoFar ? null : NAMES[capture.captured], delayed: true } : null;
+      if (gain <= 0) return null;
+      const compensated = cost > 0 || costSoFar > 0;
+      const compensatedQueen = compensated && capture.captured === 'q'
+        && countPieces(fen, first.color).q === countPieces(capture.after, first.color).q;
+      return { gain, piece: compensated ? null : NAMES[capture.captured], delayed: true, compensatedQueen };
     };
     const played = captures.find((capture) => capture.lan === payoff);
     if (played) {
@@ -918,6 +922,19 @@ function pvNetMaterialChange(fenStart, pv, forColor, { targetSq, sliderSq, fenBe
   } catch { return null; }
 }
 
+/** Name a newly pinned piece when the pinning move wins it in the continuation. */
+function winningAbsolutePinInLine(fen, pv) {
+  if (!pv?.[2]) return null;
+  const move = moveOnBoard(fen, pv[0]);
+  if (!move || !RAYS[move.piece]) return null;
+  const pin = detectNewPinOrSkewer(fen, pv[0]);
+  if (pin?.kind !== 'pin' || pin.back !== 'king') return null;
+  const result = pvNetMaterialChange(move.after, pv.slice(1), move.color, {
+    targetSq: pin.firstSq, sliderSq: move.to, fenBefore: fen,
+  });
+  return result?.settledTargetCapture && result.netDelta >= VAL[pin.firstType] ? pin.front : null;
+}
+
 /** Find a gain from a discovered check or a forcing check that sets up a fork. */
 function winningCheckContinuation(fen, uci, pv) {
   if (!fen || !uci || pv?.[0] !== uci || pv.length < 2) return null;
@@ -1044,12 +1061,17 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
   try {
     const chess = new Chess(fenAfter);
     let lastQuietFen = fenAfter;
-    const moves = pv.slice(0, MATERIAL.plies);
+    const moves = pv.slice(0, MATERIAL.plies + MATERIAL.recaptureTailPlies);
+    let captureSquare = null;
     for (let k = 0; k < moves.length; k++) {
+      if (k >= MATERIAL.plies && moves[k].slice(2, 4) !== captureSquare) break;
       const m = chess.move(toMoveObj(moves[k]));
       if (!m) break;
       if (k === 0 && !m.captured && !chess.inCheck() && !detectPieceAttack(fenAfter, moves[0])) return null;
-      const next = moves[k + 1];
+      captureSquare = m.captured ? m.to : null;
+      const following = moves[k + 1];
+      // Finish a recapture chain already in progress at the normal search horizon.
+      const next = k + 1 < MATERIAL.plies || following?.slice(2, 4) === captureSquare ? following : null;
       const nextIsCapture = Boolean(next && chess.get(next.slice(2, 4)));
       const pendingRecapture = !next && Boolean(m.captured) &&
         chess.moves({ verbose: true }).some((x) => x.to === m.to && x.captured);
@@ -1066,6 +1088,7 @@ function detectLostPieceInPv(fenBefore, fenAfter, pv, moverColor) {
     })();
     if (netLoss < 1) return null;
     if (firstQuiet && !['q', 'r', 'b', 'n'].some((t) => (bMe[t] - aMe[t]) > (bOpp[t] - aOpp[t]))) return null;
+    if (netLoss >= VAL.q - VAL.r && bMe.q - aMe.q > bOpp.q - aOpp.q) return 'a queen';
     return describeMaterialSwing(bMe, aMe, bOpp, aOpp, netLoss);
   } catch { return null; }
 }
@@ -2779,6 +2802,7 @@ export function explainMove({
       const skewer = replyPv?.[0] === replyUci ? winningDelayedSkewer(fenAfter, replyPv) : null;
       if (skewer) return explainAlso(explainDelayedSkewer(skewer, 'This allows the opponent to win'));
       const laterFork = replyPv?.[0] === replyUci ? winningForkSequence(fenAfter, replyPv) : null;
+      if (laterFork?.compensatedQueen) return explainAlso('This leads to losing a queen.');
       if (laterFork) return explainAlso(explainForkWin(laterFork, 'This allows the opponent to win'));
       const lost = replyPv?.[0] === replyUci ? detectLostPieceInPv(fenBefore, fenAfter, replyPv, me) : null;
       if (lost === 'the exchange' && san?.startsWith('R') && uci?.slice(2, 4) === replyUci.slice(2, 4)) {
@@ -2835,6 +2859,14 @@ export function explainMove({
     const ignoredPinned = label !== 'inaccuracy' && uci !== bestUci
       && ignoredPinnedCapture(fenAfter, replyUci, moveOnBoard(fenBefore, bestUci));
     if (ignoredPinned) return `That leaves a ${ignoredPinned} open to being captured.`;
+    const pinned = replyPv?.[0] === replyUci && winningAbsolutePinInLine(fenAfter, replyPv);
+    if (pinned && bestPv?.[0] === bestUci && bestUci !== uci) {
+      const best = moveOnBoard(fenBefore, bestUci);
+      if (best && !winningAbsolutePinInLine(best.after, bestPv.slice(1))
+        && !winningAbsolutePinInLine(best.after, replyPv)) {
+        return `This permits the opponent to win a ${pinned} by pinning a piece to the king.`;
+      }
+    }
     // Distinguish a single winning continuation from a generally favorable position.
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;

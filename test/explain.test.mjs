@@ -1332,3 +1332,41 @@ test('a fork can target a defended piece when recapturing would lose material', 
   const pinRemoved = fen.replace('rnRbk2r/5ppp', 'rnRb3r/4kppp').replace('Kkq', 'K');
   assert.equal(detectFork(pinRemoved, uci), null);
 });
+
+test('finish an ongoing exchange before naming the queen lost for a rook', () => {
+  const args = {
+    label: 'mistake', san: 'Rd1', color: 'white', uci: 'e1d1', tacticalError: true,
+    fenBefore: '2kr3r/pp2RpQ1/8/7p/7P/2P5/1P3qP1/2K1R3 w - - 3 25',
+    fenAfter: '2kr3r/pp2RpQ1/8/7p/7P/2P5/1P3qP1/2KR4 b - - 4 25',
+    bestUci: 'g7g5', bestScore: {cp: 42}, playedScore: {cp: -778},
+    replyUci: 'd8d1', replyPv: ['d8d1', 'c1d1', 'h8d8', 'g7d4', 'd8d4', 'c3d4', 'f2d4', 'd1e2'],
+  };
+  assert.equal(explainMove(args), 'This loses a queen.');
+  assert.equal(explainMove({...args, replyPv: args.replyPv.slice(0, 6)}), 'This allows a strong check.');
+});
+
+test('a delayed fork can cost the queen even when it wins back two minor pieces', () => {
+  const args = {
+    label: 'mistake', san: 'f5', color: 'black', uci: 'f7f5', tacticalError: true,
+    fenBefore: '2kr3r/p2qnpb1/2n1b2p/3p2p1/2pP4/2P2NB1/P2N1PPP/1R1QRBK1 b - - 1 16',
+    fenAfter: '2kr3r/p2qn1b1/2n1b2p/3p1pp1/2pP4/2P2NB1/P2N1PPP/1R1QRBK1 w - - 0 17',
+    bestUci: 'd8g8', bestScore: {cp: -382}, playedScore: {cp: -676},
+    replyUci: 'd2b3', replyPv: ['d2b3', 'f5f4', 'b3c5', 'f4g3', 'c5d7', 'g3f2', 'g1f2', 'c8d7'],
+  };
+  assert.equal(explainMove(args), 'This leads to losing a queen.');
+  assert.notEqual(explainMove({...args, replyPv: args.replyPv.slice(0, 4)}), 'This leads to losing a queen.');
+});
+
+test('a newly pinned rook can be the main reason even when the move is an inaccuracy', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Re5', color: 'black', uci: 'e8e5',
+    fenBefore: '4r3/2kr4/6R1/p1pP2B1/4p3/1P3pP1/P2R1P2/6K1 b - - 1 36',
+    fenAfter: '8/2kr4/6R1/p1pPr1B1/4p3/1P3pP1/P2R1P2/6K1 w - - 2 37',
+    bestUci: 'e8h8', bestScore: {cp: -569}, playedScore: {cp: -938},
+    bestPv: ['e8h8', 'd5d6', 'c7c6', 'g5e7'],
+    replyUci: 'g5f4', replyPv: ['g5f4', 'd7f7', 'g6g7', 'f7g7', 'f4e5', 'c7d7', 'e5g7'],
+  };
+  const win = 'This permits the opponent to win a rook by pinning a piece to the king.';
+  assert.equal(explainMove(args), win);
+  assert.notEqual(explainMove({...args, replyPv: args.replyPv.slice(0, 4)}), win);
+});

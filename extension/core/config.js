@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '90';
+export const CONFIG_VERSION = '91';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -43,6 +43,7 @@ export const PRESSURE_VERIFICATION = {
 export const MATERIAL = {
   values: { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 },
   plies: 6,
+  recaptureTailPlies: 3,
   blunderLoss: 1,   // pawns of material a blunder must lose (tuned on chess.com reviews)
 };
 
