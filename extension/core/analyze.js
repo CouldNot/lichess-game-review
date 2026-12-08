@@ -82,12 +82,14 @@ function isForkReply(fenAfter, replyUci) {
 
 /** The most the opponent (to move in `chess`) can win by capturing one of `color`'s pieces (not pawns or king). */
 function mostEnPrise(chess, color) {
+  const targets = new Set();
+  for (const m of chess.moves({ verbose: true })) {
+    if (m.captured && m.captured !== 'p' && m.captured !== 'k') targets.add(m.to);
+  }
   let most = 0;
-  for (const row of chess.board()) {
-    for (const sq of row) {
-      if (!sq || sq.color !== color || sq.type === 'p' || sq.type === 'k') continue;
-      most = Math.max(most, exchangeGain(chess, sq.square));
-    }
+  for (const sq of targets) {
+    const piece = chess.get(sq);
+    if (piece && piece.color === color) most = Math.max(most, exchangeGain(chess, sq));
   }
   return most;
 }
@@ -126,6 +128,7 @@ function onlyPawnAtRiskAfterEqualExchange(chess, color) {
  */
 export function newSacrifice(fenBefore, fenAfter, move, capturedValue) {
   const after = sacrificedMaterial(fenAfter, move.color, capturedValue);
+  if (after <= 0) return 0;
   if (capturedValue === 0 && after === MATERIAL.values.p
     && onlyPawnAtRiskAfterEqualExchange(new Chess(fenAfter), move.color)) return 0;
   const before = new Chess(fenBefore);
@@ -222,6 +225,7 @@ export function preparePlies(sans, book) {
     const legalMoves = chess.moves().length;
     const m = chess.move(san);
     const fenAfter = chess.fen();
+    const isBook = Object.hasOwn(book, positionKey(fenAfter));
     return {
       ply: i + 1,
       color: m.color === 'w' ? 'white' : 'black',
@@ -230,11 +234,11 @@ export function preparePlies(sans, book) {
       to: m.to,
       captured: Boolean(m.captured),
       legalMoves,
-      book: Object.hasOwn(book, positionKey(fenAfter)),
+      book: isBook,
       fenBefore,
       fenAfter,
       terminal: chess.isCheckmate() ? 'mate' : (chess.isStalemate() || chess.isInsufficientMaterial()) ? 'draw' : null,
-      sacrifice: chess.isGameOver() ? 0 : newSacrifice(fenBefore, fenAfter, m, m.captured ? MATERIAL.values[m.captured] : 0),
+      sacrifice: (chess.isGameOver() || (isBook && i < BOOK_MAX_PLY)) ? 0 : newSacrifice(fenBefore, fenAfter, m, m.captured ? MATERIAL.values[m.captured] : 0),
     };
   });
 }
