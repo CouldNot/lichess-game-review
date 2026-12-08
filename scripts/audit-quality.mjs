@@ -6,7 +6,7 @@ import { Chess } from '../extension/vendor/chess.js';
 import { classificationInput, labelPlies } from '../extension/core/analyze.js';
 import { ERROR_LABELS } from '../extension/core/coach/contrast.js';
 import { explainMoveDebug } from '../extension/core/explain.js';
-import { coachRegressions } from '../test/fixtures/coach-regressions.mjs';
+import { coachRegressions, refinementRegressions } from '../test/fixtures/coach-regressions.mjs';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
 const strata = [
@@ -19,7 +19,9 @@ const strata = [
   ['great', 3],
   ['best', 3],
 ];
-const limit = 4 + strata.reduce((sum, [, count]) => sum + count, 0);
+const regressions = { ...coachRegressions, ...refinementRegressions };
+const fixedCount = Object.keys(regressions).length;
+const limit = fixedCount + strata.reduce((sum, [, count]) => sum + count, 0);
 const negative = (row) => ERROR_LABELS.has(row.args.label);
 const rated = (row) => row.ratings.length === 2 && row.ratings.every((rating) => rating >= 1800 && rating <= 2100);
 function shuffleKey(row) {
@@ -29,8 +31,6 @@ function shuffleKey(row) {
 }
 const keyOf = (row) => `${row.id}/${row.args.ply}`;
 
-const generic = /^(?:(?:The game|The advantage|White|Black|A (?:slightly )?more accurate move|There was a stronger move)\b|This (?:allows a strong reply|misses a strong continuation|lets a winning advantage slip|gives away the advantage|gives (?:up the advantage|the opponent (?:the advantage|a winning edge))))/i;
-const isVague = (text) => !text.trim() || generic.test(text);
 const pct = (n, d) => d ? `${(n * 100 / d).toFixed(1)}% (${n}/${d})` : 'n/a';
 
 function sample(rows) {
@@ -57,8 +57,8 @@ function sample(rows) {
           : row.args.label === bucket && row.args.ply > 22));
   }
   // A local corpus can lack one of the rating or label strata. Keep the sample size stable.
-  if (selected.length < limit - 4) pick('additional error', limit - 4 - selected.length, negative);
-  return [...Object.entries(coachRegressions).map(([id, args]) => ({ id, args, ratings: [], bucket: 'regression' })), ...selected];
+  if (selected.length < limit - fixedCount) pick('additional error', limit - fixedCount - selected.length, negative);
+  return [...Object.entries(regressions).map(([id, args]) => ({ id, args, ratings: [], bucket: 'regression' })), ...selected];
 }
 
 function scoreString(score) {
@@ -106,10 +106,10 @@ function average(grades) {
     (grades.reduce((n, entry) => n + entry.v2[axis], 0) / grades.length).toFixed(2)).join(' / ');
 }
 
-function makeReport(rows, counts, games, gradebook, historicReport) {
+function makeReport(rows, counts, games, gradebook, historicReport, reviewedCopy) {
   const withGrade = rows.filter((row) => {
     const grade = gradebook[keyOf(row)];
-    return grade?.v2?.length === 3 && grade.v2.every((score) =>
+    return reviewedCopy.get(keyOf(row)) === md(row.text) && grade?.v2?.length === 3 && grade.v2.every((score) =>
       Number.isInteger(score) && score >= 1 && score <= 5);
   });
   const grades = withGrade.map((row) => gradebook[keyOf(row)]);
@@ -119,21 +119,21 @@ function makeReport(rows, counts, games, gradebook, historicReport) {
   const findings = [
     '# Coach quality review',
     '',
-    `The corpus contains ${games} cached games. The sample contains ${rows.length} moves, including ${rows.filter(rated).length} from ${ratedGames} games with both players rated 1800–2100 and four fixed regressions.`,
+    `The corpus contains ${games} cached games. The sample contains ${rows.length} moves, including ${rows.filter(rated).length} from ${ratedGames} games with both players rated 1800–2100 and ${fixedCount} fixed regressions.`,
     'The sample is stratified by rating, label and game, independently of the coach’s output.',
     '',
     '| Check | Result |',
     '| --- | ---: |',
     `| Generic copy on all cached errors | ${pct(counts.generic, counts.errors)} |`,
-    `| Generic copy on sampled errors | ${pct(sampledErrors.filter((r) => isVague(r.text)).length, sampledErrors.length)} |`,
+    `| Generic copy on sampled errors | ${pct(sampledErrors.filter((r) => !r.primary).length, sampledErrors.length)} |`,
     `| Subjective mean (point / depth / tone, ${grades.length} reviews) | ${average(grades)} |`,
     '',
-    `The rubric scores come from the AI-reviewed [original v1 and v2 comparison](${historicReport}). The current explanations and candidate facts are regenerated from the cached games.`,
+    `Rubric scores are shown for matching wording from the AI-reviewed [original v1 and v2 comparison](${historicReport}). This run regenerates the explanations and candidate facts from cached games.`,
     '',
     '- **Point** · 1 gives the wrong reason, 3 names a relevant feature, 5 identifies the decisive chess point.',
     '- **Depth** · 1 is generic, 3 gives one concrete reason, 5 connects cause and consequence or explains both sides of a major contrast.',
     '- **Tone** · 1 is awkward or misleading, 3 is serviceable, 5 is concise and natural coaching English.',
-    '- **Vagueness** is the share of errors with generic evaluation or “stronger move” boilerplate. This metric applies to Blunder, Mistake, Miss and Inaccuracy.',
+    '- **Vagueness** is the share of errors where no concrete fact was selected. This metric applies to Blunder, Mistake, Miss and Inaccuracy.',
     '',
     '## Move review',
     '',
@@ -185,8 +185,8 @@ function scan({ games, book, evals, countAll, recordFallbacks }) {
       rows.push(row);
       if (countAll && negative(row)) {
         counts.errors++;
-        const { text } = explainMoveDebug(args);
-        if (isVague(text)) {
+        const { text, primary } = explainMoveDebug(args);
+        if (!primary) {
           counts.generic++;
           if (recordFallbacks) fallbacks.push({ id: game.id, label: args.label, san: args.san, text });
         }
@@ -220,8 +220,16 @@ if (!isMainThread) {
   const review = fs.existsSync(gradePath) ? JSON.parse(fs.readFileSync(gradePath, 'utf8')) : {};
   const output = process.argv.find((arg) => arg.startsWith('--output='))?.slice(9)
     ?? 'calibration/coach-review.md';
-  const historicReport = path.relative(path.dirname(output), 'calibration/coach-v2-review.md');
-  fs.writeFileSync(output, makeReport(rows, counts, covered, review.moves ?? review, historicReport));
+  const historicalPath = 'calibration/coach-v2-review.md';
+  const historicReport = path.relative(path.dirname(output), historicalPath);
+  const historical = fs.readFileSync(historicalPath, 'utf8');
+  const reviewedCopy = new Map(historical.split('\n').flatMap((row) => {
+    const match = row.match(/^\| \[[^\]]+\]\(#(.+)\) · /);
+    if (!match) return [];
+    const key = match[1].replace(/-(\d+)$/, '/$1');
+    return [[key, row.split(' | ')[3]]];
+  }));
+  fs.writeFileSync(output, makeReport(rows, counts, covered, review.moves ?? review, historicReport, reviewedCopy));
   if (fallbackPath) fs.writeFileSync(fallbackPath, JSON.stringify(results.flatMap((result) => result.fallbacks), null, 2) + '\n');
   console.log(`Reviewed ${rows.length} sample moves from ${covered} cached games. Generic errors: ${pct(counts.generic, counts.errors)}.`);
   console.log(`Wrote ${output}`);

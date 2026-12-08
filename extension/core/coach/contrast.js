@@ -25,6 +25,10 @@ function shared(fact, alternative) {
       && (fact.id !== 'shatters_king_shield' || alternative.id === fact.id);
   }
   if (fact.id !== alternative.id) return false;
+  if (fact.id === 'mate_threat') return true;
+  if (fact.id === 'promotion_threat' || fact.id === 'promotion_stoppage') {
+    return fact.meta.pawnId === alternative.meta.pawnId && alternative.materialDelta >= fact.materialDelta;
+  }
   if (fact.id === 'opens_king_line') {
     return fact.meta.king === alternative.meta.king && fact.squares[1] === alternative.squares[1]
       && (!fact.meta.checks || alternative.meta.checks);
@@ -54,7 +58,7 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         if (MATES.has(fact.id) && args.bestScore?.mate < 0
           && -args.bestScore.mate <= fact.meta.mateIn + 2) return false;
         if (fact.domain === 'positional'
-          && !['rook_seventh', 'creates_passer', 'kicks_piece', 'rook_file', 'knight_outpost', 'advances_passer', 'attacks_piece', 'gains_tempo', 'pressure_on_pin', 'builds_pressure'].includes(fact.id)) return false;
+          && !['rook_seventh', 'creates_passer', 'kicks_piece', 'rook_file', 'knight_outpost', 'advances_passer', 'attacks_piece', 'gains_tempo', 'pressure_on_pin', 'builds_pressure', 'pawn_break'].includes(fact.id)) return false;
         if (fact.domain === 'trade' && fact.materialDelta <= 0) return false;
         return error && !bestOpponent.some((candidate) => shared(fact, candidate));
       case 'misses':

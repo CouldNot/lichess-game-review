@@ -273,6 +273,21 @@ function auditLine(fen, pv) {
   return line;
 }
 
+function witnessedCaptureCost(line, ply) {
+  const current = line[ply];
+  if (!current?.move.captured) return null;
+  const { move, after } = current;
+  const victim = move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
+  const previous = line[ply - 1]?.move;
+  const next = line[ply + 1]?.move;
+  const takesPrevious = previous?.captured && previous.to === victim;
+  const recaptured = next?.captured && next.to === move.to;
+  const priorCost = takesPrevious ? PIECE_VAL[previous.captured] : 0;
+  const immediateCost = recaptured ? PIECE_VAL[move.promotion ? 'p' : next.captured] : 0;
+  const see = exchangeGain(after, move.to);
+  return priorCost + (move.promotion && recaptured ? immediateCost : Math.max(see, immediateCost));
+}
+
 function auditCoachFacts(args, debug, push) {
   const withHead = (head, pv = []) => !head ? pv : pv[0] === head ? pv : [head];
   const reply = args.replyUci || args.replyPv?.length ? withHead(args.replyUci, args.replyPv ?? [])
@@ -283,6 +298,14 @@ function auditCoachFacts(args, debug, push) {
     best: auditLine(args.fenBefore, best),
     reply: auditLine(args.fenAfter, reply),
   };
+  const selected = [debug.primary, debug.secondary].filter(Boolean);
+  const freeClaims = new RegExp(`\\bfree ${PIECE_RE}\\b|\\b${PIECE_RE} for free\\b`, 'gi');
+  for (const claim of debug.text.matchAll(freeClaims)) {
+    const target = (claim[1] || claim[2]).toLowerCase();
+    const witness = selected.some(({ meta }) => meta.target === target
+      && witnessedCaptureCost(lines[meta.line], meta.capturePly) === 0);
+    if (!witness) push('FREE_CAPTURE_HAS_COST', `no zero-cost witness for the ${target} capture`);
+  }
   for (const fact of debug.candidates) {
     const { id, branch, domain, confidence, materialDelta, meta, pieces, squares, plyDepth } = fact;
     const fail = (reason) => push('FACT_INVARIANT', `${branch}/${id} at ply ${plyDepth}: ${reason}`);
@@ -303,18 +326,40 @@ function auditCoachFacts(args, debug, push) {
     const square = payoff?.move.isEnPassant() ? payoff.move.to[0] + payoff.move.from[1] : payoff?.move.to;
     if (meta.capturePly != null && (!payoff?.move.captured || (meta.target && PIECE_NAME[payoff.move.captured] !== meta.target)
       || payoff.before.get(square)?.type !== payoff.move.captured)) fail('named victim was not actually captured');
-    if (payoff && id === 'free_capture' && exchangeGain(payoff.after, payoff.move.to) !== 0) fail('capture is not free');
-    if (payoff && materialDelta > 0 && id !== 'pawn_promotion'
+    if (payoff) {
+      const cost = witnessedCaptureCost(line, meta.capturePly);
+      const value = PIECE_VAL[payoff.move.captured];
+      if (meta.capture?.cost !== cost || meta.capture?.netGain !== value - cost) {
+        fail(`capture cost is ${cost}, net gain is ${value - cost}`);
+      }
+      if (id === 'free_capture' && cost !== 0) fail('capture is not free');
+    }
+    if (payoff && materialDelta > 0 && !['pawn_promotion', 'promotion_stoppage'].includes(id)
       && PIECE_VAL[payoff.move.captured] <= exchangeGain(payoff.after, payoff.move.to)) fail('payoff loses its local exchange');
     if (payoff && ['material_gain', 'fork', 'skewer', 'pin', 'discovered_attack', 'discovered_check',
       'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo', 'interference', 'x_ray', 'trapped_piece'].includes(id)) {
-      const start = branch === 'allows' && meta.line === 'played' ? 1 : 0;
+      const start = meta.materialStart ?? (branch === 'allows' && meta.line === 'played' ? 1 : 0);
       const end = line.at(-1);
       const net = line.slice(start).reduce((sum, n) => sum + (n.move.color === node.move.color ? 1 : -1)
         * ((PIECE_VAL[n.move.captured] ?? 0) + (n.move.promotion ? PIECE_VAL[n.move.promotion] - 1 : 0)), 0)
         + (end.move.captured || end.move.promotion
           ? (end.move.color === node.move.color ? -1 : 1) * exchangeGain(end.after, end.move.to) : 0);
       if (net <= 0 || net !== materialDelta) fail(`settled line gain is ${net}, claimed ${materialDelta}`);
+    }
+    if (id === 'promotion_stoppage') {
+      const reply = line[meta.capturePly + 1]?.move;
+      if (!payoff?.move.promotion || reply?.to !== payoff.move.to || reply?.captured !== payoff.move.promotion
+        || meta.capture?.netGain <= 0) fail('promotion does not win material before being stopped');
+    }
+    if (id === 'promotion_threat') {
+      const fen = node.fenAfter.split(' ');
+      fen[1] = node.move.color;
+      fen[3] = '-';
+      const promotion = applyUci(fen.join(' '), meta.threat);
+      if (node.after.inCheck() || node.after.isStalemate() || !promotion?.move.promotion || promotion.move.captured
+        || PIECE_VAL[promotion.move.promotion] <= exchangeGain(promotion.after, promotion.move.to)) {
+        fail('no safe promotion on the next turn');
+      }
     }
     if (id === 'uses_check' && (!node.after.inCheck() || (meta.kingMoved
       && node.after.moves({ verbose: true }).some((m) => m.piece !== 'k')))) fail('check or forced king move is missing');
@@ -348,6 +393,15 @@ function auditCoachFacts(args, debug, push) {
         if (score?.mate !== meta.mateIn) fail('mate count is missing from cached engine score');
       } else if (!line[meta.terminalPly]?.after.isCheckmate() || !(meta.mateIn > 0)) fail('mate line does not end in checkmate');
     }
+    if (id === 'prevents_material_loss') {
+      const start = node.before.get(meta.targetId);
+      const destination = node.move.from === meta.targetId ? node.move.to : meta.targetId;
+      const end = node.after.get(destination);
+      if (start?.color !== node.move.color || end?.color !== node.move.color
+        || PIECE_NAME[start?.type] !== meta.target || PIECE_NAME[end?.type] !== meta.target) {
+        fail('the threatened piece does not belong to the defending side');
+      }
+    }
     if (id === 'prevents_mate') {
       const fen = node.before.fen().split(' ');
       fen[1] = meta.actor;
@@ -355,7 +409,14 @@ function auditCoachFacts(args, debug, push) {
       if (!applyUci(fen.join(' '), meta.threat)?.after.isCheckmate()
         || node.after.moves().some((san) => san.endsWith('#'))) fail('immediate mate not prevented');
     }
-    if (id === 'mate_threat' && !hasMateInOneIfTurn(node.fenAfter, node.move.color)) fail('hypothetical mate is illegal');
+    if (id === 'mate_threat') {
+      const fen = node.fenAfter.split(' ');
+      fen[1] = node.move.color;
+      fen[3] = '-';
+      if (node.after.inCheck() || node.after.isStalemate() || !applyUci(fen.join(' '), meta.threat)?.after.isCheckmate()) {
+        fail('hypothetical mate is illegal');
+      }
+    }
     if (id === 'shatters_king_shield') {
       const [played, capture, recapture] = line;
       if (!capture?.move.captured || !recapture?.move.captured || capture.move.color === played.move.color
@@ -394,6 +455,7 @@ function auditPly(gid, p, inp, debug) {
   // 1. Surface invariants
   auditCoachFacts(p.explainArgs, debug, push);
   if (sentences.length > 2) push('FORMAT', 'more than two sentences');
+  if (/\bthe engine\b|\bengine prefers\b/i.test(msg)) push('ENGINE_WORDING', 'mentions the engine');
   if (msg.includes('—')) push('EM_DASH', 'contains em-dash');
   if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
   if (/\s{2,}|::|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)) push('FORMAT', 'formatting artifact');

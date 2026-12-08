@@ -4,8 +4,8 @@ const RELEVANCE = {
   uses_check: 43, simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
   safer_king_evasion: 52, builds_pressure: 52, centralizes_piece: 46, prepares_castling: 49, connects_rooks: 46, preserves_pawn_structure: 53, avoids_pawn_capture: 51,
   only_legal_move: 11, opening: 85,
-  forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, prevents_material_loss: 88, mate_threat: 92,
-  pawn_promotion: 132, ignored_hanging_threat: 118, hanging_piece: 115, abandoned_defender: 115,
+  forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, prevents_material_loss: 88, mate_threat: 113,
+  pawn_promotion: 131, promotion_stoppage: 122, promotion_threat: 88, ignored_hanging_threat: 118, hanging_piece: 115, abandoned_defender: 115,
   skewer: 115, discovered_attack: 118, fork: 113, pin: 109, discovered_check: 83,
   free_capture: 110, exchange_win: 108, favorable_trade: 92, material_gain: 92,
   removes_defender: 106, deflection: 106, attraction: 99, overloaded_defender: 112,
@@ -20,18 +20,63 @@ const RELEVANCE = {
   backward_pawn: 49, isolated_pawn: 45, doubled_pawns: 46, passive_retreat: 54,
 };
 
-function score(fact, args, preference) {
-  const material = Math.min(9, Math.abs(fact.materialDelta));
-  const aid = fact.id === 'material_gain' && !fact.meta.terms && !fact.meta.namedGain ? -13 : 0;
+const PROMOTIONS = new Set(['pawn_promotion', 'promotion_stoppage', 'promotion_threat']);
+const MATES = new Set(['forced_mate', 'back_rank_mate', 'smothered_mate', 'prevents_mate']);
+
+function payoffDepth(fact) {
+  return fact.meta.capturePly ?? fact.plyDepth;
+}
+
+function magnitude(fact) {
+  if (MATES.has(fact.id)) return 10;
+  if (PROMOTIONS.has(fact.id)) return fact.id === 'promotion_threat' ? 3 : 6;
+  if (fact.branch === 'prevents') return 0;
+  if (fact.id === 'material_gain' || fact.id === 'exchange_win' || fact.id === 'sound_sacrifice') {
+    return Math.abs(fact.materialDelta);
+  }
+  return Math.max(0, Math.min(fact.materialDelta, fact.meta.capture?.netGain ?? fact.materialDelta));
+}
+
+function decisiveEvents(facts) {
+  const branches = new Map();
+  for (const fact of facts) {
+    if (fact.id === 'promotion_threat' || magnitude(fact) < 3) continue;
+    const events = branches.get(fact.branch) ?? [];
+    events.push({ ply: payoffDepth(fact), magnitude: magnitude(fact) });
+    branches.set(fact.branch, events);
+  }
+  return branches;
+}
+
+function sequenceStart(fact, facts) {
+  if (fact.meta.setupPly != null) return fact.meta.setupPly;
+  const payoff = payoffDepth(fact);
+  const forcing = facts.find((candidate) => candidate.id === 'forcing_checks' && candidate.branch === fact.branch
+    && candidate.plyDepth <= 1 && candidate.meta.checkPlies.at(-1) >= payoff - 2);
+  return forcing?.plyDepth ?? fact.plyDepth;
+}
+
+function score(fact, args, preference, events, facts) {
+  const material = magnitude(fact);
+  const explainedPayoff = fact.id === 'material_gain' && facts.some((candidate) => candidate !== fact
+    && candidate.domain === 'tactic' && candidate.branch === fact.branch && candidate.materialDelta > 0
+    && candidate.meta.capturePly === fact.meta.capturePly && candidate.plyDepth < fact.plyDepth);
+  const genericPenalty = explainedPayoff ? 15
+    : fact.id === 'material_gain' && !fact.meta.terms && !fact.meta.namedGain ? 13 : 0;
   const pawnDefense = ['saves_piece', 'defends_piece', 'blocks_attack'].includes(fact.id) && fact.meta.target === 'pawn' ? -12 : 0;
   const pressure = fact.id === 'opens_king_line' && fact.meta.checks ? 6 : 0;
   const evasion = fact.id === 'check_evasion' && args.label === 'forced' ? 15 : 0;
   const concession = fact.branch === 'played' && ERROR_LABELS.has(args.label) && fact.domain === 'king_safety'
     ? Math.max(0, preference.allows) * 0.55 : 0;
   const forced = fact.domain === 'mate' && fact.meta.mateIn ? Math.max(0, 9 - (fact.meta.mateIn - 1) * 2) : 0;
-  return Math.round((RELEVANCE[fact.id] ?? 0) * fact.confidence
-    + material * 4 + aid + pawnDefense + pressure + evasion + concession + forced
-    + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0) + Math.min(5, fact.pieces.length * 2) - fact.plyDepth * 4);
+  const depth = MATES.has(fact.id) ? fact.plyDepth : sequenceStart(fact, facts);
+  const decay = 0.77 ** Math.max(0, depth - 2);
+  const overshadowed = events.get(fact.branch)?.some((event) => event.ply < payoffDepth(fact) && event.magnitude > material);
+  const weight = overshadowed ? decay * 0.25 : decay;
+  return Math.round(((RELEVANCE[fact.id] ?? 0) * fact.confidence
+    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pressure + evasion + concession + forced
+    + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
+    + Math.min(5, fact.pieces.length * 2)) * weight);
 }
 
 function complements(a, b) {
@@ -49,8 +94,12 @@ function complements(a, b) {
   if (a.id === 'sound_sacrifice') {
     return b.branch === 'played' && (b.domain === 'mate' || b.materialDelta >= 1);
   }
-  if (a.branch === 'played' && a.domain === 'mate' && a.plyDepth === 0 && a.meta.mateIn > 1) {
-    return b.id === 'sound_sacrifice';
+  if (b.id === 'sound_sacrifice' && a.branch === 'played' && a.materialDelta >= 3) {
+    return b.plyDepth <= a.plyDepth && payoffDepth(a) > b.plyDepth;
+  }
+  if (MATES.has(a.id) && a.meta.mateIn > 1 && b.branch === a.branch) {
+    return b.id === 'promotion_stoppage' || b.id === 'pawn_promotion'
+      || (a.branch === 'played' && b.id === 'sound_sacrifice');
   }
   if (a.branch === 'played' && (a.id === 'develops_piece' || a.id === 'castles')) {
     return b.id === 'center_control' && b.branch === 'played' && a.meta.targetId === b.meta.targetId;
@@ -61,7 +110,8 @@ function complements(a, b) {
 
 export function rankFacts(facts, args) {
   const preference = branchPreference(args);
-  const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference) }))
+  const events = decisiveEvents(facts);
+  const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference, events, facts) }))
     .sort((a, b) => b.score - a.score || a.plyDepth - b.plyDepth);
   // If the move ignores a major immediate threat and passes up an even bigger capture, lead with the cause.
   const highest = candidates[0];

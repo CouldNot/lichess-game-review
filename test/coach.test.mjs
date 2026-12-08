@@ -6,7 +6,7 @@ import { extractFacts, settledMaterial, traceLine } from '../extension/core/coac
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
 import { rankFacts } from '../extension/core/coach/rank.js';
 import { renderCoach } from '../extension/core/coach/render.js';
-import { coachRegressions } from './fixtures/coach-regressions.mjs';
+import { coachRegressions, refinementRegressions } from './fixtures/coach-regressions.mjs';
 
 test('Qd7 ignores the threatened bishop and misses the free queen', () => {
   const text = explainMove(coachRegressions.q4m0Mof9);
@@ -138,7 +138,6 @@ test('opening metadata is sanitized while progressive names remain readable', ()
   }).text;
   assert.match(text, /Sicilian Defense/);
   assert.doesNotMatch(text, /Nf3|e4|—|\s{2,}|\bundefined\b/);
-  assert.equal(renderCoach({ primary: null }, { label: 'miss' }), 'There was a stronger move available.');
 });
 
 test('quiet comparison identifies the extra mobility of the same knight', () => {
@@ -160,4 +159,107 @@ test('a declined brilliant offer still names the pawn or piece proved en prise b
   };
   const { candidates } = explainMoveDebug(args);
   assert.ok(candidates.some((f) => f.id === 'sound_sacrifice' && f.meta.offered && f.meta.piece === 'bishop'));
+});
+
+test('a rook recaptured after taking a bishop costs the exchange', () => {
+  const { text, primary } = explainMoveDebug(refinementRegressions['exchange-loss']);
+  assert.doesNotMatch(text, /\bfree\b/i);
+  assert.match(text, /exchange|rook for a bishop/);
+  assert.equal(primary.meta.capture.cost, 3);
+  assert.equal(primary.meta.capture.netGain, 2);
+
+  const queenForRook = explainMoveDebug({
+    ...refinementRegressions['exchange-loss'],
+    fenBefore: '6k1/8/8/3p4/4r3/8/4Q3/6K1 w - - 0 1',
+  });
+  assert.match(queenForRook.text, /queen for a rook/);
+  assert.equal(queenForRook.primary.meta.capture.cost, 5);
+  assert.equal(queenForRook.primary.meta.capture.netGain, 4);
+});
+
+test('Re8 and Kd3 explain the price of stopping promotion before the later pawn fork', () => {
+  const args = refinementRegressions['j53KZga5-promotion'];
+  const { text, candidates } = explainMoveDebug(args);
+  assert.match(text, /rook.*promot|promot.*rook/i);
+  assert.doesNotMatch(text, /fork/);
+  assert.ok(candidates.some((f) => f.id === 'promotion_threat'));
+  const longMate = explainMove({ ...args, playedScore: { mate: -22 }, replyScore: { mate: 22 } });
+  assert.match(longMate, /rook.*promot|promot.*rook/i);
+  assert.doesNotMatch(longMate, /fork/);
+  const fenBefore = new Chess(args.fenBefore).move(args.uci).after;
+  const punish = explainMoveDebug({
+    fenBefore, uci: args.replyUci, bestUci: args.replyUci, bestPv: args.replyPv,
+    bestScore: args.replyScore, label: 'best',
+  });
+  assert.match(punish.text, /rook.*promot|promot.*rook/i);
+  assert.doesNotMatch(punish.text, /fork/);
+});
+
+test('h4 allows a new mate in one threat from the same extractor as a missed Qg6', () => {
+  const args = refinementRegressions['j53KZga5-mate-threat'];
+  for (const label of ['mistake', 'inaccuracy']) {
+    const result = explainMoveDebug({ ...args, label, tacticalError: false });
+    assert.equal(result.primary?.id, 'mate_threat');
+    assert.equal(result.primary?.branch, 'allows');
+    assert.equal(result.primary?.meta.threat, 'e1e8');
+    assert.match(result.text, /threaten.*mate in one/);
+  }
+  const fenBefore = new Chess(args.fenBefore).move(args.uci).after;
+  const sharedThreat = explainMoveDebug({
+    ...args, bestUci: 'a7a6', bestPv: ['a7a6', 'g2g6'], bestScore: { cp: -480 },
+  });
+  assert.ok(!sharedThreat.candidates.some((f) => f.id === 'mate_threat' && f.branch === 'allows'));
+  const missed = explainMoveDebug({
+    fenBefore, label: 'miss', uci: 'e1e8', bestUci: args.replyUci, bestPv: args.replyPv,
+    bestScore: args.replyScore, playedScore: { cp: 15 },
+  });
+  assert.ok(missed.candidates.some((f) => f.id === 'mate_threat' && f.branch === 'misses' && f.meta.threat === 'e1e8'));
+});
+
+test('fallback coaching varies with evaluation and phase without mentioning the engine', () => {
+  const fallback = (args) => renderCoach({ primary: null }, args);
+  const opening = fallback({ label: 'best', ply: 6, playedScore: { cp: 20 } });
+  const ending = fallback({ label: 'good', ply: 80, playedScore: { cp: 270 } });
+  const error = fallback({ label: 'inaccuracy', ply: 37, bestScore: { cp: 32 }, playedScore: { cp: -78 } });
+  assert.doesNotMatch([opening, ending, error].join(' '), /the engine|engine prefers|stronger move available|—/i);
+  assert.match(ending, /advantage/);
+  assert.notEqual(opening, ending);
+});
+
+test('a profitable capture that is immediately recaptured names the compensation', () => {
+  const exchange = explainMoveDebug({
+    label: 'mistake', fenBefore: '6k1/8/8/5b2/R7/3P4/8/6K1 w - - 0 1', uci: 'a4e4',
+    bestUci: 'a4a8', bestScore: { cp: 100 }, playedScore: { cp: -150 },
+    replyPv: ['f5e4', 'd3e4'],
+  });
+  assert.match(exchange.text, /rook for a bishop/);
+  assert.doesNotMatch(exchange.text, /\bfree\b/i);
+  assert.equal(exchange.primary.meta.capture.recapturedPiece, 'bishop');
+  assert.equal(exchange.primary.meta.capture.cost, 3);
+});
+
+
+test('an earlier queen loss outranks a late pawn fork even when the line is already winning', () => {
+  const queen = capture('material_gain', 'allows', {
+    materialDelta: 9, plyDepth: 2,
+    meta: { capturePly: 2, namedGain: true, target: 'queen' },
+  });
+  const fork = capture('fork', 'allows', {
+    materialDelta: 10, plyDepth: 5,
+    meta: { capturePly: 7, capture: { netGain: 1 }, target: 'pawn' },
+  });
+  const { primary, candidates } = rankFacts([fork, queen], { label: 'blunder' });
+  assert.equal(primary, candidates.find((fact) => fact.id === 'material_gain'));
+  assert.ok(primary.score > candidates.find((fact) => fact.id === 'fork').score);
+});
+
+test('symmetric extraction keeps reply-side defenses out of the played move’s prevention facts', () => {
+  const args = {
+    label: 'best', fenBefore: '2r1q1k1/3n1pp1/p4n1p/2pP4/1pP5/1P1B1N2/P3QPPP/4R1K1 b - - 2 21',
+    uci: 'e8e2', bestUci: 'e8e2', bestScore: { cp: -234 },
+    replyPv: ['e1e2', 'g7g6', 'f3e1', 'a6a5', 'd3c2', 'c8e8'],
+  };
+  const { text, candidates } = explainMoveDebug(args);
+  assert.match(text, /trades the queen/);
+  assert.ok(!candidates.some((f) => f.id === 'prevents_material_loss' && f.meta.targetId === 'd3'));
 });

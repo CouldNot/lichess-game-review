@@ -1,3 +1,5 @@
+import { ERROR_LABELS } from './contrast.js';
+
 const ALGEBRAIC = /(?<![a-z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-z0-9])/gi;
 
 const article = (word) => /^[aeiou]/i.test(word) ? 'an' : 'a';
@@ -23,8 +25,11 @@ function pieceList(pieces) {
 }
 
 function materialPayoff(fact) {
+  const { target, terms, namedGain, capture } = fact.meta;
+  if (capture?.cost && capture.compensation.length && ['exchange_win', 'favorable_trade', 'hanging_piece'].includes(fact.id)) {
+    return `${pieceList([capture.capturedPiece])} for ${pieceList(capture.compensation)}`;
+  }
   if (fact.id === 'exchange_win') return 'a rook for a minor piece';
-  const { target, terms, namedGain } = fact.meta;
   if (terms?.wins.length && terms.wins.length <= 2 && terms.costs.length <= 2) {
     return pieceList(terms.wins) + (terms.costs.length ? ` for ${pieceList(terms.costs)}` : '');
   }
@@ -33,6 +38,11 @@ function materialPayoff(fact) {
 
 function material(fact) {
   const pieces = materialPayoff(fact);
+  const { capture } = fact.meta;
+  if (fact.branch === 'allows' && capture?.cost && capture.compensation.length
+    && ['exchange_win', 'favorable_trade', 'hanging_piece'].includes(fact.id)) {
+    return `This gives up the ${capture.capturedPiece} for ${pieceList(capture.compensation)}`;
+  }
   return pieces ? tactic(fact, `win ${pieces}`, `wins ${pieces}`)
     : tactic(fact, 'come out ahead in material', 'comes out ahead in material');
 }
@@ -116,7 +126,10 @@ function describe(fact) {
   if (fact.domain === 'mate') return mate(fact);
   const { id, branch, meta } = fact;
   const { target, attacker, piece, wing } = meta;
-  if (meta.effect) return `The better line follows up by ${FOLLOW_UP[meta.effect](meta)}`;
+  if (meta.effect) {
+    const subject = { allows: 'The opponent can follow up', misses: 'The better line follows up', played: 'The line continues' };
+    return `${subject[branch]} by ${FOLLOW_UP[meta.effect](meta)}`;
+  }
   if (POSITIONAL[id]) return action(branch, ...POSITIONAL[id](meta));
   const setup = branch === 'played' && fact.plyDepth > 0;
   switch (id) {
@@ -147,6 +160,11 @@ function describe(fact) {
     case 'opens_king_line': return meta.checks
       ? `The opponent’s ${attacker} gets a direct line to the king`
       : `The opponent’s ${attacker} gains a line into the king’s shelter`;
+    case 'promotion_threat': return action(branch, 'threaten to promote the pawn', 'threatens to promote the pawn');
+    case 'promotion_stoppage':
+      if (branch === 'allows') return `Stopping the pawn’s promotion costs the ${target} in this line`;
+      return tactic(fact, `win the ${target} after it gets in the way of promotion`,
+        `threatens promotion, and stopping the pawn costs the opponent a ${target} in this line`);
     case 'pawn_promotion': {
       const what = `${article(meta.promotedTo)} ${meta.promotedTo}${meta.givesCheck ? ' with check' : ''}`;
       return fact.plyDepth === 0 && branch === 'played'
@@ -154,6 +172,7 @@ function describe(fact) {
         : tactic(fact, `promote a pawn to ${what}`, `sets up promotion to ${what}`);
     }
     case 'free_capture': {
+      if (meta.capture?.cost !== 0) return material(fact);
       const verb = `capture a free ${target}`;
       if (branch === 'allows') return `This lets the opponent take the ${target} for free`;
       return tactic(fact, verb, `captures a free ${target}`);
@@ -161,12 +180,12 @@ function describe(fact) {
     case 'clean_recapture': return action(branch, `regain the material by taking the ${target}`, `recaptures the ${target} and restores the material balance`);
     case 'equal_trade': return action(branch, `trade the ${target} without losing material`, `trades the ${target} without losing material`);
     case 'sound_sacrifice': return `This offers the ${piece} as a sound sacrifice`;
-    case 'favorable_trade': return tactic(fact, `win material by taking the ${target}`, `wins material by taking the ${target}`);
-    case 'exchange_win': return tactic(fact, 'win a rook for a minor piece', 'wins a rook for a minor piece');
+    case 'favorable_trade':
+    case 'exchange_win':
     case 'material_gain': return material(fact);
     case 'ignored_hanging_threat': return `This ignores the threat on the ${target}`;
-    case 'hanging_piece': return meta.free
-      ? `This gives away a free ${target}` : `This leaves the ${target} hanging`;
+    case 'hanging_piece': return meta.capture?.cost === 0
+      ? `This gives away a free ${target}` : material(fact);
     case 'abandoned_defender': return `Moving the ${meta.defender} lets the opponent win the ${target}`;
     case 'discovered_check': return fact.plyDepth === 0 || branch !== 'played'
       ? tactic(fact, 'uncover a discovered check', 'gives a discovered check')
@@ -203,17 +222,26 @@ function safeOpeningName(name) {
 }
 
 function fallback(args) {
-  const best = args.bestScore?.cp;
-  const played = args.playedScore?.cp;
-  if (Number.isFinite(best) && Number.isFinite(played) && best - played >= 45) {
-    if (best >= 175 && played < 90) return 'This gives up the advantage.';
-    if (best > -80 && played <= -175) return 'This gives the opponent the advantage.';
-  }
-  if (['blunder', 'mistake', 'miss', 'inaccuracy'].includes(args.label)) return 'There was a stronger move available.';
+  if (args.san?.endsWith('#')) return 'Checkmate.';
   if (args.label === 'book') return 'This follows opening theory.';
   if (args.label === 'forced') return 'Only legal move.';
-  if (args.san?.endsWith('#')) return 'Checkmate.';
-  return 'The engine favors this move.';
+  const { bestScore, playedScore, fenBefore, ply = 20 } = args;
+  const best = bestScore?.mate ? Math.sign(bestScore.mate) * 1000 : bestScore?.cp ?? 0;
+  const played = playedScore?.mate ? Math.sign(playedScore.mate) * 1000 : playedScore?.cp ?? 0;
+  const pieces = fenBefore?.split(' ')[0].match(/[nbrq]/gi)?.length;
+  const endgame = pieces != null ? pieces <= 4 : ply >= 65;
+  if (ERROR_LABELS.has(args.label)) {
+    if (best >= 175 && played < 90) return 'This lets a comfortable advantage slip.';
+    if (best >= -65 && played <= -120) return 'This tips the position in the opponent’s favor.';
+    if (played <= -170) return 'This makes an already difficult position harder to hold.';
+    if (best >= 75 && played >= 65) return 'The advantage is still there, but it’s harder to convert now.';
+    if (Math.abs(best) <= 65 && Math.abs(played) <= 100) return 'A more accurate move would have kept the balance.';
+    return endgame ? 'This makes the ending harder to play.' : 'This gives the opponent more room to play.';
+  }
+  if (played >= 100) return 'This maintains the advantage.';
+  if (played <= -110) return 'This keeps the position as resistant as possible.';
+  if (endgame) return 'This keeps the ending balanced.';
+  return ply <= 16 ? 'This keeps the opening position sound.' : 'This keeps the position solid.';
 }
 
 export function renderCoach({ primary, secondary }, args) {
@@ -240,7 +268,10 @@ export function renderCoach({ primary, secondary }, args) {
   }
   if (primary.id === 'develops_piece' && secondary.id === 'center_control') return `${first} and helps control the center.`;
   if (secondary.id === 'sound_sacrifice') {
-    return `${first}. The ${secondary.meta.piece} can be sacrificed to force it.`;
+    const piece = secondary.meta.piece;
+    return secondary.meta.offered
+      ? `${first}. The move also offers the ${piece} as a sacrifice.`
+      : `${first}. The ${piece} sacrifice makes that possible.`;
   }
   const second = describe(secondary);
   return second ? `${first}. ${capitalize(second)}.` : `${first}.`;

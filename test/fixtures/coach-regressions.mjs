@@ -30,3 +30,27 @@ export const coachRegressions = {
     replyPv: ['e4f3', 'g2f3', 'a8d8', 'd2c2', 'e5g3', 'e3f2', 'e8e1', 'a1e1'],
   },
 };
+
+// The two endgame and mate-threat lines are from lichess.org/game/j53KZga5.
+export const refinementRegressions = {
+  'exchange-loss': {
+    fenBefore: '6k1/8/8/3p4/4b3/8/4R3/6K1 w - - 0 1',
+    ply: 1, label: 'mistake', san: 'Rxe4', uci: 'e2e4',
+    bestUci: 'e2e1', bestScore: { cp: 0 }, playedScore: { cp: -220 },
+    replyUci: 'd5e4', replyPv: ['d5e4'],
+  },
+  'j53KZga5-promotion': {
+    fenBefore: '3R4/p7/8/PP4p1/3bk3/7P/3p4/5K2 w - - 3 50',
+    ply: 99, label: 'blunder', san: 'Re8+', uci: 'd8e8',
+    bestUci: 'f1e2', bestPv: ['f1e2', 'd4e3', 'd8d7', 'e4f4'],
+    bestScore: { cp: 621 }, playedScore: { cp: -721 }, replyScore: { cp: 721 },
+    replyUci: 'e4d3', replyPv: ['e4d3', 'e8e1', 'd2e1q', 'f1e1', 'd4c3', 'e1f2', 'c3a5'],
+  },
+  'j53KZga5-mate-threat': {
+    fenBefore: '6k1/pp4p1/2p5/7p/P2q1b2/5P1P/1P4Q1/4R2K b - - 1 28',
+    ply: 56, label: 'mistake', san: 'h4', uci: 'h5h4',
+    bestUci: 'd4d7', bestPv: ['d4d7', 'g2f1', 'b7b5', 'a4b5'],
+    bestScore: { cp: -150 }, playedScore: { cp: -504 }, replyScore: { cp: 504 },
+    replyUci: 'g2g6', replyPv: ['g2g6', 'f4d6', 'e1e8', 'd6f8', 'g6e6'],
+  },
+};
