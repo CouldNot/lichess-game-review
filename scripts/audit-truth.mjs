@@ -264,7 +264,7 @@ const AUDITED_PIECES = new Set(Object.values(PIECE_NAME));
 function auditLine(fen, pv) {
   if (!fen) return [];
   const line = [];
-  for (const uci of pv.slice(0, 8)) {
+  for (const uci of pv.slice(0, 10)) {
     const node = applyUci(fen, uci);
     if (!node) break;
     line.push({ ...node, before: new Chess(fen), uci });
@@ -300,7 +300,8 @@ function stableSquare(board, square, color, reply) {
 }
 
 function isWitnessedPasser(board, square, color) {
-  if (board.get(square)?.type !== 'p') return false;
+  const piece = board.get(square);
+  if (piece?.type !== 'p' || piece.color !== color) return false;
   const opponent = color === 'w' ? 'b' : 'w';
   const [file, rank] = sqToCoords(square);
   return !piecesOf(board, opponent, 'p').some((pawn) => {
@@ -321,6 +322,13 @@ function auditCoachFacts(args, debug, push) {
     reply: auditLine(args.fenAfter, reply),
   };
   const selected = [debug.primary, debug.secondary].filter(Boolean);
+  const duplicateAttack = new RegExp(`\\buses the ${PIECE_RE} to attack the \\1\\b`, 'i');
+  if (duplicateAttack.test(debug.text)) push('DUPLICATE_ATTACK_PIECE', 'the same mover and target are repeated');
+  const exactRatio = new RegExp(`\\b${PIECE_RE}s? for (?:a|an|two|three) ${PIECE_RE}s?\\b`, 'i');
+  if (exactRatio.test(debug.text) && selected.some(({ meta }) => meta.settledPly >= 5 && !meta.directExchange)
+    && !selected.some(({ meta }) => meta.capture && (meta.settledPly < 5 || meta.directExchange))) {
+    push('DEEP_MATERIAL_RATIO', 'an exact trade ratio has no short or direct exchange witness');
+  }
   if (/\bpassed pawn\b/i.test(debug.text) && !selected.some((fact) =>
     ['creates_passer', 'advances_passer', 'blockades_passer'].includes(fact.id))) {
     push('PASSED_PAWN_WITHOUT_WITNESS', 'passed pawn copy has no persistent positional witness');
@@ -356,8 +364,10 @@ function auditCoachFacts(args, debug, push) {
       fail('invalid schema or missing legal witness');
       continue;
     }
-    if (meta.actor !== node.move.color && id !== 'prevents_mate') fail('witness belongs to the other side');
-    if (branch === 'misses' && meta.line !== 'best' || branch === 'allows' && node.move.color === lines.played[0]?.move.color) {
+    const branchStart = branch === 'allows' && meta.line === 'played' ? 1 : 0;
+    const actor = meta.afterExchange ? line[branchStart]?.move.color : node.move.color;
+    if (meta.actor !== actor && id !== 'prevents_mate') fail('witness belongs to the other side');
+    if (branch === 'misses' && meta.line !== 'best' || branch === 'allows' && actor === lines.played[0]?.move.color) {
       fail('fact assigned to the wrong branch');
     }
     const payoff = line[meta.capturePly];
@@ -378,8 +388,19 @@ function auditCoachFacts(args, debug, push) {
         fail(`capture cost is ${cost}, net gain is ${value - cost}, compensation is ${names.join(', ')}`);
       }
       if (id === 'free_capture' && cost !== 0) fail('capture is not free');
+      const settlement = Math.max(meta.capturePly + (moveVictim(reply) === payoff.move.to ? 1 : 0),
+        meta.afterExchange ? meta.exchangeEnd : meta.terms !== undefined
+          ? line.findLastIndex((step) => step.move.captured || step.move.promotion) : meta.capturePly);
+      if (meta.settledPly !== settlement) fail('capture settlement does not match the replay');
+      if (meta.directExchange) {
+        const origin = branch === 'allows' && meta.line === 'played' ? 1 : 0;
+        if (!['discovered_attack', 'fork', 'pin', 'skewer'].includes(id) || plyDepth > origin + 2
+          || !names.length || line.slice(origin, settlement + 1).some((step) => !step.move.captured && !step.after.inCheck())) {
+          fail('exact compensation has no direct forcing exchange witness');
+        }
+      }
     }
-    if (payoff && materialDelta > 0 && !['pawn_promotion', 'promotion_stoppage'].includes(id)
+    if (payoff && materialDelta > 0 && !['pawn_promotion', 'promotion_stoppage', 'exchange_pawn'].includes(id)
       && PIECE_VAL[payoff.move.captured] <= exchangeGain(payoff.after, payoff.move.to)) fail('payoff loses its local exchange');
     if (payoff && ['material_gain', 'fork', 'skewer', 'pin', 'discovered_attack', 'discovered_check',
       'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo', 'interference', 'x_ray', 'trapped_piece'].includes(id)) {
@@ -408,20 +429,50 @@ function auditCoachFacts(args, debug, push) {
     }
     const reply = line[plyDepth + 1];
     if (domain === 'positional' && id !== 'only_legal_move' && (!meta.positionSquares?.length
-      || !meta.positionSquares.every((sq) => stableSquare(node.after, sq, node.move.color, reply?.move)))) {
+      || !meta.positionSquares.every((sq) => stableSquare(node.after, sq, actor, reply?.move)))) {
       fail('positional subject does not survive the immediate reply');
     }
     if (id === 'simplifies' && (!node.move.captured || moveVictim(reply?.move) !== node.move.to
       || PIECE_VAL[node.move.captured] !== PIECE_VAL[reply?.move.captured])) {
       fail('simplification has no equal trade in the replay');
     }
+    if (meta.afterExchange) {
+      const start = branchStart;
+      const opening = line[start];
+      const first = line[meta.exchangeStart];
+      const second = line[meta.exchangeStart + 1];
+      const exchange = line.slice(meta.exchangeStart, plyDepth + 1);
+      if (actor !== opening?.move.color || meta.exchangeEnd !== plyDepth || meta.settledPly !== plyDepth
+        || ![start, start + 1].includes(meta.exchangeStart)
+        || meta.exchangeStart === start + 1 && (opening.move.captured || moveVictim(first?.move) !== opening.move.to)
+        || !(exchange.length >= 2 && exchange.length <= 4) || exchange.some(({ move }) => !move.captured || move.promotion)
+        || moveVictim(second?.move) !== first?.move.to || !reply || reply.move.captured
+        || node.after.inCheck() || exchangeGain(node.after, node.move.to) > 0) {
+        fail('board is not settled after the claimed 2–4 capture exchange');
+      }
+      if (id === 'exchange_pawn') {
+        const victim = moveVictim(payoff?.move);
+        const origin = line.slice(meta.exchangeStart, meta.capturePly).findLast((step) => step.move.to === victim)?.move.from ?? victim;
+        const net = exchange.reduce((sum, step) => sum + (step.move.color === actor ? 1 : -1) * PIECE_VAL[step.move.captured], 0);
+        const advanced = actor === 'w' ? Number(origin?.[1]) <= 3 : Number(origin?.[1]) >= 6;
+        if (first?.move.captured !== second?.move.captured || PIECE_NAME[first?.move.captured] !== meta.traded
+          || payoff?.move.color !== actor || payoff?.move.captured !== 'p' || meta.capturePly <= meta.exchangeStart + 1
+          || !origin || origin[0] !== meta.pawnFile || net !== materialDelta || net < 0 || net === 0 && !advanced) {
+          fail('exchange does not produce the claimed pawn gain or remove the advanced pawn');
+        }
+      }
+    }
     if (['creates_passer', 'advances_passer'].includes(id)) {
-      const color = node.move.color;
-      const prior = isWitnessedPasser(node.before, node.move.from, color);
+      const color = actor;
+      const origin = meta.pawnOrigin ?? node.move.from;
+      const destination = meta.pawnSquare ?? node.move.to;
+      const prior = isWitnessedPasser(meta.afterExchange ? line[branchStart].before : node.before, origin, color);
       const continues = id === 'advances_passer';
       if (prior !== continues || meta.transition !== (continues ? 'continues' : 'starts')
-        || !isWitnessedPasser(node.after, node.move.to, color)
-        || (reply && !isWitnessedPasser(reply.after, node.move.to, color))) {
+        || !isWitnessedPasser(node.after, destination, color)
+        || (reply && !isWitnessedPasser(reply.after, destination, color))
+        || (meta.afterExchange && reply?.move.color === color
+          && !stableSquare(reply.after, destination, color, line[plyDepth + 2]?.move))) {
         fail('passed pawn or its claimed transition does not survive the reply');
       }
     }
@@ -446,6 +497,18 @@ function auditCoachFacts(args, debug, push) {
         || meta.transition !== (beforeCount ? 'worsens' : 'starts')) {
         fail('pressure count or transition is missing from the board');
       }
+    }
+    if (['attacks_piece', 'adds_attacker', 'challenges_piece'].includes(id)) {
+      const { from, to, color, piece } = node.move;
+      const target = node.after.get(meta.targetSquare);
+      const previous = node.before.attackers(meta.targetSquare, color);
+      const current = node.after.attackers(meta.targetSquare, color);
+      const defended = target && node.after.isAttacked(meta.targetSquare, target.color);
+      const adds = current.length > previous.length && previous.some((square) => current.includes(square));
+      const expected = adds ? 'adds_attacker' : target?.type === piece && defended ? 'challenges_piece' : 'attacks_piece';
+      if (!target || target.color === color || PIECE_NAME[target.type] !== meta.target || id !== expected
+        || previous.includes(from) || !current.includes(to) || previous.length !== meta.beforeCount
+        || current.length !== meta.count || defended !== meta.defended) fail('attack relationship has no board witness');
     }
     if (id === 'castles' && meta.rookReady && !stableSquare(node.after, meta.rookSquare, node.move.color, reply?.move)) {
       fail('the castling rook does not survive the immediate reply');

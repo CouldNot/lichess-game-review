@@ -77,3 +77,37 @@ export const nuanceRegressions = {
     replyUci: 'f8b4', replyPv: ['f8b4', 'c1d2', 'b4c3', 'd2c3', 'a6c5', 'e1c1', 'c5d3'],
   },
 };
+
+export const polishRegressions = {
+  'BJAZEaut-king-hunt': {
+    label: 'blunder', ply: 53, san: 'Qa5', uci: 'a3a5',
+    fenBefore: '4r1k1/p1p2pp1/1r1p3p/4n3/2b1P3/Q1N5/PPPq4/1K1BR2R w - - 6 27',
+    replyUci: 'b6b2', replyPv: ['b6b2', 'b1b2', 'e8b8', 'b2a3', 'd2c1', 'a3a4', 'e5c6', 'e1e2', 'c6a5'],
+  },
+  'BJAZEaut-added-attacker': {
+    label: 'best', ply: 48, san: 'Bc4', uci: 'e6c4',
+    fenBefore: '1r2r1k1/p1p2pp1/3pb2p/4n3/4P3/Q1N1q3/PPP1B3/1K4RR b - - 1 24',
+    replyUci: 'e2d1', replyPv: ['e2d1', 'b8b6', 'g1e1', 'e3d2', 'a3a5', 'e8b8', 'b2b3', 'e5d3', 'e1e2'],
+  },
+  '185892319584-exchange-passer': {
+    label: 'blunder', ply: 30, san: 'Na6', uci: 'b4a6',
+    fenBefore: '2kr1b1r/pp2q2p/2p2p2/3Pp3/1nB3bP/P1N2NP1/1PP1QP2/R3R1K1 b - - 0 15',
+    bestUci: 'b4d5', bestPv: ['b4d5', 'c4d5', 'd8d5', 'c3d5', 'c6d5', 'e2d3'],
+    bestScore: { cp: -93 }, playedScore: { cp: -556 },
+    replyUci: 'c4a6', replyPv: ['c4a6', 'b7a6', 'd5c6', 'c8b8', 'a1d1', 'e7c7'],
+  },
+  '1017485798-exchange-pawn': {
+    label: 'mistake', ply: 35, san: 'Rf1', uci: 'e1f1',
+    fenBefore: 'r4rk1/p1p2ppp/2p5/8/3P2Q1/4p1N1/PPP1KPq1/R3R3 w - - 0 18',
+    bestUci: 'g4f3', bestPv: ['g4f3', 'g2f3', 'e2f3', 'e3f2', 'f3f2', 'a8e8'],
+    bestScore: { cp: 363 }, playedScore: { cp: 73 },
+    replyUci: 'a8e8', replyPv: ['a8e8', 'g4f4'],
+  },
+  '187969039324-ephemeral-doubled-pawns': {
+    label: 'miss', ply: 57, san: 'cxb5', uci: 'c4b5',
+    fenBefore: 'r1b5/1kp1b1Q1/p2q4/1p2N3/1nP2P2/7P/PP4P1/4RRK1 w - - 1 29',
+    bestUci: 'g7h7', bestPv: ['g7h7', 'd6d4', 'g1h2', 'e7c5', 'a2a3', 'b4c6'],
+    bestScore: { cp: 269 }, playedScore: { cp: 96 },
+    replyUci: 'a6b5', replyPv: ['a6b5', 'a2a3', 'b4d5', 'g7g3', 'c8e6', 'g3f3'],
+  },
+};

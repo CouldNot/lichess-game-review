@@ -62,8 +62,9 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         if (MATES.has(fact.id) && args.bestScore?.mate < 0
           && -args.bestScore.mate <= fact.meta.mateIn + 2) return false;
         if (fact.domain === 'positional'
-          && !['rook_seventh', 'creates_passer', 'kicks_piece', 'rook_file', 'knight_outpost', 'advances_passer', 'attacks_piece', 'gains_tempo', 'pressure_on_pin', 'builds_pressure', 'pawn_break'].includes(fact.id)) return false;
-        if (fact.domain === 'trade' && fact.materialDelta <= 0) return false;
+          && !['rook_seventh', 'creates_passer', 'kicks_piece', 'rook_file', 'knight_outpost', 'advances_passer', 'attacks_piece',
+            'adds_attacker', 'gains_tempo', 'pressure_on_pin', 'builds_pressure', 'pawn_break'].includes(fact.id)) return false;
+        if (fact.domain === 'trade' && fact.materialDelta <= 0 && fact.id !== 'exchange_pawn') return false;
         return error && !bestOpponent.some((candidate) => shared(fact, candidate));
       case 'misses':
         if (MATES.has(fact.id) && args.playedScore?.mate > 0

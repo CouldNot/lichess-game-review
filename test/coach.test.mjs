@@ -6,7 +6,7 @@ import { extractFacts, settledMaterial, survivesImmediateReply, traceLine } from
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
 import { rankFacts } from '../extension/core/coach/rank.js';
 import { renderCoach } from '../extension/core/coach/render.js';
-import { coachRegressions, refinementRegressions, nuanceRegressions } from './fixtures/coach-regressions.mjs';
+import { coachRegressions, refinementRegressions, nuanceRegressions, polishRegressions } from './fixtures/coach-regressions.mjs';
 
 test('Qd7 ignores the threatened bishop and misses the free queen', () => {
   const text = explainMove(coachRegressions.q4m0Mof9);
@@ -329,4 +329,71 @@ test('a tactic that occurs later is attributed to the continuation', () => {
   const primary = { id: 'pin', domain: 'tactic', branch: 'played', plyDepth: 2,
     meta: { target: 'pawn', anchor: 'bishop' } };
   assert.equal(renderCoach({ primary }, {}), 'The continuation can win the pawn by pinning the pawn to the bishop.');
+});
+
+test('a deep king hunt highlights the checks instead of reading the final trade ratio', () => {
+  const { text, candidates } = explainMoveDebug(polishRegressions['BJAZEaut-king-hunt']);
+  assert.match(text, /king.*(?:check|attack)/i);
+  assert.doesNotMatch(text, /for (?:a|an) (?:pawn|knight|bishop|rook|queen)/i);
+  const gain = candidates.find((fact) => fact.id === 'material_gain' && fact.branch === 'allows');
+  assert.equal(gain.meta.settledPly, 9);
+
+  const short = capture('material_gain', 'allows', {
+    meta: { settledPly: 4, terms: { wins: ['rook'], costs: ['pawn'] } },
+  });
+  assert.match(renderCoach({ primary: short }, {}), /rook for a pawn/);
+  const deep = { ...short, meta: { ...short.meta, settledPly: 5 } };
+  assert.match(renderCoach({ primary: deep }, {}), /win material in the continuation/);
+  assert.doesNotMatch(renderCoach({ primary: deep }, {}), /rook for a pawn/);
+});
+
+test('a bishop joining an existing attack adds an attacker, even on the same type of piece', () => {
+  const { text, primary } = explainMoveDebug(polishRegressions['BJAZEaut-added-attacker']);
+  assert.equal(text, 'This adds an attacker to the bishop.');
+  assert.equal(primary.id, 'adds_attacker');
+  assert.equal(primary.meta.beforeCount, 1);
+  assert.equal(primary.meta.count, 2);
+});
+
+test('a new attack on a defended piece of the same type is a challenge', () => {
+  const { text, primary } = explainMoveDebug({
+    label: 'best', fenBefore: '5rk1/5b2/8/8/B7/8/2P5/6K1 w - - 0 1', uci: 'a4b3',
+  });
+  assert.equal(primary.id, 'challenges_piece');
+  assert.equal(text, 'This challenges the opposing bishop.');
+});
+
+test('a capture sequence can leave a passed pawn after the trades', () => {
+  const args = polishRegressions['185892319584-exchange-passer'];
+  const { text, primary } = explainMoveDebug(args);
+  assert.match(text, /leaves the opponent with a passed pawn after the trades/);
+  assert.equal(primary.meta.afterExchange, true);
+  assert.equal(primary.meta.pawnSquare, 'c6');
+  assert.equal(primary.meta.settledPly, 3);
+
+  const { facts } = extractFacts({ ...args, replyPv: args.replyPv.slice(0, 3) });
+  assert.ok(!facts.some((fact) => fact.meta.afterExchange && fact.meta.pawnSquare === 'c6'));
+});
+
+test('the settled queen exchange removes an advanced pawn at the cost of another pawn', () => {
+  const { text, primary } = explainMoveDebug(polishRegressions['1017485798-exchange-pawn']);
+  assert.match(text, /trade queens and remove the advanced e-pawn/);
+  assert.equal(primary.meta.afterExchange, true);
+  assert.equal(primary.materialDelta, 0);
+});
+
+test('a net pawn gain after an equal exchange is named as a gain', () => {
+  const args = {
+    label: 'best', fenBefore: '3r2k1/3q4/8/8/Q7/5p2/4B3/6K1 w - - 0 1', uci: 'a4d7',
+    replyPv: ['d8d7', 'e2f3', 'g8f8'],
+  };
+  const { text, primary } = explainMoveDebug(args);
+  assert.equal(primary.id, 'exchange_pawn');
+  assert.equal(primary.materialDelta, 1);
+  assert.match(text, /trades queens and wins a pawn/);
+});
+
+test('an immediate recapture still invalidates a temporary doubled pawn', () => {
+  const { facts } = extractFacts(polishRegressions['187969039324-ephemeral-doubled-pawns']);
+  assert.ok(!facts.some((fact) => fact.id === 'doubled_pawns' && fact.branch === 'played'));
 });

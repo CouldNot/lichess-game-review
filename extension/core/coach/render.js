@@ -1,4 +1,5 @@
 import { ERROR_LABELS } from './contrast.js';
+import { isDeepPayoff } from './rank.js';
 
 const ALGEBRAIC = /(?<![a-z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-z0-9])/gi;
 
@@ -26,6 +27,7 @@ function pieceList(pieces) {
 }
 
 function materialPayoff(fact) {
+  if (isDeepPayoff(fact)) return '';
   const { target, terms, namedGain, capture } = fact.meta;
   if (capture?.cost && capture.compensation.length && ['exchange_win', 'favorable_trade', 'hanging_piece'].includes(fact.id)) {
     return `${pieceList([capture.capturedPiece])} for ${pieceList(capture.compensation)}`;
@@ -38,6 +40,9 @@ function materialPayoff(fact) {
 }
 
 function material(fact) {
+  if (isDeepPayoff(fact)) return fact.branch === 'played'
+    ? 'The continuation can win material'
+    : tactic(fact, 'win material in the continuation', 'wins material in the continuation');
   const pieces = materialPayoff(fact);
   const { capture } = fact.meta;
   if (fact.branch === 'allows' && capture?.cost && capture.compensation.length
@@ -86,7 +91,7 @@ function checkDescription(fact) {
 function tacticalPrize(fact) {
   const { target, capture } = fact.meta;
   const price = capture?.compensation ?? [];
-  return `the ${target}${capture?.cost > 0 && capture.netGain > 0 && price.length
+  return `the ${target}${!isDeepPayoff(fact) && capture?.cost > 0 && capture.netGain > 0 && price.length
     ? ` for ${pieceList(price)}` : ''}`;
 }
 
@@ -121,7 +126,11 @@ const POSITIONAL = {
   knight_outpost: () => ['give the knight a secure outpost', 'gives the knight a secure outpost'],
   activates_king: () => ['bring the king toward the center', 'brings the king toward the center'],
   kicks_piece: ({ target }) => [`drive the ${target} away with a pawn`, `drives the ${target} away with a pawn`],
-  attacks_piece: ({ piece, target }) => [`attack the ${target} with the ${piece}`, `uses the ${piece} to attack the ${target}`],
+  attacks_piece: ({ piece, target }) => [
+    `attack the ${piece === target ? 'opposing ' : ''}${target}`, `attacks the ${piece === target ? 'opposing ' : ''}${target}`,
+  ],
+  adds_attacker: ({ target }) => [`add an attacker to the ${target}`, `adds an attacker to the ${target}`],
+  challenges_piece: ({ target }) => [`challenge the opposing ${target}`, `challenges the opposing ${target}`],
   improves_mobility: ({ piece }) => [`give the ${piece} more room to move`, `gives the ${piece} more room to move`],
   blocks_attack: ({ target }) => [`cut off the attack on the ${target}`, `cuts off the attack on the ${target}`],
   defends_piece: ({ target }) => [`protect the threatened ${target}`, `protects the threatened ${target}`],
@@ -157,6 +166,10 @@ function describe(fact) {
   if (fact.domain === 'mate') return mate(fact);
   const { id, branch, meta } = fact;
   const { target, attacker, piece, wing } = meta;
+  if (meta.afterExchange && id === 'creates_passer') {
+    if (branch === 'allows') return 'This leaves the opponent with a passed pawn after the trades';
+    return action(branch, 'create a passed pawn after the trades', 'leaves you with a passed pawn after the trades');
+  }
   if (meta.effect) {
     const subject = { allows: 'The opponent can follow up', misses: 'The better line follows up', played: 'The line continues' };
     return `${subject[branch]} by ${FOLLOW_UP[meta.effect](meta)}`;
@@ -217,6 +230,11 @@ function describe(fact) {
         ? given === target ? `${target}s` : `a ${given} for a ${target}`
         : `the ${target}`;
       return action(branch, `trade ${pieces}`, `trades ${pieces}`);
+    }
+    case 'exchange_pawn': {
+      const [payoff, result] = fact.materialDelta > 0 ? ['win a pawn', 'wins a pawn']
+        : [`remove the advanced ${meta.pawnFile}-pawn`, `removes the advanced ${meta.pawnFile}-pawn`];
+      return action(branch, `trade ${meta.traded}s and ${payoff}`, `trades ${meta.traded}s and ${result}`);
     }
     case 'sound_sacrifice': return `This offers the ${piece} as a sound sacrifice`;
     case 'favorable_trade':

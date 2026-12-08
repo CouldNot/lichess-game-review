@@ -12,8 +12,8 @@ const RELEVANCE = {
   intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
   shatters_king_shield: 120, weakens_king_shield: 78, opens_king_line: 82,
   castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76, breaches_king_shelter: 116,
-  clean_recapture: 56, equal_trade: 45, changes_capturer: 58,
-  saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
+  clean_recapture: 56, equal_trade: 45, changes_capturer: 58, exchange_pawn: 84,
+  saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, adds_attacker: 72, challenges_piece: 51, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
   creates_passer: 65, advances_passer: 51, blockades_passer: 62,
   rook_seventh: 56, rook_file: 51, knight_outpost: 56, activates_king: 53,
   develops_piece: 58, center_control: 46, pawn_break: 60, pawn_chain: 38,
@@ -22,6 +22,8 @@ const RELEVANCE = {
 
 const PROMOTIONS = new Set(['pawn_promotion', 'promotion_stoppage', 'promotion_threat']);
 const MATES = new Set(['forced_mate', 'back_rank_mate', 'smothered_mate', 'prevents_mate']);
+
+export const isDeepPayoff = (fact) => !fact.meta.directExchange && (fact.meta.settledPly ?? fact.meta.capturePly ?? fact.plyDepth) >= 5;
 
 function payoffDepth(fact) {
   return fact.meta.capturePly ?? fact.plyDepth;
@@ -71,12 +73,17 @@ function score(fact, args, preference, events, facts) {
   const forced = fact.domain === 'mate' && fact.meta.mateIn ? Math.max(0, 9 - (fact.meta.mateIn - 1) * 2) : 0;
   const witnessedDetail = fact.meta.region ? 5 : 0;
   const isolatedCheck = fact.id === 'forcing_checks' && fact.meta.checkCount === 1 ? 30 : 0;
+  const deepGain = (fact.id === 'material_gain' || fact.id === 'exchange_win') && isDeepPayoff(fact);
+  const forcingLead = deepGain && facts.some((candidate) => candidate.branch === fact.branch
+    && candidate.id === 'forcing_checks' && candidate.meta.checkCount >= 2 && candidate.plyDepth <= 1);
+  const exchangeDetail = fact.meta.afterExchange ? 10 : 0;
   const depth = MATES.has(fact.id) ? fact.plyDepth : sequenceStart(fact, facts);
   const decay = 0.77 ** Math.max(0, depth - 2);
   const overshadowed = events.get(fact.branch)?.some((event) => event.ply < payoffDepth(fact) && event.magnitude > material);
   const weight = overshadowed ? decay * 0.25 : decay;
   return Math.round(((RELEVANCE[fact.id] ?? 0) * fact.confidence
-    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pressure + evasion + concession + forced + witnessedDetail - isolatedCheck
+    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pressure + evasion + concession + forced + witnessedDetail
+    - isolatedCheck - (forcingLead ? 24 : 0) + exchangeDetail
     + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
     + Math.min(5, fact.pieces.length * 2)) * weight);
 }
