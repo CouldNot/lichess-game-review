@@ -430,6 +430,34 @@ function winningDelayedSkewer(fen, pv) {
   } catch { return null; }
 }
 
+/** The setup in the engine line can enable a forcing skewer on a different continuation. */
+function winningSkewerAfterSetup(fen, pv) {
+  const mainLine = winningDelayedSkewer(fen, pv);
+  if (mainLine || !pv?.[1]) return mainLine;
+  const setup = moveOnBoard(fen, pv[0]);
+  if (!setup || setup.captured || !RAYS[setup.piece]) return null;
+  const response = moveOnBoard(setup.after, pv[1]);
+  if (!response || response.to === setup.to) return null;
+
+  const staged = new Chess(response.after);
+  for (const attack of staged.moves({ square: setup.to, verbose: true })) {
+    if (attack.captured || !attack.san.endsWith('+')) continue;
+    const detail = detectNewPinOrSkewer(attack.before, attack.lan);
+    if (detail?.kind !== 'skewer' || detail.front !== 'king') continue;
+    const replies = new Chess(attack.after).moves({ verbose: true });
+    const capture = attack.to + detail.secondSq;
+    const repliesToSkewer = replies.map((reply) =>
+      winningDelayedSkewer(fen, [setup.lan, response.lan, attack.lan, reply.lan, capture]));
+    if (!repliesToSkewer.length || repliesToSkewer.some((result) => !result)) continue;
+
+    const gain = Math.min(...repliesToSkewer.map((result) => result.gain)) - (VAL[response.captured] ?? 0);
+    if (gain <= 0) continue;
+    const piece = repliesToSkewer.every((result) => result.piece === detail.back) ? detail.back : null;
+    return { gain, piece };
+  }
+  return null;
+}
+
 function explainDelayedSkewer(tactic, prefix) {
   const target = tactic.piece ? `a ${tactic.piece}` : 'material';
   return `${prefix} ${target} through an eventual skewer.`;
@@ -2891,7 +2919,7 @@ export function explainMove({
     }
     if (replyPv?.[0] === replyUci && bestPv?.[0] === bestUci) {
       const best = moveOnBoard(fenBefore, bestUci);
-      for (const [motif, find] of [['skewer', winningDelayedSkewer], ['fork', winningForkSequence]]) {
+      for (const [motif, find] of [['skewer', winningSkewerAfterSetup], ['fork', winningForkSequence]]) {
         const found = motif === 'skewer' && action ? null : find(fenAfter, replyPv);
         if (found && best && found.gain > Math.max(find(best.after, bestPv.slice(1))?.gain ?? 0,
           find(best.after, replyPv)?.gain ?? 0)) {

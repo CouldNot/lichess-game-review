@@ -1087,7 +1087,7 @@ test('a setup move can allow a later skewer that wins the exchange', () => {
   assert.doesNotMatch(explainMove({ ...move, replyPv: move.replyPv.slice(0, 4) }), /skewer/);
 });
 
-test('a delayed skewer names the rear piece when it is won outright', () => {
+test('a delayed skewer can be proved off the engine line and must survive every defense', () => {
   const move = {
     san: 'Ke8', uci: 'f8e8', color: 'black', label: 'inaccuracy', ply: 64,
     fenBefore: 'r4k2/1pPR4/pb1P3p/3n4/PP4p1/2P3P1/3N1PP1/6K1 b - - 4 32',
@@ -1095,9 +1095,18 @@ test('a delayed skewer names the rear piece when it is won outright', () => {
     bestUci: 'd5f6', bestPv: ['d5f6', 'd7e7'], bestScore: { cp: -414 }, playedScore: { cp: -551 },
     replyUci: 'd7h7', replyPv: ['d7h7', 'b6c7', 'h7h8', 'e8d7', 'h8a8'],
   };
-  assert.equal(explainMove(move), 'This allows the opponent to win a rook through an eventual skewer.');
+  const skewer = 'This allows the opponent to win a rook through an eventual skewer.';
+  const alternate = { ...move, replyPv: ['d7h7', 'b6c7', 'd6c7', 'a8c8', 'd2e4'] };
+  assert.equal(explainMove(move), skewer);
+  assert.equal(explainMove(alternate), skewer);
+  assert.doesNotMatch(explainMove({ ...alternate, replyPv: ['d7h7'] }), /skewer/);
+
+  // The king can now retreat toward the rook and recapture it on that square.
   assert.doesNotMatch(explainMove({
-    ...move, replyPv: ['d7h7', 'b6c7', 'd6c7', 'a8c8', 'd2e4'],
+    ...alternate,
+    fenBefore: move.fenBefore.replace('r4k2', '2r2k2'),
+    fenAfter: move.fenAfter.replace('r3k3', '2r1k3'),
+    replyPv: alternate.replyPv.slice(0, 3),
   }), /skewer/);
 });
 
