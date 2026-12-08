@@ -1235,3 +1235,49 @@ test('the front slider can improve coordination by moving onto the supported dia
     fenAfter: move.fenAfter.replace('n2QP3/5N1P', 'n3P3/4QN1P'),
   }), /stacking/);
 });
+
+test('a quiet pawn move can prepare a supported push in the center', () => {
+  const move = {
+    label: 'mistake', color: 'white', ply: 19, san: 'd4', uci: 'd2d4',
+    fenBefore: 'r1b1kb1r/2qp1pp1/ppn1p3/2p4p/2P3nP/1PN2NP1/PB1PPPB1/R2Q1RK1 w kq - 0 10',
+    fenAfter: 'r1b1kb1r/2qp1pp1/ppn1p3/2p4p/2PP2nP/1PN2NP1/PB2PPB1/R2Q1RK1 b kq - 0 10',
+    bestUci: 'e2e3', bestPv: ['e2e3', 'a8b8', 'd2d4'], bestScore: { cp: 185 },
+    playedScore: { cp: 58 }, replyUci: 'c5d4', replyPv: ['c5d4', 'f3d4'],
+  };
+  assert.equal(explainMove(move), 'The better move was to prepare a central pawn push.');
+  assert.doesNotMatch(explainMove({ ...move, bestPv: ['e2e3', 'a8b8', 'd2d3'] }), /central pawn push/);
+  assert.equal(explainMove({
+    ...move, label: 'best', san: 'e3', uci: 'e2e3', replyUci: 'a8b8', replyPv: ['a8b8', 'd2d4'],
+    fenAfter: 'r1b1kb1r/2qp1pp1/ppn1p3/2p4p/2P3nP/1PN1PNP1/PB1P1PB1/R2Q1RK1 b kq - 0 10',
+  }), 'This move strengthens the base for a future center push.');
+});
+
+test('a safe retreat alone does not establish why the alternative is better', () => {
+  const move = {
+    label: 'mistake', color: 'black', ply: 68, san: 'Nd3', uci: 'c5d3',
+    fenBefore: '4r1k1/5ppp/1R2b3/1pn1P3/8/1P4PP/1R4BK/8 b - - 2 34',
+    fenAfter: '4r1k1/5ppp/1R2b3/1p2P3/8/1P1n2PP/1R4BK/8 w - - 3 35',
+    bestUci: 'b5b4', bestPv: ['b5b4', 'g2f1', 'c5b3', 'b6b4'],
+    bestScore: { cp: -241 }, playedScore: { cp: -421 }, replyUci: 'b2d2',
+  };
+  assert.equal(explainMove({ ...move, replyPv: ['b2d2', 'd3c1', 'b3b4'] }), 'A more accurate move was available.');
+  assert.equal(explainMove({ ...move, replyPv: ['b2d2', 'd3e5', 'b6b5'] }), 'A more accurate move was available.');
+});
+
+test('a challenge to a pawn chain takes priority over adding an attacker', () => {
+  assert.equal(explainMove({
+    label: 'mistake', color: 'white', ply: 51, san: 'Ne5', uci: 'f3e5',
+    fenBefore: '1r1r2k1/pp3pp1/2p1q2p/P2n4/1PQP4/4PN1P/5PP1/2R2RK1 w - - 1 26',
+    bestUci: 'b4b5', bestPv: ['b4b5', 'd8c8', 'b5c6'],
+    bestScore: { cp: 220 }, playedScore: { cp: 142 },
+  }), 'The better move was to attack a pawn chain.');
+
+  const move = {
+    label: 'best', color: 'white', ply: 57, san: 'a6', uci: 'a5a6',
+    fenBefore: '1r1r2k1/pp4p1/2p1np1p/P7/1P1P4/3NP2P/5PP1/2R2RK1 w - - 0 29',
+    fenAfter: '1r1r2k1/pp4p1/P1p1np1p/8/1P1P4/3NP2P/5PP1/2R2RK1 b - - 0 29',
+    replyUci: 'd8c8', replyPv: ['d8c8', 'a6b7', 'b8b7'],
+  };
+  assert.equal(explainMove(move), 'This attacks a pawn chain.');
+  assert.doesNotMatch(explainMove({ ...move, replyPv: ['d8c8', 'h3h4'] }), /attacks a pawn chain/);
+});
