@@ -1398,6 +1398,62 @@ function detectPieceAttack(fen, uci) {
   } catch { return null; }
 }
 
+/** Verify a new threat with a profitable capture and a retreat in the evaluated line. */
+function tempoAttack(fen, uci, responseUci) {
+  if (!fen || !uci || !responseUci) return null;
+  try {
+    const chess = new Chess(fen);
+    const targetSq = responseUci.slice(0, 2);
+    const target = chess.get(targetSq);
+    if (!target || !'nbrq'.includes(target.type) || target.color === chess.turn()
+      || chess.inCheck() || chess.attackers(targetSq, chess.turn()).includes(uci.slice(0, 2))) return null;
+
+    const move = chess.move(toMoveObj(uci));
+    if (move.captured || !'nbrq'.includes(move.piece) || chess.inCheck()
+      || VAL[move.piece] === VAL[target.type] || VAL[target.type] < VAL.r
+      || !chess.attackers(targetSq, move.color).includes(move.to)
+      || exchangeGain(chess, move.to) > 0) return null;
+    const pass = chess.fen().split(' ');
+    pass[1] = move.color;
+    pass[3] = '-';
+    const take = moveOnBoard(pass.join(' '), move.to + targetSq);
+    if (!take?.captured) return null;
+    const cost = exchangeGain(new Chess(take.after), targetSq);
+    if (cost >= VAL[target.type]) return null;
+    const response = chess.move(toMoveObj(responseUci));
+    if (response.to === move.to || chess.attackers(response.to, move.color).includes(move.to)) return null;
+
+    const backRank = move.color === 'w' ? '1' : '8';
+    const startingFiles = move.piece === 'n' ? 'bg' : move.piece === 'b' ? 'cf' : '';
+    const minorDevelops = move.from[1] === backRank && startingFiles.includes(move.from[0]);
+    const rookDevelops = move.piece === 'r' && move.from[1] === backRank && move.from[0] !== move.to[0]
+      && isCompletelyOpenFile(chess.board(), move.to.charCodeAt(0) - 97);
+    return { piece: NAMES[target.type], square: targetSq, develops: minorDevelops || rookDevelops };
+  } catch { return null; }
+}
+
+function tempoAction(tempo) {
+  return tempo.develops ? `develop a piece while also winning a tempo on a ${tempo.piece}`
+    : `win a tempo by threatening a ${tempo.piece}`;
+}
+
+function explainTempo(tempo) {
+  return tempo.develops ? `This develops a piece while also winning a tempo on a ${tempo.piece}.`
+    : `This wins a tempo by threatening a ${tempo.piece}.`;
+}
+
+function allowedTempo(fenBefore, fenAfter, bestUci, bestPv, replyUci, replyPv) {
+  if (!bestUci || replyPv?.[0] !== replyUci) return '';
+  const danger = tempoAttack(fenAfter, replyUci, replyPv?.[1]);
+  if (!danger || (!danger.develops && danger.piece !== 'queen')) return '';
+  const best = moveOnBoard(fenBefore, bestUci);
+  if (!best) return '';
+  if (bestPv?.[0] !== bestUci || !bestPv[1]) return '';
+  const alternative = tempoAttack(best.after, bestPv[1], bestPv[2]);
+  if (alternative?.piece === danger.piece) return '';
+  return `This allows the opponent to ${tempoAction(danger)}.`;
+}
+
 /** True if a safe queen move offers a queen trade (faces an enemy queen that can legally capture on `m.to`). */
 function detectQueenTradeOffer(fen, uci) {
   if (!fen || !uci) return false;
@@ -1624,7 +1680,7 @@ function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
 }
 
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
-function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin) {
+function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv) {
   if (!fenBefore || !bestUci) return '';
   try {
     const c = new Chess(fenBefore);
@@ -1703,6 +1759,15 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (pressure?.pinned && !addsPressureToPinnedTarget(fenBefore, uci, pressure.targetSq)) {
       const target = pressure.piece === 'pawn' ? 'pawn' : 'piece';
       return `The better move was to add pressure to a pinned ${target}.`;
+    }
+    const tempo = bestUci !== uci && bestCp >= -WINNING_CP && bestPv?.[0] === bestUci
+      && tempoAttack(fenBefore, bestUci, bestPv[1]);
+    if (tempo) {
+      const playedTempo = tempoAttack(fenBefore, uci, replyUci);
+      if (playedTempo?.square === tempo.square && playedTempo.develops === tempo.develops) {
+        return `This misses a better way to ${tempoAction(tempo)}.`;
+      }
+      return `The better move was to ${tempoAction(tempo)}.`;
     }
     const target = detectPieceAttack(fenBefore, bestUci);
     if (target && detectPieceAttack(fenBefore, uci) !== target) {
@@ -1820,7 +1885,7 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
 }
 
 /** Describe concrete Tier 2 features of an opponent's punishing reply (`replyUci` on `fenAfter`). */
-function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
+function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me, replyPv) {
   if (!fenAfter || !replyUci) return '';
   try {
     const c = new Chess(fenAfter);
@@ -1849,6 +1914,8 @@ function explainReplyAction(fenBefore, fenAfter, uci, replyUci, me) {
       return safe ? 'This allows a favorable trade.' : `This allows the opponent to capture a ${NAMES[r.captured]}.`;
     }
     if (!r.captured) {
+      const tempo = replyPv?.[0] === replyUci && tempoAttack(fenAfter, replyUci, replyPv[1]);
+      if (tempo) return `This allows the opponent to ${tempoAction(tempo)}.`;
       const target = detectPieceAttack(fenAfter, replyUci);
       if (target) return r.piece === 'p' ? `This allows the ${target} to be kicked.` : `This allows an attack on the ${target}.`;
       if (c.inCheck() && detectQueenTradeOffer(fenAfter, replyUci)) return 'This allows a queen trade.';
@@ -2257,6 +2324,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       && pvNetMaterialChange(fenBefore, [uci, ...replyPv], me)?.netDelta > 0) {
       return 'This wins the exchange.';
     }
+    const tempo = tempoAttack(fenBefore, uci, replyUci);
+    if (tempo) return explainTempo(tempo);
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -2484,6 +2553,8 @@ export function explainMove({
     if (block) return `This blocks an attack on a ${block.piece}.`;
     const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me, pressure });
     if (followUp) return followUp;
+    const tempo = tempoAttack(fenBefore, uci, replyUci);
+    if (tempo) return explainTempo(tempo);
     if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';
     return 'Only move that holds the position.';
   }
@@ -2560,7 +2631,7 @@ export function explainMove({
       if (lost) return explainAlso(`This loses ${lost}.`);
       if (detectMateThreat(fenAfter, replyUci)) return 'This allows a checkmate threat.';
       if (threatensFreePawn(fenAfter, replyUci, replyPv)) return explainAlso('This leads to losing a pawn.');
-      const replyAct = explainReplyAction(fenBefore, fenAfter, uci, replyUci, me);
+      const replyAct = explainReplyAction(fenBefore, fenAfter, uci, replyUci, me, replyPv);
       if (replyAct === 'This allows a strong check.' && bestUci && bestUci !== uci) {
         const target = detectPieceAttack(fenBefore, bestUci);
         if (target && target !== detectPieceAttack(fenBefore, uci)) {
@@ -2591,13 +2662,15 @@ export function explainMove({
         if (explanation !== consequence) return explanation;
       }
     }
+    const tempo = allowedTempo(fenBefore, fenAfter, bestUci, bestPv, replyUci, replyPv);
+    const withTempo = (explanation) => tempo ? explanation + ' ' + tempo : explanation;
     // If both the played move and best move capture on the exact same square, explain recapturing with the right piece
     if (fenBefore && uci && bestUci && uci.slice(2, 4) === bestUci.slice(2, 4)) {
       try {
         const playedM = new Chess(fenBefore).move(toMoveObj(uci));
         const bestM = new Chess(fenBefore).move(toMoveObj(bestUci));
         if (playedM?.captured && bestM?.captured && playedM.piece !== bestM.piece) {
-          return `Capturing with the ${NAMES[bestM.piece]} was better.`;
+          return withTempo(`Capturing with the ${NAMES[bestM.piece]} was better.`);
         }
       } catch {}
     }
@@ -2607,7 +2680,7 @@ export function explainMove({
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;
     const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me,
-      prevUci, prevCaptured, missedOnlyWin);
+      prevUci, prevCaptured, missedOnlyWin, bestPv);
     // The green arrow can point to a different piece while the danger is on the played square.
     if (uci && bestUci && uci.slice(0, 2) !== bestUci.slice(0, 2)
       && replyUci?.slice(2, 4) === uci.slice(2, 4) && san && !san.includes('x')) {
@@ -2636,7 +2709,8 @@ export function explainMove({
         }
       }
     }
-    if (action) return action;
+    if (action) return withTempo(action);
+    if (tempo) return tempo;
     const transition = explainEvaluationTransition(bestScore, playedScore, me);
     if (transition && replyUci && replyPv?.[0] === replyUci
       && replyUci.slice(2, 4) === uci?.slice(2, 4)

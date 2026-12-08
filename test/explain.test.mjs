@@ -1168,3 +1168,29 @@ test('a missed capture and the allowed fork can both be explained', () => {
   assert.equal(explainMove({ ...move, label: 'miss' }), explanation);
   assert.equal(explainMove({ ...move, label: 'blunder' }), explanation);
 });
+
+test('an attack gains a tempo when the target retreats, with separate development wording', () => {
+  const move = {
+    color: 'black', label: 'best', ply: 22, san: 'Nc6', uci: 'b8c6', replyUci: 'd4a4',
+    fenBefore: 'rnbq3r/ppp3k1/3b1np1/8/3Q4/2P5/PP3PPP/RNB1KBNR b KQ - 2 11',
+    fenAfter: 'r1bq3r/ppp3k1/2nb1np1/8/3Q4/2P5/PP3PPP/RNB1KBNR w KQ - 3 12',
+  };
+  assert.equal(explainMove(move), 'This develops a piece while also winning a tempo on a queen.');
+  assert.equal(explainMove({
+    ...move, uci: 'a5c6',
+    fenBefore: 'r1bq3r/ppp3k1/3b1np1/n7/3Q4/2P5/PP3PPP/RNB1KBNR b KQ - 2 11',
+  }), 'This wins a tempo by threatening a queen.');
+  assert.doesNotMatch(explainMove({ ...move, replyUci: 'h2h3' }), /tempo/);
+});
+
+test('a missed move can threaten the same rook from a better square', () => {
+  const move = {
+    color: 'black', label: 'mistake', ply: 52, san: 'Qd7', uci: 'g7d7',
+    fenBefore: '1r6/2k3q1/1p1p3p/2pPpR2/2P3n1/2P5/1Q4PP/2B3K1 b - - 0 26',
+    fenAfter: '1r6/2kq4/1p1p3p/2pPpR2/2P3n1/2P5/1Q4PP/2B3K1 w - - 1 27',
+    bestUci: 'g7g6', bestPv: ['g7g6', 'f5f1', 'b8g8'], bestScore: { cp: -31 },
+    playedScore: { cp: -242 }, replyUci: 'f5f1',
+  };
+  assert.equal(explainMove(move), 'This misses a better way to win a tempo by threatening a rook.');
+  assert.doesNotMatch(explainMove({ ...move, bestPv: ['g7g6', 'h2h3'] }), /tempo/);
+});
