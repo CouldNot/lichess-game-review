@@ -1633,3 +1633,65 @@ test('castling can walk into an absolute pin that the alternative avoids', () =>
   assert.match(explainMove(args), /^This castles into an attack/);
   assert.doesNotMatch(explainMove({ ...args, replyUci: 'd3e2', replyPv: ['d3e2'] }), /castles into an attack/);
 });
+
+test('a safe piece can blockade the advance or promotion of an enemy passed pawn', () => {
+  const promotion = {
+    label: 'inaccuracy', san: 'Qc8', color: 'black', uci: 'd8c8',
+    fenBefore: 'r2q2k1/4n1pp/1bP1p3/p2pBr2/Q1PP4/4P3/3N1P1P/R3K2R b KQ - 0 19',
+    bestUci: 'a8c8', bestPv: ['a8c8', 'c4d5'], replyUci: 'c4d5',
+  };
+  const blockade = 'The better move was to blockade a passed pawn.';
+  assert.equal(explainMove(promotion), blockade);
+  assert.doesNotMatch(explainMove({
+    ...promotion, fenBefore: promotion.fenBefore.replace('/4n1pp/', '/1p2n1pp/'),
+  }), /blockade/);
+
+  const advance = {
+    label: 'miss', san: 'Bb5', color: 'white', uci: 'f1b5',
+    fenBefore: '8/3P4/3kn3/p1p1p1p1/P3P1Pp/2K4P/8/5B2 w - - 0 52',
+    bestUci: 'f1c4', bestPv: ['f1c4', 'd6d7'], replyUci: 'd6c7',
+  };
+  assert.equal(explainMove(advance), blockade);
+  assert.doesNotMatch(explainMove({
+    ...advance, fenBefore: advance.fenBefore.replace('/8/5B2 w', '/1P6/5B2 w'),
+  }), /blockade/);
+  assert.doesNotMatch(explainMove({
+    ...advance, fenBefore: advance.fenBefore.replace('/p1p1p1p1/', '/ppp1p1p1/'),
+  }), /blockade/);
+  assert.equal(explainMove({
+    ...advance, label: 'best', san: 'Bc4', uci: 'f1c4', replyUci: 'd6d7',
+  }), 'This blockades a passed pawn.');
+});
+
+test('occupying the promotion square is distinct from a more distant blockade', () => {
+  const afterPush = 'r2r1bk1/3n1pp1/2R2n1p/4pN2/1P2P3/5N1P/p2B1PP1/4R1K1';
+  const block = {
+    label: 'miss', san: 'Bc3', color: 'white', uci: 'd2c3',
+    fenBefore: afterPush + ' w - - 0 24',
+    bestUci: 'e1a1', bestPv: ['e1a1', 'f6e4'], replyUci: 'g7g6',
+  };
+  assert.equal(explainMove(block), 'The better move was to occupy the promotion square.');
+
+  const push = {
+    label: 'mistake', san: 'a2', color: 'black', uci: 'a3a2',
+    fenBefore: 'r2r1bk1/3n1pp1/2R2n1p/4pN2/1P2P3/p4N1P/3B1PP1/4R1K1 b - - 1 23',
+    fenAfter: afterPush + ' w - - 0 24',
+    bestUci: 'd8b8', bestPv: ['d8b8', 'c6c4'], replyUci: 'e1a1',
+  };
+  assert.equal(explainMove(push),
+    'The better move was to add an attacker against a pawn. This permits the opponent to occupy the promotion square.');
+  assert.doesNotMatch(explainMove({ ...push, replyUci: 'd2c3' }), /promotion square/);
+  assert.doesNotMatch(explainMove({
+    label: 'miss', san: 'h7+', color: 'white', uci: 'h6h7',
+    fenBefore: '3r1rk1/1R1n1p2/p3p2P/q2nP2p/8/3QBN2/PP2K3/2R5 w - - 0 27',
+    bestUci: 'c1g1', bestPv: ['c1g1', 'g8h8'], replyUci: 'g8h8',
+  }), /permits.*promotion square/);
+});
+
+test('the recommendation does not explain a blockade if the played move removes the same passer', () => {
+  assert.doesNotMatch(explainMove({
+    label: 'inaccuracy', san: 'N5xf6', color: 'black', uci: 'd5f6',
+    fenBefore: '3r1r1k/1R1n3P/p3pP2/q2n2Bp/8/3Q1N2/PP2K3/2R5 b - - 0 29',
+    bestUci: 'f8f7', replyUci: 'c1c7',
+  }), /blockade/);
+});

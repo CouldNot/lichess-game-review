@@ -1226,6 +1226,40 @@ function createsPassedPawn(before, after, move) {
     && isPassedPawn(after, file(move.to), rank(move.to), move.color);
 }
 
+/** Find an enemy passer whose advance or promotion is blocked by the move. */
+function passedPawnBlockade(move, after) {
+  if (move.captured || move.piece === 'p' || after.inCheck()) return null;
+  const board = after.board();
+  const file = move.to.charCodeAt(0) - 97;
+  const rank = 8 - Number(move.to[1]);
+  const opponent = after.turn();
+  const towardPawn = opponent === 'w' ? 1 : -1;
+  const immediate = rank + towardPawn;
+  const promotionSquare = rank === (opponent === 'w' ? 0 : 7);
+  let pawnRank = immediate;
+  let pawn = board[pawnRank]?.[file];
+
+  // A piece on the promotion square can stop a sixth-rank passer with one square to advance.
+  if (!pawn && promotionSquare) {
+    pawnRank += towardPawn;
+    pawn = board[pawnRank]?.[file];
+  }
+  if (pawn?.type !== 'p' || pawn.color !== opponent || !isPassedPawn(board, file, pawnRank, opponent)
+    || exchangeGain(after, move.to) > 0) return null;
+  return { kind: promotionSquare && pawnRank === immediate ? 'promotion' : 'advance', pawn: sqName(file, pawnRank) };
+}
+
+function explainPassedPawnBlockade(kind) {
+  return kind === 'promotion' ? 'This occupies the promotion square.' : 'This blockades a passed pawn.';
+}
+
+function allowsOccupationOfPromotionSquare(fen, uci, replyUci) {
+  const push = moveOnBoard(fen, uci);
+  if (!push || push.piece !== 'p' || push.promotion || push.to[1] !== (push.color === 'w' ? '7' : '2')) return false;
+  const reply = moveOnBoard(push.after, replyUci);
+  return Boolean(reply && reply.to[0] === push.to[0] && passedPawnBlockade(reply, new Chess(reply.after))?.kind === 'promotion');
+}
+
 function isOpenOrSemiOpenFile(board, file, color) {
   for (let r = 0; r < 8; r++) {
     const sq = board[r][file];
@@ -2030,7 +2064,8 @@ function passivelyRetreatsWithRook(played, best, replyUci) {
 
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
 function explainBetterMoveAction({
-  fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv, kingShield,
+  fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv,
+  kingShield, promotionBlocked,
 }) {
   if (!fenBefore || !bestUci) return '';
   try {
@@ -2131,11 +2166,16 @@ function explainBetterMoveAction({
       if (m.piece === 'p' && kingShield) return `The best option was to attack the ${target} with a pawn.`;
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
+    const blockade = passedPawnBlockade(m, c);
+    if (blockade && !(played?.captured === 'p' && played.to === blockade.pawn)) {
+      return blockade.kind === 'promotion' ? 'The better move was to occupy the promotion square.'
+        : 'The better move was to blockade a passed pawn.';
+    }
     const pawnChallenge = classifyPawnChallenge(board, m);
     const attacksNewPawnChain = !m.captured && pawnChallenge === 'chain'
       && !(played?.piece === 'p' && classifyPawnChallenge(cPlayed.board(), played) === 'chain');
     if (pressure && (pressure.piece !== 'pawn' || !attacksNewPawnChain)) {
-      return kingShield ? `The better move was to add an attacker against a ${pressure.piece}.`
+      return kingShield || promotionBlocked ? `The better move was to add an attacker against a ${pressure.piece}.`
         : `Adding an attacker on the ${pressure.piece} was better.`;
     }
     if (c.inCheck() && safe) {
@@ -2729,6 +2769,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     if (detectDefendsPiece(fenBefore, uci, { pawnOnly: true })) return 'This defends the attacked pawn.';
     const prevented = detectPreventedTactic(c, m);
     if (prevented) return prevented;
+    const blockade = passedPawnBlockade(m, c);
+    if (blockade) return explainPassedPawnBlockade(blockade.kind);
     if (m.piece === 'p' && !m.captured && isPassedPawn(board, m.to.charCodeAt(0) - 97, 8 - Number(m.to[1]), m.color)) {
       return 'This pushes the passed pawn.';
     }
@@ -2963,6 +3005,9 @@ export function explainMove({
     if (coordinatesSliders(fenBefore, uci)) return stackingExplanation(me);
     const tempo = tempoAttack(fenBefore, uci, replyUci);
     if (tempo) return explainTempo(tempo);
+    const defensiveMove = moveOnBoard(fenBefore, uci);
+    const blockade = defensiveMove && passedPawnBlockade(defensiveMove, new Chess(defensiveMove.after));
+    if (blockade) return explainPassedPawnBlockade(blockade.kind);
     if (san?.startsWith('N') && !san.includes('x')) {
       if (gainsControlOfPromotionSquare(moveOnBoard(fenBefore, uci))) {
         return 'This gains control of the opposing pawn’s promotion square.';
@@ -3126,8 +3171,12 @@ export function explainMove({
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;
     const kingShield = weakensKingShield(fenBefore, uci, me) && !weakensKingShield(fenBefore, bestUci, me);
+    const sameReplySquare = bestPv?.[0] === bestUci && bestPv[1]?.slice(2, 4) === replyUci?.slice(2, 4);
+    const promotionBlocked = !sameReplySquare && /^[a-h]/.test(san ?? '')
+      && allowsOccupationOfPromotionSquare(fenBefore, uci, replyUci);
     const action = explainBetterMoveAction({
-      fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv, kingShield,
+      fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv,
+      kingShield, promotionBlocked,
     });
     // The green arrow can point to a different piece while the danger is on the played square.
     if (uci && bestUci && uci.slice(0, 2) !== bestUci.slice(0, 2)
@@ -3161,7 +3210,13 @@ export function explainMove({
     if (san?.startsWith('O-O') && castlesIntoAttack(fenBefore, uci, bestUci, replyUci)) {
       kingDanger = 'This castles into an attack, giving the opponent strong pressure on the king.';
     }
-    if (action) return withTempo(kingDanger ? kingDanger + ' ' + action : action);
+    if (action) {
+      const recommendation = kingDanger ? kingDanger + ' ' + action : action;
+      if (promotionBlocked) {
+        return withTempo(recommendation + ' This permits the opponent to occupy the promotion square.');
+      }
+      return withTempo(recommendation);
+    }
     if (tempo) return kingDanger ? kingDanger + ' ' + tempo : tempo;
     const transition = explainEvaluationTransition(bestScore, playedScore, me);
     if (transition && replyUci && replyPv?.[0] === replyUci
