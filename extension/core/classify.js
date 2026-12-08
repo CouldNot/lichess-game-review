@@ -2,6 +2,8 @@ import { Chess } from '../vendor/chess.js';
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
 import { detectFork, exposesPieceToWinningSkewer, exposesQueenToDiscoveredAttack, exposesQueenToFreeCapture } from './explain.js';
+import { moveOnBoard } from './explain/board.js';
+import { detectFreeCapture } from './explain/tactics.js';
 import { ladderMateInLine } from './ladder.js';
 import { queenLossAfterEvasion } from './evasion.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
@@ -36,6 +38,15 @@ export function discoveredQueenMistake(p, label) {
       fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci,
       bestUci: p.best.uci, bestPv: p.best.pv, replyUci: p.reply, replyPv: p.replyPv,
     });
+}
+
+function freePieceMistake(p, label) {
+  if (label !== 'inaccuracy' || !(p.best.score?.cp < 0) || !(p.played?.cp < p.best.score.cp) || !(p.deepMaterial <= -3)) return false;
+  const options = { allowTrade: false };
+  if (!detectFreeCapture(p.fenAfter, p.reply, options)) return false;
+  const alternative = moveOnBoard(p.fenBefore, p.best.uci);
+  return Boolean(alternative && !detectFreeCapture(alternative.after, p.reply, options)
+    && !detectFreeCapture(alternative.after, p.best.pv?.[1], options));
 }
 
 function moveOn(chess, uci) {
@@ -121,6 +132,12 @@ export function classifyPlies(plies, P = CLASSIFY) {
       : loss <= EP.mistake ? 'mistake'
       : 'blunder';
 
+    // Expected points compress changes in already losing positions. Giving the
+    // opponent a forced mate still warrants a Mistake when the best move avoids it.
+    if (label === 'inaccuracy' && p.best.score?.cp < 0 && p.played?.mate < 0 && p.reply) {
+      return out.push({ label: 'mistake', loss, gap });
+    }
+
     // A sound coordination move can reach the same setup before a neutral trade.
     if (label === 'inaccuracy' && p.coordinatesBeforeTrade && bucket(epPlayed) === 2 && (p.playedMaterial ?? 0) >= 0) {
       return out.push({ label: 'good', loss, gap });
@@ -146,6 +163,8 @@ export function classifyPlies(plies, P = CLASSIFY) {
     if (freeQueenMistake(p, label)) return out.push({ label: 'mistake', loss, gap, exposesQueen: true });
 
     if (discoveredQueenMistake(p, label)) return out.push({ label: 'mistake', loss, gap, discoveredQueenLoss: true });
+
+    if (freePieceMistake(p, label)) return out.push({ label: 'mistake', loss, gap });
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.

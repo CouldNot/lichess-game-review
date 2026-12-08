@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyPlies as classifyWith } from '../extension/core/classify.js';
 import { labelPlies } from '../extension/core/analyze.js';
+import { arrowForPly } from '../extension/core/keymoments.js';
 import { CLASSIFY } from '../extension/core/config.js';
 import { expectedPoints } from '../extension/core/winprob.js';
 import { popupCounters, countLabels } from '../extension/core/counters.js';
@@ -60,6 +61,45 @@ test('great: punishing an error, but never a trivial recapture', () => {
 test('great: only move that keeps the outcome', () => {
   const only = ply({ best: { uci: 'a2a3', score: { cp: 0 } }, second: { uci: 'h2h3', score: { cp: -400 } } });
   assert.equal(classifyPlies([only])[0].label, 'great');
+});
+
+test('allowing a new forced mate can be a Mistake despite a saturated evaluation', () => {
+  const mistake = ply({
+    uci: 'b2b3', best: { uci: 'a2a3', score: { cp: -650 } },
+    played: { mate: -2 }, reply: 'e7e5',
+  });
+  const unaffected = { ...mistake, played: { cp: -1500 } };
+  assert.equal(classifyPlies([mistake])[0].label, 'mistake');
+  assert.equal(classifyPlies([unaffected])[0].label, 'inaccuracy');
+});
+
+test('a severe evaluation can mask giving away an entire piece', () => {
+  const position = ply({
+    ply: 70, color: 'black', uci: 'g6g7', san: 'Qg7', to: 'g7',
+    fenBefore: '4r3/1k6/1p4q1/2pP4/2P5/2Pnp1BP/4Q1PK/5R2 b - - 3 35',
+    fenAfter: '4r3/1k4q1/1p6/2pP4/2P5/2Pnp1BP/4Q1PK/5R2 w - - 4 36',
+    best: { uci: 'd3e5', score: { cp: -580 }, pv: ['d3e5', 'f1a1'] },
+    played: { cp: -836 }, playedMaterial: -3, deepMaterial: -3,
+    reply: 'e2d3', replyPv: ['e2d3', 'b7c8'],
+  });
+  const [result] = labelPlies([position]);
+  assert.equal(result.label, 'mistake');
+  assert.deepEqual(arrowForPly(result), { from: 'e2', to: 'd3', color: 'blue' });
+  const [stillHanging] = labelPlies([{ ...position, best: { ...position.best, uci: 'g6f6', pv: ['g6f6', 'e2d3'] } }]);
+  assert.equal(stillHanging.label, 'inaccuracy');
+});
+
+test('a net pawn loss through a defended capture can still use the better-move arrow', () => {
+  const [result] = labelPlies([ply({
+    ply: 11, color: 'white', uci: 'b1a3', san: 'Na3', to: 'a3',
+    fenBefore: 'r1b1k1nr/pp1pppbp/1qn3p1/1Bp5/3PP3/2P2N2/PP3PPP/RNBQK2R w KQkq - 1 6',
+    fenAfter: 'r1b1k1nr/pp1pppbp/1qn3p1/1Bp5/3PP3/N1P2N2/PP3PPP/R1BQK2R b KQkq - 2 6',
+    best: { uci: 'b5a4', score: { cp: 67 }, pv: ['b5a4', 'c5d4'] },
+    played: { cp: -55 }, playedMaterial: -1, deepMaterial: -1,
+    reply: 'c5d4', replyPv: ['c5d4', 'c3d4', 'c6d4'],
+  })]);
+  assert.equal(result.label, 'mistake');
+  assert.deepEqual(arrowForPly(result), { from: 'b5', to: 'a4', color: 'green' });
 });
 
 test('popup shows first three non-zero positive categories', () => {

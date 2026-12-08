@@ -8,11 +8,17 @@
 //   npm run bench:coach -- --cache-missing  # Auto-evaluate any uncached brand-new games with local Stockfish
 //   npm run bench:coach -- --dev-only --focus=<game-id> --diff  # Inspect one development or extra game
 //   npm run bench:coach -- --score-judge    # Summarize calibration/judge-log.jsonl by version & split
+//   npm run bench:coach -- --scorecard      # Four measures with held-out coverage, aggregate only
+//   npm run bench:coach -- --triage-scorecard # Review development and extra arrow/label mismatches
 import fs from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { Worker } from 'node:worker_threads';
 import { Chess } from '../extension/vendor/chess.js';
-import { preparePlies, positionsToSearch, classificationInput, labelPlies, verifyMissedMates, verifyPinnedPressure } from '../extension/core/analyze.js';
+import { preparePlies, positionsToSearch } from '../extension/core/analyze.js';
 import { CONFIG_VERSION, MATE_VERIFICATION, PRESSURE_VERIFICATION } from '../extension/core/config.js';
 import { createNodePool } from '../test/node-engine.mjs';
+import { CRITICAL, ERRORS, gradeLookup, hasSpecificReason, judgeContext, localArrow, referenceArrow, scoreCoach } from './coach-scorecard.mjs';
+import { replayGame } from './coach-replay-worker.mjs';
 
 const args = new Set(process.argv.slice(2));
 const SAVE_BASELINE = args.has('--save-baseline');
@@ -21,6 +27,10 @@ const WRITE_HTML = args.has('--html');
 const EXPORT_JUDGE = args.has('--export-judge');
 const CACHE_MISSING = args.has('--cache-missing');
 const SCORE_JUDGE = args.has('--score-judge');
+const SCORECARD = args.has('--scorecard');
+const TRIAGE_SCORECARD = args.has('--triage-scorecard');
+const changedJudgePath = process.argv.slice(2).find((arg) => arg.startsWith('--export-judge-changed='))?.slice('--export-judge-changed='.length);
+const arrowsPath = process.argv.slice(2).find((arg) => arg.startsWith('--reference-arrows='))?.slice('--reference-arrows='.length);
 const focus = process.argv.slice(2).filter((arg) => arg.startsWith('--focus=')).map((arg) => arg.slice('--focus='.length));
 const DEV_ONLY = args.has('--dev-only') || focus.length > 0;
 const visible = (row) => row.split !== 'held-out';
@@ -29,7 +39,7 @@ const gameId = (game) => (game.url || 'unknown').split('/').at(-1);
 if (DEV_ONLY && (SAVE_BASELINE || EXPORT_JUDGE)) {
   throw new Error('Use the full corpus to save a baseline or export judge batches');
 }
-const BASELINE_PATH = 'calibration/coach-baseline.json';
+const BASELINE_PATH = process.argv.slice(2).find((arg) => arg.startsWith('--baseline='))?.slice('--baseline='.length) || 'calibration/coach-baseline.json';
 const HTML_PATH = DEV_ONLY ? 'calibration/coach-report-dev.html' : 'calibration/coach-report.html';
 const JUDGE_LOG_PATH = 'calibration/judge-log.jsonl';
 const JUDGE_BATCH_DIR = 'calibration/judge-batches';
@@ -95,6 +105,15 @@ for (const p of ['calibration/cache/evals-sf30.jsonl', 'calibration/cache/evals-
 const ccGames = loadJsonl('calibration/chesscom-coach-lines.jsonl');
 const extraGames = loadJsonl(EXTRA_PATH);
 const baseline = fs.existsSync(BASELINE_PATH) ? JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')) : null;
+if (changedJudgePath && !baseline) throw new Error('A pre-cycle baseline is required for changed-only grading');
+const arrowObservations = new Map();
+if (SCORECARD || TRIAGE_SCORECARD || changedJudgePath) {
+  if (arrowsPath && !fs.existsSync(arrowsPath)) throw new Error(`Reference arrow file is missing: ${arrowsPath}`);
+  const sources = ['calibration/chesscom-arrows.jsonl', ...(arrowsPath ? [arrowsPath] : [])];
+  for (const game of sources.flatMap(loadJsonl)) {
+    for (const move of game.moves) arrowObservations.set(`${gameId(game)}#${move.ply}`, move);
+  }
+}
 
 const fallbackSources = [
   'calibration/chesscom-reviews.jsonl',
@@ -119,8 +138,6 @@ const MOTIFS = [
   ['counterthreat', /\b(?:counterthreat|in-between|delays answering|rather than taking back)\b/i],
   ['mateThreat', /\bcheckmate|mate\b/i],
 ];
-
-const GENERIC_ERR_RE = /^(A (?:slightly )?more accurate move was available\.|A more active move was available\.|This allows a strong reply\.|This misses a strong continuation\.|This lets a winning advantage slip\.|This gives away the advantage\.|This gives the opponent a winning edge\.)$/;
 
 function checkInvariants(gid, p, inp) {
   const msg = p.explanation || '';
@@ -245,21 +262,37 @@ async function verificationEvals(fens, onDone, options) {
 
 let gamesProcessed = 0;
 let extraProcessed = 0;
+let heldProcessed = 0;
 
-for (const cc of allGames) {
+async function parallelReplays(games) {
+  const size = Math.min(games.length, availableParallelism(), 6);
+  if (CACHE_MISSING || size < 2) return null;
+  const chunks = Array.from({ length: size }, () => []);
+  for (const [index, game] of games.entries()) chunks[index % size].push({ index, sans: extractSans(game) });
+  const verification = new Map([...verificationCaches].map(([nodes, { evals }]) => [nodes, evals]));
+  const results = await Promise.all(chunks.map((chunk) => new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./coach-replay-worker.mjs', import.meta.url), {
+      workerData: { games: chunk, book, evals, verification },
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', (code) => {
+      if (code !== 0) reject(new Error(`Coach benchmark worker exited with code ${code}`));
+    });
+  })));
+  return new Map(results.flat().map(({ index, result }) => [index, result]));
+}
+
+const replayed = await parallelReplays(allGames);
+for (const [index, cc] of allGames.entries()) {
   const gid = gameId(cc);
   const split = cc._split;
-  const fullSans = extractSans(cc);
-  if (!fullSans?.length) continue;
-
-  const prep = preparePlies(fullSans, book);
-  // Skip games with missing Stockfish evals
-  if (prep.some((p) => !p.book && !evals.has(p.fenBefore))) continue;
+  const replay = replayed ? replayed.get(index) : await replayGame(extractSans(cc), book, evals, verificationEvals);
+  if (!replay) continue;
   gamesProcessed++;
   if (split === 'extra') extraProcessed++;
-  const pressureChecked = await verifyPinnedPressure(classificationInput(prep, evals), verificationEvals);
-  const inp = await verifyMissedMates(pressureChecked, verificationEvals);
-  const plies = labelPlies(inp);
+  if (split === 'held-out') heldProcessed++;
+  const { input: inp, plies } = replay;
 
   // Map ply (1-based) -> Chess.com record (supports both full `moves` and sparse `keyMoments`)
   const ccByPly = new Map();
@@ -269,20 +302,21 @@ for (const cc of allGames) {
 
   for (let i = 0; i < plies.length; i++) {
     const p = plies[i];
+    violations.push(...checkInvariants(gid, p, inp[i]).map((violation) => ({ ...violation, split })));
     const m = ccByPly.get(p.ply);
     if (!m || !m.coachText) continue;
-    violations.push(...checkInvariants(gid, p, inp[i]).map((violation) => ({ ...violation, split })));
 
     const key = `${gid}#${p.ply}`;
     const ours = p.explanation || '';
     const theirs = m.coachText || '';
-    snapshot[key] = { san: p.san, label: p.label, explanation: ours };
+    const ourArrow = localArrow(p);
 
-    const isErr = ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(p.label);
+    const isErr = ERRORS.has(p.label);
+    const specific = hasSpecificReason(ours);
     const isPos = ['best', 'excellent', 'good'].includes(p.label);
     if (isErr) {
-      if (split === 'held-out') { holdErr++; if (!GENERIC_ERR_RE.test(ours)) holdErrSpec++; }
-      else { devErr++; if (!GENERIC_ERR_RE.test(ours)) devErrSpec++; }
+      if (split === 'held-out') { holdErr++; if (specific) holdErrSpec++; }
+      else { devErr++; if (specific) devErrSpec++; }
     }
     if (isPos) {
       if (split === 'held-out') { holdPos++; if (ours) holdPosNote++; }
@@ -296,18 +330,28 @@ for (const cc of allGames) {
       }
     }
 
-    const prev = baseline?.[key]?.explanation ?? null;
-    rows.push({
+    const before = baseline?.[key];
+    const prev = before?.explanation ?? null;
+    const observed = arrowObservations.get(key);
+    const observedSan = observed?.move?.replace(/^\d+\.+\s*/, '');
+    const ccArrow = observed?.label === m.label && observedSan === m.san
+      ? referenceArrow(observed.arrows, inp[i].fenBefore, inp[i].fenAfter) : null;
+    const row = {
       key, gid, split, ply: p.ply, san: p.san,
       ourLabel: p.label, ccLabel: m.label,
       fenBefore: inp[i].fenBefore, fenAfter: inp[i].fenAfter,
       bestSan: p.bestSan, replySan: p.replySan,
       bestPv: ((inp[i].verifiedMissedMate ?? inp[i].best)?.pv || []).slice(0, 4).join(' '),
       replyPv: (inp[i].replyPv || []).slice(0, 4).join(' '),
-      ours, prev, theirs,
-      changed: prev !== null && prev !== ours,
-      generic: isErr && GENERIC_ERR_RE.test(ours),
-    });
+      ours, prev, theirs, ourArrow, ccArrow,
+      generic: isErr && !specific,
+    };
+    const context = judgeContext(row);
+    row.changed = prev !== null && (prev !== ours || before.label !== p.label
+      || (before.context != null && before.context !== context)
+      || (Object.hasOwn(before, 'ourArrow') && JSON.stringify(before.ourArrow) !== JSON.stringify(ourArrow)));
+    snapshot[key] = { san: p.san, label: p.label, explanation: ours, ourArrow, context };
+    rows.push(row);
   }
 }
 const elapsedMs = performance.now() - t0;
@@ -318,7 +362,7 @@ console.log(`Invariant violations: ${violations.length}`);
 if (violations.length) console.log(violations.filter(visible).slice(0, 10));
 console.log(`Dev and extra: Error specificity ${devErrSpec}/${devErr} (${pct(devErrSpec, devErr)}) | Positive notes ${devPosNote}/${devPos} (${pct(devPosNote, devPos)})`);
 if (!DEV_ONLY) {
-  console.log(`Held-out (10 games): Error specificity ${holdErrSpec}/${holdErr} (${pct(holdErrSpec, holdErr)}) | Positive notes ${holdPosNote}/${holdPos} (${pct(holdPosNote, holdPos)})`);
+  console.log(`Held-out (${heldProcessed}/10 games): Error specificity ${holdErrSpec}/${holdErr} (${pct(holdErrSpec, holdErr)}) | Positive notes ${holdPosNote}/${holdPos} (${pct(holdPosNote, holdPos)})`);
 }
 console.log('\nSynonym-aware motif agreement (when WE claim motif, Chess.com mentions same concept):');
 for (const [name] of MOTIFS) {
@@ -341,6 +385,44 @@ if (SHOW_DIFF) {
     }
     if (reviewable.length > 60) console.log(`  ... and ${reviewable.length - 60} more (use --html to inspect all).`);
   }
+}
+
+if (SCORECARD || changedJudgePath) {
+  const inputs = fs.existsSync(JUDGE_BATCH_DIR) ? fs.readdirSync(JUDGE_BATCH_DIR)
+    .filter((name) => /^v\d+-batch-\d+\.jsonl$/.test(name))
+    .flatMap((name) => loadJsonl(`${JUDGE_BATCH_DIR}/${name}`)) : [];
+  const lookup = gradeLookup(loadJsonl(JUDGE_LOG_PATH), inputs);
+  if (SCORECARD) {
+    console.log('\nFour-metric scorecard (matched / eligible with evidence)');
+    for (const split of ['dev', 'extra', 'held-out']) {
+      const selected = rows.filter((row) => row.split === split);
+      if (!selected.length) continue;
+      const score = scoreCoach(selected, lookup);
+      const format = ([n, d]) => `${pct(n, d)} (${n}/${d})`;
+      console.log(`  ${split} | Arrow ${format(score.arrows)} | Wrong ${format(score.wrong)} | Same-line ${format(score.concepts)} | Specificity ${format(score.specificity)}`);
+      console.log(`    Critical labels ${format(score.labels)} | All labels ${format(score.allLabels)} | Arrow evidence ${score.arrows[1]}/${score.arrowEligible} | Grade coverage ${score.wrong[1]}/${score.judgeEligible} | Same-line grades ${score.concepts[1]}/${score.sameLine}`);
+    }
+  }
+  if (changedJudgePath) {
+    const targets = rows.filter((row) => row.changed && (CRITICAL.has(row.ourLabel) || ERRORS.has(row.ourLabel)) && !lookup(row));
+    const payload = targets.map(({ prev, changed, generic, gid, ply, ...row }) => ({ version: CONFIG_VERSION, ...row }));
+    fs.writeFileSync(changedJudgePath, payload.map((row) => JSON.stringify(row)).join('\n') + (payload.length ? '\n' : ''));
+    console.log(`Exported ${payload.length} changed plies without reusable grades (${payload.filter((row) => !visible(row)).length} held-out)`);
+  }
+}
+
+if (TRIAGE_SCORECARD) {
+  const counts = new Map();
+  for (const row of rows.filter(visible)) {
+    const labelGap = CRITICAL.has(row.ccLabel) && row.ourLabel !== row.ccLabel;
+    const arrowGap = row.ccArrow && row.ourArrow?.mode !== row.ccArrow.mode;
+    if (!labelGap && !arrowGap) continue;
+    const gap = `${row.ccLabel} → ${row.ourLabel}${arrowGap ? ` (${row.ccArrow.mode} → ${row.ourArrow?.mode ?? 'none'})` : ''}`;
+    if (!counts.has(gap)) counts.set(gap, new Set());
+    counts.get(gap).add(row.gid);
+    console.log(JSON.stringify({ gap, key: row.key, san: row.san, best: row.bestSan, reply: row.replySan, ours: row.ours, theirs: row.theirs }));
+  }
+  console.log('Mismatch families by unique dev/extra games', [...counts].sort((a, b) => b[1].size - a[1].size).map(([gap, games]) => [gap, games.size]));
 }
 
 if (SAVE_BASELINE) {

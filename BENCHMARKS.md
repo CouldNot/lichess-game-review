@@ -29,6 +29,8 @@ In total, calibration drew on **402 unique chess.com games** (**27,331 moves**, 
 | General Torch Reviews (counts + marked moves) | `calibration/chesscom-reviews.jsonl` & `chesscom-reviews-2.jsonl` | 282 | 18,494 | Earlier Torch calibration (155 train / 127 held-out) |
 | Brilliant-balanced Torch Reviews | `chesscom-reviews-brilliant-balanced.jsonl` *(untracked)* | 120 | 8,837 | Large-sample Brilliant precision/recall tuning (145 Brilliants) |
 
+The arrow archive also includes 363 later, SAN-and-label-verified observations across 15 archived coach games. Those records contain arrow coordinates and colors. The frozen coach games and their original labels are unchanged.
+
 ---
 
 ## Chess.com's Own Consistency Ceilings
