@@ -1747,3 +1747,37 @@ test('a pawn-and-piece fork can threaten to drive away a key defender', () => {
     fenAfter: args.fenAfter.replace('/2q2n2/', '/2q2nP1/'),
   }), 'Great fork on the bishop and pawn!');
 });
+
+test('a pawn fork can win the piece that captures the forking pawn', () => {
+  const fenBefore = 'r3k2r/pppqn1bp/2npb1p1/6N1/3P4/2P1P1P1/PP4BP/RNBQ1RK1 b kq - 2 13';
+  const fenAfter = '2kr3r/pppqn1bp/2npb1p1/6N1/3P4/2P1P1P1/PP4BP/RNBQ1RK1 w - - 3 14';
+  const pv = ['g5e6', 'd7e6', 'd4d5', 'e7d5', 'g2d5', 'e6e7'];
+  const error = {
+    label: 'mistake', tacticalError: true, color: 'black', san: 'O-O-O', uci: 'e8c8',
+    fenBefore, fenAfter, bestUci: 'e6g4', replyUci: pv[0], replyPv: pv,
+  };
+  assert.equal(explainMove(error), 'This allows the opponent to win a knight through an eventual fork.');
+  const success = {
+    label: 'best', color: 'white', san: 'Nxe6', uci: pv[0],
+    fenBefore: fenAfter,
+    fenAfter: '2kr3r/pppqn1bp/2npN1p1/8/3P4/2P1P1P1/PP4BP/RNBQ1RK1 b - - 0 14',
+    replyUci: pv[1], replyPv: pv.slice(1),
+  };
+  assert.equal(explainMove(success), 'This will win a knight through an eventual fork.');
+
+  // Moving the second fork target preserves the exchange on the pawn's square.
+  const removeFork = (fen) => fen.replace('/2np', '/3p').replace('2kr3r', '1nkr3r');
+  assert.doesNotMatch(explainMove({
+    ...success, fenBefore: removeFork(success.fenBefore), fenAfter: removeFork(success.fenAfter),
+  }), /fork/);
+  assert.doesNotMatch(explainMove({ ...success, replyPv: success.replyPv.slice(0, 3) }), /fork/);
+
+  const miss = {
+    label: 'mistake', tacticalError: true, color: 'white', san: 'Nd2', uci: 'b1d2',
+    fenBefore: '2kr3r/ppp1n1bp/2npq1p1/8/3P4/2P1P1P1/PP4BP/RNBQ1RK1 w - - 0 15',
+    fenAfter: '2kr3r/ppp1n1bp/2npq1p1/8/3P4/2P1P1P1/PP1N2BP/R1BQ1RK1 b - - 1 15',
+    bestUci: 'd4d5', bestPv: ['d4d5', 'e7d5', 'd1d5', 'e6d5', 'g2d5'],
+    replyUci: 'e6e3', replyPv: ['e6e3', 'g1h1', 'e3e6', 'd2b3'],
+  };
+  assert.equal(explainMove(miss), 'This loses a pawn. This misses an opportunity to win a knight through a fork.');
+});

@@ -281,6 +281,28 @@ function defenderDisplacementThreat(fen, uci) {
   return target ? NAMES[target] : null;
 }
 
+/** A defender can answer the pawn fork by taking the pawn at the cost of a piece. */
+function pawnForkForcesExchange(fen, pv) {
+  if (!pv?.[2]) return null;
+  const fork = moveOnBoard(fen, pv[0]);
+  if (fork?.piece !== 'p' || fork.captured || fork.promotion) return null;
+  const defense = moveOnBoard(fork.after, pv[1]);
+  if (defense?.captured !== 'p' || defense.to !== fork.to || VAL[defense.piece] < VAL.n) return null;
+  const take = moveOnBoard(defense.after, pv[2]);
+  if (take?.to !== fork.to || take.captured !== defense.piece) return null;
+
+  const passingFen = fork.after.split(' ');
+  passingFen[1] = fork.color;
+  passingFen[3] = '-';
+  const probe = new Chess(passingFen.join(' '));
+  const targets = probe.moves({ square: fork.to, verbose: true }).filter((move) =>
+    move.captured && 'nbrq'.includes(move.captured));
+  if (targets.length !== 2) return null;
+  const gain = netCaptureValue(take) - VAL.p;
+  const piece = targets.some((target) => target.captured === defense.piece) ? NAMES[defense.piece] : null;
+  return gain > 0 ? { gain, piece } : null;
+}
+
 /** Verify that an attacker's second turn forks two targets and can win one of them. */
 function winningDelayedFork(fen, pv) {
   if (!fen || !pv || pv.length < 4) return null;
@@ -293,11 +315,13 @@ function winningDelayedFork(fen, pv) {
     const opp = first.color === 'w' ? 'b' : 'w';
     const balance = (position) => matScore(countPieces(position, first.color)) - matScore(countPieces(position, opp));
     const targets = detectForkTargets(chess.fen(), fork);
-    if (!targets) {
-      const pawn = forkOnPawnDefender(chess.fen(), pv.slice(2));
+    const pawn = pawnForkForcesExchange(chess.fen(), pv.slice(2))
+      || (!targets && forkOnPawnDefender(chess.fen(), pv.slice(2)));
+    if (pawn) {
       const cost = Math.max(0, balance(fen) - balance(chess.fen()));
-      return pawn && pawn.gain > cost ? { ...pawn, gain: pawn.gain - cost, delayed: true } : null;
+      if (pawn.gain > cost) return { ...pawn, gain: pawn.gain - cost, delayed: true };
     }
+    if (!targets) return null;
     const move = chess.move(toMoveObj(fork));
     const givesCheck = chess.inCheck();
     const reply = chess.move(toMoveObj(defense));
@@ -367,7 +391,8 @@ function forkFollowedByCapture(fen, pv) {
 }
 
 function winningForkSequence(fen, pv) {
-  return forkFollowedByCapture(fen, pv) || winningDelayedFork(fen, pv) || forkOnPawnDefender(fen, pv);
+  return forkFollowedByCapture(fen, pv) || winningDelayedFork(fen, pv)
+    || pawnForkForcesExchange(fen, pv) || forkOnPawnDefender(fen, pv);
 }
 
 function explainForkWin(fork, prefix) {
@@ -3118,7 +3143,12 @@ export function explainMove({
   // Red/Blue arrow: Blunder or tactical Mistake -> explain `replyUci`
   const isPunish = label === 'blunder' || (label === 'mistake' && tacticalError);
   if (isPunish) {
-    const explainAlso = (primary) => addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore });
+    const explainAlso = (primary) => {
+      const combined = addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore });
+      if (combined !== primary || bestUci === uci || bestPv?.[0] !== bestUci) return combined;
+      const fork = pawnForkForcesExchange(fenBefore, bestPv);
+      return fork ? combined + ' ' + explainForkWin(fork, 'This misses an opportunity to win') : combined;
+    };
     if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
       if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return explainAlso('This allows a back-rank checkmate.');
       return explainAlso(
