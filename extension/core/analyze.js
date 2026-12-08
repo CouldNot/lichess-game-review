@@ -220,12 +220,16 @@ export async function verifyPinnedPressure(input, evaluate) {
 /** Replay SAN moves; record what classification needs for each ply. */
 export function preparePlies(sans, book) {
   const chess = new Chess();
+  let currentOpening = null;
   return sans.map((san, i) => {
     const fenBefore = chess.fen();
     const legalMoves = chess.moves().length;
     const m = chess.move(san);
     const fenAfter = chess.fen();
-    const isBook = Object.hasOwn(book, positionKey(fenAfter));
+    const key = positionKey(fenAfter);
+    const isBook = Object.hasOwn(book, key);
+    const rawOpening = isBook && typeof book[key] === 'string' ? book[key].trim() : '';
+    if (rawOpening) currentOpening = rawOpening.replace(/^[A-E]\d{2}\s+/, '');
     return {
       ply: i + 1,
       color: m.color === 'w' ? 'white' : 'black',
@@ -235,6 +239,7 @@ export function preparePlies(sans, book) {
       captured: Boolean(m.captured),
       legalMoves,
       book: isBook,
+      bookOpening: isBook ? currentOpening : null,
       fenBefore,
       fenAfter,
       terminal: chess.isCheckmate() ? 'mate' : (chess.isStalemate() || chess.isInsufficientMaterial()) ? 'draw' : null,
@@ -362,7 +367,7 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
       prevLabel: i > 0 ? plies[i - 1].label : null,
       prevUci: i > 0 ? plies[i - 1].uci : null,
       prevCaptured: i > 0 ? Boolean(input[i - 1].captured) : false,
-      openingName,
+      openingName: input[i].bookOpening ?? (input[i].book ? null : openingName),
     };
     if (lazyExplanations) return { ...p, keyMoment: keys[i], explanation: null, explainArgs };
     return { ...p, keyMoment: keys[i], explanation: explainMove(explainArgs) };
