@@ -1220,7 +1220,7 @@ export function extractFacts(args) {
       compareQuietMoves(played, best, missed);
     }
     if (played[0]?.victim && played[0].victim === best[0].victim && played[0].move.piece !== best[0].move.piece
-      && settledMaterial(best, best[0].move.color) > settledMaterial(played, played[0].move.color)) {
+      && settledMaterial(best, best[0].move.color) >= settledMaterial(played, played[0].move.color)) {
       const { move } = best[0];
       missed('changes_capturer', 'positional', best[0], [NAMES[move.piece], NAMES[move.captured]], [move.from, move.to],
         { piece: NAMES[move.piece], target: NAMES[move.captured], targetId: best[0].victimId });

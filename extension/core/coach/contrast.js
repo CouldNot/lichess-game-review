@@ -2,7 +2,7 @@ import { scoreToCp } from '../explain/board.js';
 
 const MATES = new Set(['forced_mate', 'back_rank_mate', 'smothered_mate']);
 const GAINS = new Set([
-  'free_capture', 'favorable_trade', 'exchange_win', 'material_gain', 'ignored_hanging_threat',
+  'free_capture', 'favorable_trade', 'exchange_win', 'exchange_pawn', 'material_gain', 'ignored_hanging_threat',
   'hanging_piece', 'abandoned_defender', 'discovered_attack', 'skewer', 'fork', 'pin',
   'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo',
   'interference', 'x_ray', 'trapped_piece',
@@ -72,6 +72,10 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         if (MATES.has(fact.id) && args.playedScore?.mate > 0
           && args.playedScore.mate <= fact.meta.mateIn + 1) return false;
         if (PAWN_WEAKNESSES.has(fact.id) || ['check_evasion', 'passive_retreat'].includes(fact.id)) return false;
+        // Same-square capture with a different piece (e.g. Rxf7 vs Nxf7) didn't miss the capture if played still kept the material
+        if ((fact.id === 'free_capture' || fact.id === 'material_gain') && fact.plyDepth === 0
+          && args.uci?.slice(2, 4) && args.uci.slice(2, 4) === args.bestUci?.slice(2, 4)
+          && played.some((c) => GAINS.has(c.id) && c.materialDelta >= fact.materialDelta)) return false;
         return error && lines.best.length > 0 && !played.some((candidate) => shared(fact, candidate));
       case 'played':
         if (SHIELD.has(fact.id) || ['opens_king_line', 'back_rank_weakness'].includes(fact.id)) {

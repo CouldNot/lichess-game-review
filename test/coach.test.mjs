@@ -617,3 +617,15 @@ test('a piece is not called trapped when another piece can safely interpose (14.
   assert.doesNotMatch(res.text, /trap/i);
   assert.match(res.text, /win.*queen/i);
 });
+
+test('same-square capture with the wrong piece suggests taking with the better piece (18. Rxf7? vs Nxf7!)', () => {
+  const res = explainMoveDebug({
+    ply: 35, label: 'mistake', san: 'Rxf7', uci: 'h7f7', color: 'white',
+    fenBefore: '2k2r2/1p1nnp1R/p3p1p1/q1ppP1N1/3P2P1/2NQ4/PPP2P2/1K6 w - - 2 18',
+    fenAfter: '2k2r2/1p1nnR2/p3p1p1/q1ppP1N1/3P2P1/2NQ4/PPP2P2/1K6 b - - 0 18',
+    bestUci: 'g5f7', bestScore: { cp: 190 }, bestPv: ['g5f7', 'c5d4', 'd3d4'],
+    playedScore: { cp: 20 }, replyUci: 'f8f7', replyScore: { cp: -20 }, replyPv: ['f8f7', 'g5f7', 'c5d4', 'd3d4'],
+  });
+  assert.doesNotMatch(res.text, /misses a chance to capture a free pawn/i);
+  assert.match(res.text, /take the pawn with the knight/i);
+});
