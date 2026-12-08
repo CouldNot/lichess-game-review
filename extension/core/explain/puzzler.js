@@ -124,12 +124,18 @@ function isTrapped(chess, sq) {
   const piece = chess.get(sq);
   if (!piece || piece.type === 'p' || piece.type === 'k') return false;
   if (!isInBadSpot(chess, sq)) return false;
-  const escapes = chess.moves({ square: sq, verbose: true });
-  for (const esc of escapes) {
-    if (esc.captured && VAL[esc.captured] >= VAL[piece.type]) return false;
-    const copy = new Chess(chess.fen());
-    copy.move(esc);
-    if (!isInBadSpot(copy, esc.to)) return false;
+  for (const m of chess.moves({ verbose: true })) {
+    if (m.from === sq) {
+      if (m.captured && VAL[m.captured] >= VAL[piece.type]) return false;
+      const copy = new Chess(chess.fen());
+      copy.move(m);
+      if (!isInBadSpot(copy, m.to)) return false;
+    } else {
+      // If another piece can safely block the attack, defend sq, or capture the attacker so sq is no longer in a bad spot, it's not strictly trapped
+      const copy = new Chess(chess.fen());
+      copy.move(m);
+      if (!isInBadSpot(copy, sq) && !isInBadSpot(copy, m.to)) return false;
+    }
   }
   return true;
 }

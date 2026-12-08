@@ -605,3 +605,15 @@ test('1. b3 in Nimzo-Larsen Attack explains fianchetto instead of pawn chain', (
   assert.match(res.text, /fianchetto/i);
   assert.doesNotMatch(res.text, /pawn chain/i);
 });
+
+test('a piece is not called trapped when another piece can safely interpose (14. Bb6 vs Bc7)', () => {
+  const res = explainMoveDebug({
+    ply: 27, label: 'best', san: 'Bb6', uci: 'e3b6', color: 'white',
+    fenBefore: '2rqk2r/1b1p1ppp/p1nbpn2/1p1N4/4P3/1B2BN1P/PP3PP1/2RQR1K1 w k - 5 14',
+    fenAfter: '2rqk2r/1b1p1ppp/pBnbpn2/1p1N4/4P3/1B3N1P/PP3PP1/2RQR1K1 b k - 6 14',
+    bestUci: 'e3b6', bestScore: { cp: 650 }, bestPv: ['e3b6', 'e6d5', 'b6d8', 'c8d8', 'e4d5'],
+    playedScore: { cp: 650 }, replyUci: 'e6d5', replyScore: { cp: -650 }, replyPv: ['e6d5', 'b6d8', 'c8d8', 'e4d5'],
+  });
+  assert.doesNotMatch(res.text, /trap/i);
+  assert.match(res.text, /win.*queen/i);
+});
