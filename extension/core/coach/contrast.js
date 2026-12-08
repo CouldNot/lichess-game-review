@@ -86,7 +86,7 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         if (PAWN_WEAKNESSES.has(fact.id)) return error && fact.plyDepth === 0 && fact.meta.avoidedByBest;
         if (!error && fact.id === 'passive_retreat') return false;
         if (error) {
-          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat'].includes(fact.id)
+          return fact.plyDepth === 0 && ['check_evasion', 'passive_retreat', 'stalemate'].includes(fact.id)
             && !missed.some((candidate) => shared(fact, candidate));
         }
         return true;

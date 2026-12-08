@@ -4,7 +4,7 @@ const RELEVANCE = {
   simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
   safer_king_evasion: 52, builds_pressure: 52, centralizes_piece: 46, prepares_castling: 49, connects_rooks: 46, preserves_pawn_structure: 53, avoids_pawn_capture: 51,
   only_legal_move: 11, opening: 85,
-  forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, prevents_material_loss: 88, mate_threat: 113,
+  forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, stalemate: 175, prevents_material_loss: 88, mate_threat: 113,
   pawn_promotion: 131, promotion_stoppage: 122, promotion_threat: 88, ignored_hanging_threat: 118, hanging_piece: 115, abandoned_defender: 115,
   skewer: 115, discovered_attack: 118, fork: 113, pin: 109, discovered_check: 83,
   free_capture: 110, exchange_win: 108, favorable_trade: 92, material_gain: 92,
@@ -100,6 +100,7 @@ function complements(a, b) {
   if (a.id === 'check_evasion') {
     return b.id === 'offers_trade' && b.meta.checker && a.branch === b.branch && a.plyDepth === b.plyDepth;
   }
+  if (a.id === 'stalemate' && a.branch === 'played' && MATES.has(b.id) && b.branch === 'misses') return true;
   if (a.id === 'opening') {
     return ['develops_piece', 'center_control', 'pawn_break', 'prepares_fianchetto', 'pawn_chain', 'castles', 'free_capture', 'check_evasion'].includes(b.id);
   }

@@ -242,6 +242,10 @@ function collector(facts, line, branch, nodes, prioritizeRoot = false) {
 function terminalMate(nodes, color, score, start, add) {
   const first = nodes[start];
   if (!first) return;
+  if (first.after.isStalemate()) {
+    add('stalemate', 'mate', first, [], [first.move.to], {}, 0, 1);
+    return;
+  }
   const terminal = nodes.at(-1);
   if (terminal.move.color === color && terminal.after.isCheckmate()) {
     const motifs = inspectCoachMotifs(nodes, color, start);
@@ -541,6 +545,8 @@ function shelterBreach(node, add) {
   const victimColor = other(move.color);
   if (move.captured !== 'p' || !after.inCheck() || !kingZone(before, victimColor).includes(victim)) return;
   const square = king(before, victimColor);
+  const home = victimColor === 'w' ? '1' : '8';
+  if (square[1] !== home || !opponentAttackingMaterial(before, victimColor).shieldThreat) return;
   add('breaches_king_shelter', 'king_safety', node, [NAMES[move.piece], 'pawn', 'king'], [move.to, victim, square],
     { victimColor, king: square, target: 'pawn', targetId: node.victimId, attacker: NAMES[move.piece],
       transition: before.attackers(square, move.color).length ? 'worsens' : 'starts', capturePly: node.ply });

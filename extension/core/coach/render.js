@@ -56,8 +56,14 @@ function material(fact) {
     : tactic(fact, 'come out ahead in material', 'comes out ahead in material');
 }
 
-function mate(fact) {
+function mate(fact, args) {
   if (fact.id === 'prevents_mate') return 'This prevents an immediate checkmate';
+  if (fact.id === 'stalemate') {
+    if (fact.branch === 'allows') return 'This allows a stalemate';
+    if (fact.branch === 'misses') return 'This misses a stalemate';
+    return ['blunder', 'mistake', 'miss', 'inaccuracy'].includes(args?.label)
+      ? 'This causes a stalemate' : 'This forces a stalemate';
+  }
   const { mateIn } = fact.meta;
   if (fact.id === 'mate_threat') {
     return action(fact.branch, 'threaten mate in one', 'threatens mate in one');
@@ -167,8 +173,8 @@ const FOLLOW_UP = {
   develop_to_center: ({ piece }) => `developing the ${piece} toward the center`,
 };
 
-function describe(fact) {
-  if (fact.domain === 'mate') return mate(fact);
+function describe(fact, args) {
+  if (fact.domain === 'mate') return mate(fact, args);
   const { id, branch, meta } = fact;
   const { target, attacker, piece, wing } = meta;
   if (meta.afterExchange && id === 'creates_passer') {
@@ -321,7 +327,7 @@ export function renderCoach({ primary, secondary }, args) {
     }
     return opening ? `This follows the ${opening}.` : 'This follows opening theory.';
   }
-  const first = describe(primary);
+  const first = describe(primary, args);
   if (!first) return fallback(args);
   if (!secondary) return `${first}.`;
   if (primary.id === 'check_evasion' && secondary.id === 'offers_trade') return `${first} and offers ${tradeOffer(secondary.meta)}.`;
@@ -345,6 +351,6 @@ export function renderCoach({ primary, secondary }, args) {
       ? `${first}. The move also offers the ${piece} as a sacrifice.`
       : `${first}. The ${piece} sacrifice makes that possible.`;
   }
-  const second = describe(secondary);
+  const second = describe(secondary, args);
   return second ? `${first}. ${capitalize(second)}.` : `${first}.`;
 }

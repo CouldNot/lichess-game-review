@@ -640,3 +640,25 @@ test('developing the same piece to a different square does not say the better mo
   });
   assert.doesNotMatch(res.text, /better move was to develop the knight/i);
 });
+
+test('stalemate blunders explicitly name stalemate instead of a generic check', () => {
+  const res = explainMoveDebug({
+    ply: 99, label: 'blunder', san: 'Qg6', uci: 'e8g6', color: 'white',
+    fenBefore: '4Q2k/8/5K2/8/8/8/8/8 w - - 0 50',
+    fenAfter: '7k/8/5KQ1/8/8/8/8/8 b - - 1 50',
+    bestUci: 'e8a8', bestScore: { cp: 900 }, bestPv: ['e8a8', 'h8h7'],
+    playedScore: { cp: 0 }, replyUci: null, replyScore: { cp: 0 }, replyPv: [],
+  });
+  assert.match(res.text, /causes a stalemate/i);
+});
+
+test('capturing a lone passed pawn in an endgame does not claim breaching the king shelter', () => {
+  const res = explainMoveDebug({
+    ply: 99, label: 'blunder', san: 'Kf6', uci: 'e6f6', color: 'white',
+    fenBefore: '8/8/4K3/8/8/5k2/5p2/5R2 w - - 0 50',
+    fenAfter: '8/8/5K2/8/8/5k2/5p2/5R2 b - - 1 50',
+    bestUci: 'f1f2', bestScore: { cp: 0 }, bestPv: ['f1f2', 'f3f2'],
+    playedScore: { cp: -600 }, replyUci: 'f3e2', replyScore: { cp: 600 }, replyPv: ['f3e2', 'f1f2', 'e2f2'],
+  });
+  assert.doesNotMatch(res.text, /shelter/i);
+});
