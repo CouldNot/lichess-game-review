@@ -392,7 +392,7 @@ function detectCapturingDefender(nodes) {
       && !initBoard.inCheck()
     ) {
       return {
-        tag: 'capturingDefender',
+        tag: 'capturingDefender', ply: i - 2, capturePly: i,
         defender: NAMES[defender.type],
         target: capture ? NAMES[capture.type] : null,
       };
@@ -425,7 +425,7 @@ function detectDeflection(nodes) {
       && !attacksFrom(prevOp.boardAfter, prevOp.move.to).includes(sq)
     ) {
       return {
-        tag: 'deflection',
+        tag: 'deflection', ply: i - 2, capturePly: i,
         deflected: NAMES[prevOp.move.piece],
         target: captured ? NAMES[captured.type] : null,
       };
@@ -443,9 +443,9 @@ function detectAttraction(nodes, pov) {
   const attractedSq = opReply.move.to;
   const follow = nodes[3];
   if (!follow.boardAfter.attackers(attractedSq, pov).includes(follow.move.to)) return null;
-  if (opReply.move.piece === 'k') return { tag: 'attraction', piece: 'king' };
+  if (opReply.move.piece === 'k') return { tag: 'attraction', piece: 'king', ply: 1, capturePly: 3 };
   const n3 = nodes[5];
-  if (n3 && n3.move.to === attractedSq && isWinningCapture(n3)) return { tag: 'attraction', piece: NAMES[opReply.move.piece] };
+  if (n3 && n3.move.to === attractedSq && isWinningCapture(n3)) return { tag: 'attraction', piece: NAMES[opReply.move.piece], ply: 1, capturePly: 5 };
   return null;
 }
 
@@ -463,7 +463,7 @@ function detectIntermezzo(nodes, pov) {
     if (prevOp.move.to === capSq && prevOp.move.captured) {
       const wasLegal = prevOp.boardAfter.moves({ verbose: true })
         .some((m) => m.from === node.move.from && m.to === node.move.to);
-      if (wasLegal) return { tag: 'intermezzo' };
+      if (wasLegal) return { tag: 'intermezzo', ply: i - 2, capturePly: i };
     }
   }
   return null;
@@ -482,7 +482,7 @@ function detectInterference(nodes) {
     const defenderSq = defenders[0];
     const defender = defenderSq ? initBoard.get(defenderSq) : null;
     if (defender && RAY_TYPES.has(defender.type) && betweenSquares(sq, defenderSq).includes(prevPov.move.to)) {
-      return { tag: 'interference', target: NAMES[cap.type] };
+      return { tag: 'interference', ply: i - 2, capturePly: i, target: NAMES[cap.type] };
     }
   }
   return null;
@@ -497,7 +497,7 @@ function detectXRay(nodes) {
     if (prevOp.move.to !== node.move.to || prevOp.move.piece === 'k') continue;
     if (prevPov.move.to !== prevOp.move.to) continue;
     if (betweenSquares(node.move.from, node.move.to).includes(prevOp.move.from)) {
-      return { tag: 'xRay', target: NAMES[node.move.captured] };
+      return { tag: 'xRay', ply: i - 2, capturePly: i, target: NAMES[node.move.captured] };
     }
   }
   return null;
@@ -511,7 +511,7 @@ function detectTrappedPiece(nodes) {
     const cap = prev.boardAfter.get(sq);
     if (!cap || cap.type === 'p' || !isWinningCapture(node)) continue;
     if (prev.move.to === sq) sq = prev.move.from;
-    if (isTrapped(prev.boardBefore, sq)) return { tag: 'trappedPiece', piece: NAMES[cap.type] };
+    if (isTrapped(prev.boardBefore, sq)) return { tag: 'trappedPiece', ply: i - 2, capturePly: i, piece: NAMES[cap.type] };
   }
   return null;
 }
@@ -637,6 +637,26 @@ function phraseMisses(m) {
 }
 
 // ---------- Public API ----------
+
+/** Inspect legal coach replay nodes directly and retain the witnessed motif and payoff plies. */
+export function inspectCoachMotifs(line, color, start) {
+  const first = line[start];
+  if (!first) return [];
+  const offset = start - 1;
+  const window = line.slice(start, start + 5);
+  const adapt = (n) => ({ move: n.move, boardBefore: n.before, boardAfter: n.after });
+  const trigger = start ? adapt(line[offset]) : {
+    move: { piece: null }, boardBefore: first.before, boardAfter: first.before,
+  };
+  const nodes = [trigger, ...window.map(adapt)];
+  const motifs = [
+    detectBackRankMate(window.map(adapt), color), detectSmotheredMate(window.map(adapt), color),
+    detectCapturingDefender(nodes), detectDeflection(nodes), detectAttraction(nodes, color),
+    detectIntermezzo(nodes, color), detectInterference(nodes), detectXRay(nodes), detectTrappedPiece(nodes),
+  ];
+  return motifs.filter(Boolean).map((m) => m.ply == null ? m
+    : { ...m, ply: m.ply + offset, capturePly: m.capturePly + offset });
+}
 
 export function cookPunishmentTags(fenBefore, playedUci, replyPv, options = {}) {
   if (!fenBefore || !playedUci || !replyPv?.length) return [];

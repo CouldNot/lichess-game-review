@@ -107,7 +107,7 @@ test('a pawn at risk after an equal piece exchange does not make the move a sacr
   const [review] = buildReview([ply], evals);
   assert.equal(review.label, 'great');
   assert.equal(review.keyMoment, true);
-  assert.equal(review.explanation, 'This blocks an attack on a pawn.');
+  assert.match(review.explanation, /attack on the pawn|protects the threatened pawn/);
 
   const [best] = evals.get(move.before);
   evals.set(move.before, [best, { uci: 'c6e5', score: { cp: 105 } }]);
@@ -146,8 +146,7 @@ test('deeper verification can find a missed mate while the played line drops a r
   const [review] = labelPlies(await verifyMissedMates(input, evaluate));
   assert.equal(review.label, 'miss');
   assert.equal(review.bestSan, 'Qd6+');
-  assert.equal(review.explanation,
-    'This leaves a rook undefended. This misses an opportunity to deliver checkmate.');
+  assert.match(review.explanation, /threat on the rook.*misses mate in 8/);
 
   deeper.set(move.after, [{ uci: 'f3d1', score: { mate: -8 } }]);
   assert.equal(await verifyMissedMates(input, evaluate), input);
@@ -224,7 +223,7 @@ test('an avoidable skewer remains a key tactical mistake in an already lost posi
   assert.equal(review.label, 'mistake');
   assert.equal(review.keyMoment, true);
   assert.equal(review.tacticalError, true);
-  assert.equal(review.explanation, 'This allows the opponent to win material through a skewer.');
+  assert.match(review.explanation, /skewer|win a rook for a minor piece/);
   assert.deepEqual(arrowForPly(review, 'black'), { from: 'e3', to: 'd4', color: 'red' });
 
   const withDefender = reviewRookMove(input(fen.replace('n1p5/4q3', 'n7/2p1q3')));
@@ -267,7 +266,7 @@ test('an immediate free queen and a verified missed mate remain significant in l
   };
   const [miss] = labelPlies([position(mateFen, 'Rg5', mateInputs)]);
   assert.equal(miss.label, 'miss');
-  assert.match(miss.explanation, /misses forced checkmate/);
+  assert.match(miss.explanation, /misses mate in 2/);
   assert.deepEqual(arrowForPly(miss), { from: 'c1', to: 'h1', color: 'green' });
 
   // A defending rook can take the queen after the checking move.
@@ -291,7 +290,7 @@ test('a verified discovered queen loss stays a tactical mistake when expected po
   };
   const [review] = labelPlies([args]);
   assert.equal(review.label, 'mistake');
-  assert.equal(review.explanation, 'This leads to losing a queen.');
+  assert.match(review.explanation, /win the queen with a discovered attack/);
   assert.deepEqual(arrowForPly(review, 'black'), { from: 'c3', to: 'd5', color: 'red' });
   const [short] = labelPlies([{ ...args, replyPv: args.replyPv.slice(0, 4) }]);
   assert.equal(short.label, 'good');

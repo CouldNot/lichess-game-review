@@ -1,0 +1,93 @@
+import { scoreToCp } from '../explain/board.js';
+
+const MATES = new Set(['forced_mate', 'back_rank_mate', 'smothered_mate']);
+const GAINS = new Set([
+  'free_capture', 'favorable_trade', 'exchange_win', 'material_gain', 'ignored_hanging_threat',
+  'hanging_piece', 'abandoned_defender', 'discovered_attack', 'skewer', 'fork', 'pin',
+  'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo',
+  'interference', 'x_ray', 'trapped_piece',
+]);
+const SHIELD = new Set(['shatters_king_shield', 'weakens_king_shield']);
+export const ERROR_LABELS = new Set(['blunder', 'mistake', 'miss', 'inaccuracy']);
+
+function shared(fact, alternative) {
+  if (fact.id === 'material_gain' && Math.abs(fact.materialDelta - alternative.materialDelta) <= 1
+    && GAINS.has(alternative.id) && (fact.meta.targetId === alternative.meta.targetId
+      || alternative.id === 'material_gain' && !fact.meta.namedGain && !alternative.meta.namedGain)) return true;
+  if (GAINS.has(fact.id) && GAINS.has(alternative.id) && fact.materialDelta > 0
+    && fact.meta.targetId && fact.meta.targetId === alternative.meta.targetId) {
+    return alternative.materialDelta >= fact.materialDelta
+      || alternative.id === fact.id && alternative.materialDelta >= fact.materialDelta - 0.5;
+  }
+  if (MATES.has(fact.id)) return MATES.has(alternative.id) && alternative.meta.mateIn <= fact.meta.mateIn + 1;
+  if (SHIELD.has(fact.id)) {
+    return SHIELD.has(alternative.id) && fact.meta.king === alternative.meta.king
+      && (fact.id !== 'shatters_king_shield' || alternative.id === fact.id);
+  }
+  if (fact.id !== alternative.id) return false;
+  if (fact.id === 'opens_king_line') {
+    return fact.meta.king === alternative.meta.king && fact.squares[1] === alternative.squares[1]
+      && (!fact.meta.checks || alternative.meta.checks);
+  }
+  if (fact.id === 'pawn_promotion') {
+    return fact.meta.targetId === alternative.meta.targetId && alternative.materialDelta >= fact.materialDelta;
+  }
+  // A comparable positional idea can be achieved by a different piece (e.g. central control).
+  if (fact.id === 'castles') return fact.meta.wing === alternative.meta.wing;
+  if (['center_control', 'check_evasion', 'forcing_checks', 'pawn_chain', 'activates_king'].includes(fact.id)) return true;
+  return fact.meta.targetId ? fact.meta.targetId === alternative.meta.targetId
+    : fact.squares.some((sq) => alternative.squares.includes(sq));
+}
+
+export function contrastFacts({ facts, comparison, lines }, args) {
+  const error = ERROR_LABELS.has(args.label);
+  const played = facts.filter((fact) => fact.branch === 'played');
+  const allowed = facts.filter((fact) => fact.branch === 'allows');
+  const bestOpponent = comparison.filter((fact) => fact.branch === 'allows');
+  const adverse = comparison.filter((fact) => fact.branch === 'played');
+  const missed = facts.filter((fact) => fact.branch === 'misses');
+
+  return facts.filter((fact) => {
+    switch (fact.branch) {
+      case 'allows':
+        // Already facing the same forced mate is not a consequence of this move.
+        if (MATES.has(fact.id) && args.bestScore?.mate < 0
+          && -args.bestScore.mate <= fact.meta.mateIn + 2) return false;
+        if (fact.domain === 'positional'
+          && !['rook_seventh', 'creates_passer', 'kicks_piece', 'rook_file', 'knight_outpost', 'advances_passer', 'attacks_piece', 'gains_tempo', 'pressure_on_pin', 'builds_pressure'].includes(fact.id)) return false;
+        if (fact.domain === 'trade' && fact.materialDelta <= 0) return false;
+        return error && !bestOpponent.some((candidate) => shared(fact, candidate));
+      case 'misses':
+        if (MATES.has(fact.id) && args.playedScore?.mate > 0
+          && args.playedScore.mate <= fact.meta.mateIn + 1) return false;
+        if (['check_evasion', 'isolated_pawn', 'doubled_pawns', 'backward_pawn', 'passive_retreat'].includes(fact.id)) return false;
+        return error && lines.best.length > 0 && !played.some((candidate) => shared(fact, candidate));
+      case 'played':
+        if (SHIELD.has(fact.id) || ['opens_king_line', 'back_rank_weakness'].includes(fact.id)) {
+          return error && !adverse.some((candidate) => shared(fact, candidate));
+        }
+        if (!error && ['isolated_pawn', 'doubled_pawns', 'backward_pawn', 'passive_retreat'].includes(fact.id)) return false;
+        if (error) {
+          return fact.plyDepth === 0 && ['passive_retreat', 'doubled_pawns', 'isolated_pawn', 'backward_pawn'].includes(fact.id)
+            && !missed.some((candidate) => shared(fact, candidate));
+        }
+        return true;
+      case 'prevents':
+        return !error && !allowed.some((candidate) => shared(fact, candidate)
+          || (fact.id === 'prevents_material_loss' && candidate.meta.targetId === fact.meta.targetId && candidate.materialDelta > 0));
+      default:
+        return false;
+    }
+  });
+}
+
+export function branchPreference(args) {
+  const best = scoreToCp(args.bestScore);
+  const played = scoreToCp(args.playedScore);
+  if (best == null || played == null) return { allows: 0, misses: 0 };
+  // Price the winning chances left on the table and the advantage handed to the opponent separately.
+  const lostEdge = Math.min(650, Math.max(0, best) - Math.max(0, played));
+  const concededEdge = Math.min(650, Math.min(0, best) - Math.min(0, played));
+  const priority = Math.max(-24, Math.min(24, (concededEdge - lostEdge) / 14));
+  return { allows: priority, misses: -priority };
+}

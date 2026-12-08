@@ -1,6 +1,8 @@
 // Deterministic 4-tier tactical & positional coach explainer (notation-free, pure JS, no LLM).
 import { Chess } from '../vendor/chess.js';
-import { PUZZLER_MODE } from './config.js';
+import { COACH_ENGINE, PUZZLER_MODE } from './config.js';
+import { explainMoveV2 } from './coach/index.js';
+export { explainMoveDebug } from './coach/index.js';
 import { exchangeGain } from './exchange.js';
 import { explainPuzzlerAllows, explainPuzzlerMisses } from './explain/puzzler.js';
 import { createsLadderThreat, ladderMateInLine } from './ladder.js';
@@ -927,7 +929,11 @@ function addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore }) {
 }
 
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
-export function explainMove({
+export function explainMove(args) {
+  return COACH_ENGINE === 'v2' ? explainMoveV2(args) : explainMoveV1(args);
+}
+
+export function explainMoveV1({
   ply = 20, label, san, uci, color, tacticalError, exposesSkewer, exposesQueen, discoveredQueenLoss,
   fenBefore, fenAfter, bestUci, bestScore, bestPv, playedScore, secondScore,
   replyUci, replyScore, replyPv,

@@ -1,0 +1,75 @@
+import { branchPreference, ERROR_LABELS } from './contrast.js';
+
+const RELEVANCE = {
+  uses_check: 43, simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
+  safer_king_evasion: 52, builds_pressure: 52, centralizes_piece: 46, prepares_castling: 49, connects_rooks: 46, preserves_pawn_structure: 53, avoids_pawn_capture: 51,
+  only_legal_move: 11, opening: 85,
+  forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, prevents_material_loss: 88, mate_threat: 92,
+  pawn_promotion: 132, ignored_hanging_threat: 118, hanging_piece: 115, abandoned_defender: 115,
+  skewer: 115, discovered_attack: 118, fork: 113, pin: 109, discovered_check: 83,
+  free_capture: 110, exchange_win: 108, favorable_trade: 92, material_gain: 92,
+  removes_defender: 106, deflection: 106, attraction: 99, overloaded_defender: 112,
+  intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
+  shatters_king_shield: 120, weakens_king_shield: 78, opens_king_line: 82,
+  castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76,
+  clean_recapture: 56, equal_trade: 45, changes_capturer: 58,
+  saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
+  creates_passer: 65, advances_passer: 51, blockades_passer: 62,
+  rook_seventh: 56, rook_file: 51, knight_outpost: 56, activates_king: 53,
+  develops_piece: 58, center_control: 46, pawn_break: 60, pawn_chain: 38,
+  backward_pawn: 49, isolated_pawn: 45, doubled_pawns: 46, passive_retreat: 54,
+};
+
+function score(fact, args, preference) {
+  const material = Math.min(9, Math.abs(fact.materialDelta));
+  const aid = fact.id === 'material_gain' && !fact.meta.terms && !fact.meta.namedGain ? -13 : 0;
+  const pawnDefense = ['saves_piece', 'defends_piece', 'blocks_attack'].includes(fact.id) && fact.meta.target === 'pawn' ? -12 : 0;
+  const pressure = fact.id === 'opens_king_line' && fact.meta.checks ? 6 : 0;
+  const evasion = fact.id === 'check_evasion' && args.label === 'forced' ? 15 : 0;
+  const concession = fact.branch === 'played' && ERROR_LABELS.has(args.label) && fact.domain === 'king_safety'
+    ? Math.max(0, preference.allows) * 0.55 : 0;
+  const forced = fact.domain === 'mate' && fact.meta.mateIn ? Math.max(0, 9 - (fact.meta.mateIn - 1) * 2) : 0;
+  return Math.round((RELEVANCE[fact.id] ?? 0) * fact.confidence
+    + material * 4 + aid + pawnDefense + pressure + evasion + concession + forced
+    + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0) + Math.min(5, fact.pieces.length * 2) - fact.plyDepth * 4);
+}
+
+function complements(a, b) {
+  if (!a || a === b) return false;
+  if (a.id === 'opening') {
+    return ['develops_piece', 'center_control', 'pawn_break', 'pawn_chain', 'castles', 'free_capture', 'check_evasion'].includes(b.id);
+  }
+  if (a.id === 'shatters_king_shield' || a.id === 'weakens_king_shield') {
+    return b.id === 'opens_king_line' && a.meta.king === b.meta.king && b.plyDepth >= a.plyDepth;
+  }
+  if (a.id === 'opens_king_line') return false;
+  if (b.id === 'forcing_checks' && a.branch === b.branch && a.materialDelta >= 3 && a.plyDepth > b.plyDepth) {
+    return a.id === 'material_gain' || a.id === 'exchange_win';
+  }
+  if (a.id === 'sound_sacrifice') {
+    return b.branch === 'played' && (b.domain === 'mate' || b.materialDelta >= 1);
+  }
+  if (a.branch === 'played' && a.domain === 'mate' && a.plyDepth === 0 && a.meta.mateIn > 1) {
+    return b.id === 'sound_sacrifice';
+  }
+  if (a.branch === 'played' && (a.id === 'develops_piece' || a.id === 'castles')) {
+    return b.id === 'center_control' && b.branch === 'played' && a.meta.targetId === b.meta.targetId;
+  }
+  const opposite = (a.branch === 'allows' && b.branch === 'misses') || (a.branch === 'misses' && b.branch === 'allows');
+  return opposite && (a.materialDelta >= 3 || a.domain === 'mate') && (b.materialDelta >= 3 || b.domain === 'mate');
+}
+
+export function rankFacts(facts, args) {
+  const preference = branchPreference(args);
+  const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference) }))
+    .sort((a, b) => b.score - a.score || a.plyDepth - b.plyDepth);
+  // If the move ignores a major immediate threat and passes up an even bigger capture, lead with the cause.
+  const highest = candidates[0];
+  const ignored = highest?.branch === 'misses' && candidates.find((candidate) =>
+    (candidate.id === 'ignored_hanging_threat' && candidate.materialDelta >= 3 && complements(candidate, highest))
+    || (preference.allows > 12 && candidate.branch === 'allows'
+      && (candidate.materialDelta >= 2 || candidate.domain === 'mate') && highest.domain !== 'mate'));
+  const primary = ignored || highest || null;
+  const secondary = candidates.find((candidate) => complements(primary, candidate)) ?? null;
+  return { primary, secondary, candidates };
+}

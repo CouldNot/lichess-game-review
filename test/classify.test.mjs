@@ -111,7 +111,7 @@ test('popup shows first three non-zero positive categories', () => {
 });
 
 test('2-move rook skewer after opponent error stays Blunder (not Miss) and explains skewer', () => {
-  const fenBefore = '2k4r/pRp2pp1/3r1p2/8/2P5/4n3/P3P1BP/1R5K b - - 0 27';
+  const fenBefore = '2k4r/pRp2pp1/3r1p2/8/2P2n2/8/P3P1BP/1R5K b - - 0 27';
   const fenAfter = '2k4r/pRp2pp1/3r1p2/8/2P5/8/P3n1BP/1R5K w - - 0 28';
   const res = labelPlies([
     {
@@ -120,7 +120,7 @@ test('2-move rook skewer after opponent error stays Blunder (not Miss) and expla
       played: { cp: 0 }, playedMaterial: 0, deepMaterial: 0,
     },
     {
-      ply: 54, color: 'black', san: 'Nxe2', uci: 'e3e2', to: 'e2', captured: true, legalMoves: 20, book: false,
+      ply: 54, color: 'black', san: 'Nxe2', uci: 'f4e2', to: 'e2', captured: true, legalMoves: 20, book: false,
       fenBefore, fenAfter,
       best: { uci: 'd6b6', score: { cp: 0 }, pv: ['d6b6'] },
       played: { cp: -780 }, playedMaterial: 0, deepMaterial: -4,

@@ -1,6 +1,9 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '124';
+export const CONFIG_VERSION = '125';
+
+// Switch to 'v1' to use the original coach.
+export const COACH_ENGINE = 'v2';
 
 // Mode for PV-verified tactical motif classifier ported from ornicar/lichess-puzzler (tagger/cook.py):
 //   'primary'  = cook.py leads on tactical Blunders/Mistakes/Misses (with piece names)

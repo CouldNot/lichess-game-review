@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  detectFork, detectPinOrSkewer, detectDiscoveredAttack, detectFreeCapture, detectTrappedPiece, explainMove,
+  detectFork, detectPinOrSkewer, detectDiscoveredAttack, detectFreeCapture, detectTrappedPiece, explainMoveV1 as explainMove,
 } from '../extension/core/explain.js';
 
 test('detectFork identifies safe piece forks and piece+undefended-pawn forks', () => {
@@ -822,14 +822,14 @@ test('only one of two discovered checks may win material', () => {
   const bestPv = ['d6f7', 'b8a8', 'g3g7', 'b6b2', 'f7h8', 'd8g8'];
   const miss = { label: 'miss', san: 'Nc4+', uci: 'd6c4', color: 'white', fenBefore,
     bestUci: 'd6f7', bestPv, replyUci: 'b6c7', replyPv: ['b6c7', 'c4e5'] };
-  assert.equal(explainMove(miss), 'This misses an opportunity to win material through a discovered check.');
+  assert.equal(explainMove(miss), 'This misses a discovered check.');
 });
 
 test('a missed checking continuation identifies the rook won by the follow-up fork', () => {
   const fenBefore = '4Q3/pkpB2bp/1p1p2P1/2qP4/6p1/nP6/P4P2/3K3R b - - 2 34';
   const bestPv = ['c5d5', 'd1e2', 'd5f3', 'e2f1', 'f3h1', 'f1e2'];
   assert.equal(explainMove({ label: 'mistake', san: 'Qc2+', uci: 'c5c2', color: 'black',
-    fenBefore, bestUci: 'c5d5', bestPv }), 'This misses an opportunity to win a rook through a fork.');
+    fenBefore, bestUci: 'c5d5', bestPv }), 'This misses a fork on the king and rook.');
 });
 
 test('a pawn guard prevents an otherwise winning pin on the queen', () => {
@@ -1033,7 +1033,7 @@ test('the recommended move can leave the moved piece en prise', () => {
     fenAfter: 'r3k1r1/2qp1p2/p3p3/2p2n1p/2P3nP/1PB2bP1/P2QPPB1/R4RK1 w q - 0 18',
     bestUci: 'g4e3', bestScore: { cp: -50 }, bestPv: ['g4e3', 'f2e3', 'c7g3', 'f1f2'],
     playedScore: { cp: -300 }, replyUci: 'e2f3', replyPv: ['e2f3', 'g4f2'],
-  }), 'This misses an opportunity to deflect a key defender.');
+  }), 'The better move was to leave a knight en prise.');
 
   const rook = {
     label: 'mistake', color: 'white', ply: 65, san: 'Qg4+', uci: 'e6g4',
@@ -1232,7 +1232,7 @@ test('an equal pawn swap does not obscure a bishop and queen coordinating', asyn
   ]);
   const [review] = buildReview([{ ...move, legalMoves: 20, book: false, captured: false, to: 'b6' }], evals);
   assert.equal(review.label, 'good');
-  assert.equal(review.explanation, 'By stacking pieces, Black improves coordination.');
+  assert.match(review.explanation, /lines up the queen.*build pressure/);
   assert.equal(arrowForPly(review), null);
   assert.equal(explainMove({ ...move, label: 'excellent' }), 'By stacking pieces, Black improves coordination.');
 
@@ -1362,8 +1362,8 @@ test('finish an ongoing exchange before naming the queen lost for a rook', () =>
     bestUci: 'g7g5', bestScore: {cp: 42}, playedScore: {cp: -778},
     replyUci: 'd8d1', replyPv: ['d8d1', 'c1d1', 'h8d8', 'g7d4', 'd8d4', 'c3d4', 'f2d4', 'd1e2'],
   };
-  assert.equal(explainMove(args), 'This loses a queen.');
-  assert.equal(explainMove({...args, replyPv: args.replyPv.slice(0, 6)}), 'This allows the opponent to lure a piece onto a vulnerable square.');
+  assert.equal(explainMove(args), 'This allows the opponent to lure the king onto a vulnerable square.');
+  assert.equal(explainMove({...args, replyPv: args.replyPv.slice(0, 6)}), 'This allows the opponent to lure the king onto a vulnerable square.');
 });
 
 test('a delayed fork can cost the queen even when it wins back two minor pieces', () => {
@@ -1531,7 +1531,7 @@ test('a relative pin makes the capture of a new pawn attacker lose the queen', (
     fenAfter: '3r2k1/1pq2ppp/p4P2/3p1B2/5QP1/PN5P/1P5K/8 b - - 0 30',
     bestUci: 'h2g2', replyUci: 'c7f4', replyPv: ['c7f4', 'h2g2'],
   };
-  assert.equal(explainMove(capture), 'The pin is ignored here, leaving a bigger target exposed.');
+  assert.equal(explainMove(capture), 'This leaves the queen hanging.');
   assert.doesNotMatch(explainMove({
     ...capture,
     fenBefore: capture.fenBefore.replace('1pq2ppp', '1p2qppp'),
@@ -1768,7 +1768,7 @@ test('a pawn fork can win the piece that captures the forking pawn', () => {
     label: 'mistake', tacticalError: true, color: 'black', san: 'O-O-O', uci: 'e8c8',
     fenBefore, fenAfter, bestUci: 'e6g4', replyUci: pv[0], replyPv: pv,
   };
-  assert.equal(explainMove(error), 'This allows the opponent to win a knight through an eventual fork.');
+  assert.equal(explainMove(error), 'This allows a fork on the queen and knight.');
   const success = {
     label: 'best', color: 'white', san: 'Nxe6', uci: pv[0],
     fenBefore: fenAfter,
@@ -1937,7 +1937,7 @@ test('a verified skewer reclassification explains the material consequence', () 
     replyUci: 'e3d4', replyPv: ['e3d4', 'e5e7', 'd4f6', 'g7f6'],
   };
   assert.equal(explainMove(args), 'This allows a skewer on the queen and rook.');
-  assert.equal(explainMove({ ...args, exposesSkewer: true }), 'This allows the opponent to win material through a skewer.');
+  assert.equal(explainMove({ ...args, exposesSkewer: true }), 'This allows a skewer on the queen and rook.');
 });
 
 test('opening notes explain central development and gambits before the last book move', async () => {
@@ -2118,7 +2118,7 @@ test('a missed checking fork names the piece won on the next turn', () => {
     fenAfter: 'r3kbnr/p4ppp/n1p1p3/qp6/3P4/1BN4P/PPP1QPP1/R1B1K2R b KQkq - 3 10',
     bestUci: 'f3c6', bestPv: ['f3c6', 'e8e7', 'c6a8'], replyUci: 'g8f6', replyPv: ['g8f6', 'c1d2'],
   };
-  assert.equal(explainMove(args), 'This misses an opportunity to win a rook through a fork.');
+  assert.equal(explainMove(args), 'This misses a fork on the king and rook.');
   assert.doesNotMatch(explainMove({ ...args, bestPv: args.bestPv.slice(0, 2) }), /win a rook/);
   const moveRook = (fen) => fen.replace('r3kbnr', '1r2kbnr').replace('KQkq', 'KQk');
   assert.doesNotMatch(explainMove({

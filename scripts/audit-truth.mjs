@@ -12,11 +12,15 @@ import { availableParallelism } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { Chess } from '../extension/vendor/chess.js';
-import { classificationInput, labelPlies, preparePlies } from '../extension/core/analyze.js';
-import { CONFIG_VERSION } from '../extension/core/config.js';
+import { classificationInput, labelPlies } from '../extension/core/analyze.js';
+import { COACH_ENGINE, CONFIG_VERSION } from '../extension/core/config.js';
+import { explainMoveDebug, explainMoveV1 } from '../extension/core/explain.js';
+import { exchangeGain } from '../extension/core/exchange.js';
+import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
 const args = process.argv.slice(2);
 const VERBOSE = args.includes('--verbose');
+const ENGINE = args.includes('--v1') ? 'v1' : COACH_ENGINE;
 const STRICT = args.includes('--strict');
 const RULE_FILTER = args.find((a) => a.startsWith('--rule='))?.slice('--rule='.length) || null;
 const MAX_EXAMPLES = VERBOSE ? 12 : 4;
@@ -25,68 +29,6 @@ const PIECE_NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen',
 const NAME_PIECE = { pawn: 'p', knight: 'n', bishop: 'b', rook: 'r', queen: 'q', king: 'k' };
 const PIECE_VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const PIECE_RE = '(pawn|knight|bishop|rook|queen|king)';
-
-function loadJsonl(path) {
-  if (!fs.existsSync(path)) return [];
-  return fs.readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-}
-
-function pgnToSans(pgn) {
-  if (!pgn) return [];
-  const ch = new Chess();
-  try {
-    ch.loadPgn(pgn);
-    return ch.history();
-  } catch {
-    return [];
-  }
-}
-
-function loadCorpus() {
-  const evals = new Map();
-  for (const p of [
-    'calibration/cache/evals-sf30.jsonl',
-    'calibration/cache/evals-bril120.jsonl',
-    'calibration/cache/evals-extra.jsonl',
-  ]) {
-    for (const r of loadJsonl(p)) {
-      if (r.fen && r.lines && !evals.has(r.fen)) evals.set(r.fen, r.lines);
-    }
-  }
-
-  // Collect unique games by move-list signature
-  const seen = new Set();
-  const games = [];
-  const sources = [
-    'calibration/chesscom-coach-lines.jsonl',
-    'calibration/chesscom-coach-extra.jsonl',
-    'calibration/chesscom-reviews.jsonl',
-    'calibration/chesscom-reviews-2.jsonl',
-    'calibration/chesscom-reviews-brilliant-balanced.jsonl',
-  ];
-
-  // Also map URL -> SANs from PGN sources so coach-lines games without PGN can be hydrated
-  const sansByUrl = new Map();
-  for (const src of sources) {
-    for (const g of loadJsonl(src)) {
-      const sans = g.sans || (g.pgn ? pgnToSans(g.pgn) : (g.moves ? g.moves.map((m) => m.san).filter(Boolean) : []));
-      if (sans.length && g.url) sansByUrl.set(g.url, sans);
-    }
-  }
-
-  for (const src of sources) {
-    for (const g of loadJsonl(src)) {
-      const sans = g.sans || (g.pgn ? pgnToSans(g.pgn) : null) || (g.url ? sansByUrl.get(g.url) : null) || (g.moves ? g.moves.map((m) => m.san).filter(Boolean) : null);
-      if (!sans?.length) continue;
-      const sig = sans.join(' ');
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      const id = (g.url || `${src}#${games.length}`).split('/').at(-1);
-      games.push({ id, sans, src });
-    }
-  }
-  return { evals, games };
-}
 
 // ---------- Independent Chess Geometry Helpers (zero shared code with tactics.js) ----------
 
@@ -318,7 +260,118 @@ function hasMateInOneIfTurn(fen, side) {
 
 // ---------- Audit Rules ----------
 
-function auditPly(gid, p, inp) {
+const AUDITED_PIECES = new Set(Object.values(PIECE_NAME));
+
+function auditLine(fen, pv) {
+  if (!fen) return [];
+  const line = [];
+  for (const uci of pv.slice(0, 8)) {
+    const node = applyUci(fen, uci);
+    if (!node) break;
+    line.push({ ...node, before: new Chess(fen), uci });
+    fen = node.fenAfter;
+  }
+  return line;
+}
+
+function auditCoachFacts(args, debug, push) {
+  const withHead = (head, pv = []) => !head ? pv : pv[0] === head ? pv : [head];
+  const reply = args.replyUci || args.replyPv?.length ? withHead(args.replyUci, args.replyPv ?? [])
+    : args.bestPv?.[0] === args.uci ? args.bestPv.slice(1) : [];
+  const best = args.bestScore?.mate > 0 && args.bestPv?.length ? args.bestPv : withHead(args.bestUci, args.bestPv ?? []);
+  const lines = {
+    played: auditLine(args.fenBefore, [args.uci, ...reply]),
+    best: auditLine(args.fenBefore, best),
+    reply: auditLine(args.fenAfter, reply),
+  };
+  for (const fact of debug.candidates) {
+    const { id, branch, domain, confidence, materialDelta, meta, pieces, squares, plyDepth } = fact;
+    const fail = (reason) => push('FACT_INVARIANT', `${branch}/${id} at ply ${plyDepth}: ${reason}`);
+    const line = lines[meta.line];
+    const node = line?.[plyDepth];
+    if (!node || !['played', 'allows', 'misses', 'prevents'].includes(branch)
+      || !['mate', 'tactic', 'trade', 'king_safety', 'positional', 'opening'].includes(domain)
+      || !pieces.every((piece) => AUDITED_PIECES.has(piece)) || !squares.every((sq) => /^[a-h][1-8]$/.test(sq))
+      || !Number.isFinite(materialDelta) || !(confidence > 0 && confidence <= 1)) {
+      fail('invalid schema or missing legal witness');
+      continue;
+    }
+    if (meta.actor !== node.move.color && id !== 'prevents_mate') fail('witness belongs to the other side');
+    if (branch === 'misses' && meta.line !== 'best' || branch === 'allows' && node.move.color === lines.played[0]?.move.color) {
+      fail('fact assigned to the wrong branch');
+    }
+    const payoff = line[meta.capturePly];
+    const square = payoff?.move.isEnPassant() ? payoff.move.to[0] + payoff.move.from[1] : payoff?.move.to;
+    if (meta.capturePly != null && (!payoff?.move.captured || (meta.target && PIECE_NAME[payoff.move.captured] !== meta.target)
+      || payoff.before.get(square)?.type !== payoff.move.captured)) fail('named victim was not actually captured');
+    if (payoff && id === 'free_capture' && exchangeGain(payoff.after, payoff.move.to) !== 0) fail('capture is not free');
+    if (payoff && materialDelta > 0 && id !== 'pawn_promotion'
+      && PIECE_VAL[payoff.move.captured] <= exchangeGain(payoff.after, payoff.move.to)) fail('payoff loses its local exchange');
+    if (payoff && ['material_gain', 'fork', 'skewer', 'pin', 'discovered_attack', 'discovered_check',
+      'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo', 'interference', 'x_ray', 'trapped_piece'].includes(id)) {
+      const start = branch === 'allows' && meta.line === 'played' ? 1 : 0;
+      const end = line.at(-1);
+      const net = line.slice(start).reduce((sum, n) => sum + (n.move.color === node.move.color ? 1 : -1)
+        * ((PIECE_VAL[n.move.captured] ?? 0) + (n.move.promotion ? PIECE_VAL[n.move.promotion] - 1 : 0)), 0)
+        + (end.move.captured || end.move.promotion
+          ? (end.move.color === node.move.color ? -1 : 1) * exchangeGain(end.after, end.move.to) : 0);
+      if (net <= 0 || net !== materialDelta) fail(`settled line gain is ${net}, claimed ${materialDelta}`);
+    }
+    if (id === 'uses_check' && (!node.after.inCheck() || (meta.kingMoved
+      && node.after.moves({ verbose: true }).some((m) => m.piece !== 'k')))) fail('check or forced king move is missing');
+    if (id === 'sound_sacrifice' && meta.offered && (exchangeGain(node.after, node.move.to)
+      - (PIECE_VAL[node.move.captured] ?? 0) !== -materialDelta)) fail('offered piece cannot be won');
+    if (id === 'forcing_checks' && (meta.checkPlies.length < 2 || !meta.checkPlies.every((ply) =>
+      line[ply]?.move.color === node.move.color && line[ply].after.inCheck()))) fail('checking sequence is missing');
+    if (id === 'pawn_promotion' && (PIECE_NAME[node.move.promotion] !== meta.promotedTo
+      || node.after.get(node.move.to)?.type !== node.move.promotion
+      || meta.givesCheck !== node.after.inCheck())) fail('promotion or check is missing from witness');
+    if (id === 'discovered_attack' || id === 'discovered_check') {
+      const expected = id === 'discovered_check' ? 'king' : meta.target;
+      const rays = findTrueDiscoveries(node.before.fen(), node.uci);
+      if (!rays.some((ray) => ray.sliderSq === squares[0] && ray.targetSq === squares[2]
+        && PIECE_NAME[ray.targetType] === expected)) fail('slider did not uncover a clear ray to claimed target');
+    }
+    if (id === 'pin' || id === 'skewer') {
+      const { pins, skewers } = findTruePinsAndSkewers(node.after, node.move.color);
+      const rays = id === 'pin' ? pins : skewers;
+      if (!rays.some((ray) => ray.sliderSq === squares[0]
+        && (ray.pinnedSq ?? ray.frontSq) === squares[1] && ray.behindSq === squares[2])) fail('pin/skewer ray is absent');
+    }
+    if (id === 'fork') {
+      const targets = directTargetsFrom(node.after, node.move.to, node.move.color);
+      if (!squares.slice(1).every((sq) => targets.some((target) => target.sq === sq))) fail('fork does not attack both targets');
+    }
+    if (['forced_mate', 'back_rank_mate', 'smothered_mate'].includes(id)) {
+      if (meta.score) {
+        const score = branch === 'allows' ? args.replyScore : branch === 'misses' ? args.bestScore
+          : args.bestUci === args.uci ? args.bestScore ?? args.playedScore : args.playedScore;
+        if (score?.mate !== meta.mateIn) fail('mate count is missing from cached engine score');
+      } else if (!line[meta.terminalPly]?.after.isCheckmate() || !(meta.mateIn > 0)) fail('mate line does not end in checkmate');
+    }
+    if (id === 'prevents_mate') {
+      const fen = node.before.fen().split(' ');
+      fen[1] = meta.actor;
+      fen[3] = '-';
+      if (!applyUci(fen.join(' '), meta.threat)?.after.isCheckmate()
+        || node.after.moves().some((san) => san.endsWith('#'))) fail('immediate mate not prevented');
+    }
+    if (id === 'mate_threat' && !hasMateInOneIfTurn(node.fenAfter, node.move.color)) fail('hypothetical mate is illegal');
+    if (id === 'shatters_king_shield') {
+      const [played, capture, recapture] = line;
+      if (!capture?.move.captured || !recapture?.move.captured || capture.move.color === played.move.color
+        || capture.move.isEnPassant() !== meta.enPassant || recapture.move.piece !== 'p'
+        || !meta.shield.includes(played.move.from) || !meta.shield.includes(recapture.move.from)) fail('pawn shield sequence incorrect');
+    }
+    if (id === 'opens_king_line') {
+      const [attacker, target] = squares;
+      if (!node.after.attackers(target, meta.victimColor === 'w' ? 'b' : 'w').includes(attacker)
+        || PIECE_NAME[node.after.get(attacker)?.type] !== meta.attacker) fail('line into the king’s shelter is blocked');
+    }
+  }
+}
+
+function auditPly(gid, p, inp, debug) {
   const msg = p.explanation || '';
   if (!msg) return [];
   const findings = [];
@@ -330,7 +383,7 @@ function auditPly(gid, p, inp) {
   const after = new Chess(inp.fenAfter);
   const played = applyUci(inp.fenBefore, p.uci)?.move || null;
   const replyPv = inp.replyPv || [];
-  const bestPv = inp.best?.pv || [];
+  const bestPv = p.explainArgs.bestPv || [];
   const replyUci = inp.reply || replyPv[0] || null;
   const bestUci = p.best || inp.best?.move || bestPv[0] || null;
   const pvAfterTrace = tracePv(inp.fenAfter, replyPv, 8);
@@ -340,8 +393,10 @@ function auditPly(gid, p, inp) {
   const sentences = msg.split(/(?<=[.!?])\s+/);
 
   // 1. Surface invariants
+  if (debug) auditCoachFacts(p.explainArgs, debug, push);
+  if (debug && sentences.length > 2) push('FORMAT', 'more than two sentences');
   if (msg.includes('—')) push('EM_DASH', 'contains em-dash');
-  if (/\b([KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h]x[a-h][1-8]|[a-h][1-8][+#]|O-O(?:-O)?)\b/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
+  if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
   if (/\s{2,}|::|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)) push('FORMAT', 'formatting artifact');
 
   // 2. Discovered attack / check truth
@@ -378,7 +433,10 @@ function auditPly(gid, p, inp) {
         }
       }
     } else if (isOwn && !isThreat && p.uci) {
-      const disc = findTrueDiscoveries(inp.fenBefore, p.uci);
+      const delayed = /sets up a discovered/i.test(s);
+      const own = [played, ...pvAfterTrace.moves].filter(Boolean).filter((m) => m.color === mover);
+      const disc = delayed ? own.slice(1).flatMap((m) => findTrueDiscoveries(m.before, m.lan))
+        : findTrueDiscoveries(inp.fenBefore, p.uci);
       if (!disc.length) {
         push('FAKE_OWN_DISCOVERED', `played=${p.uci} has NO true discovered attack`);
       } else {
@@ -643,7 +701,7 @@ function auditPly(gid, p, inp) {
   }
   if (/\bmiss(?:es|ed) (?:a )?(?:forced )?checkmate\b/i.test(msg) && !/checkmate threat/i.test(msg)) {
     // inp.best.score is from MOVER's perspective, so positive mate means mover had forced mate
-    const moverHadMate = inp.best?.score?.mate != null && inp.best.score.mate > 0;
+    const moverHadMate = p.explainArgs.bestScore?.mate > 0;
     if (!moverHadMate && !pvBeforeTrace.deliveredMate) {
       push('FAKE_MISSED_MATE', `claimed missed checkmate, but bestScore=${JSON.stringify(inp.best?.score)} bestPv=${bestPv.slice(0, 4).join(' ')}`);
     }
@@ -663,11 +721,13 @@ function auditPly(gid, p, inp) {
   }
 
   // 10. Blamed "misses ..." when the position was NOT winning and the move actually ALLOWED a concrete tactic/material loss
-  if (/^This misses\b/i.test(msg) && !/\b(?:allows|permits|leaves|ignores|loses|gives away)\b/i.test(msg)) {
+  if (/^This misses\b/i.test(msg) && !/\b(?:lets|allows|permits|leaves|ignores|loses|gives away)\b/i.test(msg)) {
     const bestCp = inp.best?.score?.mate != null ? (inp.best.score.mate > 0 ? 10000 : -10000) : (inp.best?.score?.cp ?? 0);
     const oppNetGain = mover === 'w' ? -pvAfterTrace.netW : pvAfterTrace.netW;
     const oppMates = (inp.replyScore?.mate != null && inp.replyScore.mate > 0) || inp.allowsMate;
-    if (bestCp < 150 && (oppNetGain >= 2 || oppMates)) {
+    const opposingEvidence = !debug || debug.candidates.some((fact) => fact.branch === 'allows'
+      && (fact.domain === 'mate' || fact.materialDelta >= 2) && fact.score >= (debug.primary?.score ?? Infinity));
+    if (bestCp < 150 && (oppNetGain >= 2 || oppMates) && opposingEvidence) {
       push('MISSED_INSTEAD_OF_ALLOWED', `bestScore=${bestCp}cp (not winning) but replyPv=${replyPv.slice(0, 6).join(' ')} wins net=${oppNetGain}${oppMates ? ' (MATE)' : ''}`);
     }
   }
@@ -678,19 +738,22 @@ function auditPly(gid, p, inp) {
 // ---------- Worker / Main Runner ----------
 
 if (!isMainThread) {
-  const { games, book, evals } = workerData;
+  const { games, book, evals, engine } = workerData;
   let gamesAudited = 0;
   let pliesAudited = 0;
   const findings = [];
   for (const g of games) {
-    const prepared = preparePlies(g.sans, book);
-    if (prepared.some((ply) => !ply.book && !evals.has(ply.fenBefore))) continue;
+    const prepared = prepareCachedPlies(g, book, evals);
+    if (!prepared) continue;
     const input = classificationInput(prepared, evals);
-    const plies = labelPlies(input);
+    const plies = labelPlies(input, undefined, { lazyExplanations: true });
     gamesAudited++;
     for (let i = 0; i < plies.length; i++) {
       pliesAudited++;
-      const errs = auditPly(g.id, plies[i], input[i]);
+      const ply = plies[i];
+      const debug = engine === 'v2' ? explainMoveDebug(ply.explainArgs) : null;
+      const explanation = debug ? debug.text : explainMoveV1(ply.explainArgs);
+      const errs = auditPly(g.id, { ...ply, explanation }, input[i], debug);
       for (const e of errs) findings.push(e);
     }
   }
@@ -700,7 +763,7 @@ if (!isMainThread) {
   const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
   const { evals, games } = loadCorpus();
 
-  const workers = Math.max(1, Math.min(availableParallelism(), games.length));
+  const workers = Math.max(1, Math.min(availableParallelism(), games.length, 8));
   const buckets = Array.from({ length: workers }, () => []);
   games.forEach((g, i) => buckets[i % workers].push(g));
 
@@ -709,7 +772,7 @@ if (!isMainThread) {
     buckets.filter((b) => b.length).map(
       (chunk) =>
         new Promise((resolve, reject) => {
-          const w = new Worker(thisFile, { workerData: { games: chunk, book, evals } });
+          const w = new Worker(thisFile, { workerData: { games: chunk, book, evals, engine: ENGINE } });
           w.on('message', resolve);
           w.on('error', reject);
         }),
@@ -732,7 +795,7 @@ if (!isMainThread) {
   const totalViolations = [...byRule.values()].reduce((s, a) => s + a.length, 0);
   const elapsedMs = Date.now() - t0;
 
-  console.log(`=== Mechanical Truth Audit (v${CONFIG_VERSION}) ===`);
+  console.log(`=== Mechanical Truth Audit (${ENGINE}, config ${CONFIG_VERSION}) ===`);
   console.log(`Audited ${gamesAudited} games / ${pliesAudited} plies in ${(elapsedMs / 1000).toFixed(2)}s (${workers} workers)`);
   console.log(`Total violations: ${totalViolations} (${((100 * totalViolations) / Math.max(1, pliesAudited)).toFixed(2)}% of plies)\n`);
 
