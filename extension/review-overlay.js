@@ -660,7 +660,7 @@
       }
     }
 
-    function streamCoachText(text, plyIdx, token) {
+    function streamCoachText(coachNote, text, plyIdx, token) {
       if (!text) {
         coachNote.hidden = true;
         coachNote.textContent = '';
@@ -688,7 +688,7 @@
       step();
     }
 
-    function renderCoachNote(p, plyIdx) {
+    function renderCoachNote(coachNote, p, plyIdx) {
       stopTypewriter();
       if (!p || isAnimating) {
         coachNote.hidden = true;
@@ -697,7 +697,7 @@
       }
       const token = typeToken;
       if (typeof p.explanation === 'string') {
-        streamCoachText(p.explanation, plyIdx, token);
+        streamCoachText(coachNote, p.explanation, plyIdx, token);
         return;
       }
       coachNote.hidden = true;
@@ -708,7 +708,7 @@
         const text = typeof res?.text === 'string' ? res.text : '';
         p.explanation = text;
         if (token === typeToken && activeInstance) {
-          streamCoachText(text, plyIdx, token);
+          streamCoachText(coachNote, text, plyIdx, token);
         }
       });
     }
@@ -754,7 +754,7 @@
         const ev = formatEval(p.evalAfter);
         evalPill.hidden = !ev;
         if (ev) evalPill.textContent = ev;
-        renderCoachNote(p, currentPly);
+        renderCoachNote(coachNote, p, currentPly);
         coachExtra.hidden = true;
       }
 
