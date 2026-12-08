@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '88';
+export const CONFIG_VERSION = '89';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -28,6 +28,13 @@ export const MATE_VERIFICATION = {
   minBestCp: 1500,
   maxPlayedCp: 800,
   minDropCp: 600,
+};
+
+export const PRESSURE_VERIFICATION = {
+  nodes: 800_000,
+  maxShallowDropCp: 100,
+  maxShallowLeadCp: 20,
+  minDeepLeadCp: 15,
 };
 
 // chess.com: "a blunder must lose material or allow a forced checkmate"; otherwise it is a

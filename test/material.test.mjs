@@ -155,3 +155,40 @@ test('deeper verification can find a missed mate while the played line drops a r
   deeper.set(fen, [{ uci: 'b4d6', score: { mate: 8 }, pv: pv.slice(0, 3) }]);
   assert.equal(await verifyMissedMates(input, evaluate), input);
 });
+
+test('a deeper search can prefer the played move when it adds pressure to a pinned piece', async () => {
+  const { labelPlies, verifyPinnedPressure } = await import('../extension/core/analyze.js');
+  const { PRESSURE_VERIFICATION } = await import('../extension/core/config.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const fen = '8/p1r5/Qn1kb2p/3pb1pB/P1p5/2P3PP/3N1rPK/4R3 w - - 1 29';
+  const move = new Chess(fen).move('a5');
+  const rookCapture = { uci: 'e1e5', score: { cp: 414 }, pv: ['e1e5', 'd6e5'] };
+  const queenMove = { uci: 'a6a5', score: { cp: 410 }, pv: ['a6a5', 'b6d7'] };
+  const input = [{
+    ply: 57, color: 'white', san: move.san, uci: move.lan, to: move.to,
+    fenBefore: fen, fenAfter: move.after, legalMoves: 25, captured: false, book: false,
+    best: rookCapture, second: queenMove, played: { cp: 329 },
+  }];
+  const deepReply = { uci: 'e6c8', score: { cp: -492 }, pv: ['e6c8', 'a6b5', 'b6d7'] };
+  const deeper = new Map([
+    [fen, [{ ...queenMove, score: { cp: 474 } }, { ...rookCapture, score: { cp: 452 } }]],
+    [move.after, [deepReply]],
+  ]);
+  const evaluate = async (fens, onDone, options) => {
+    assert.deepEqual(fens, [fen, move.after]);
+    assert.equal(options.nodes, PRESSURE_VERIFICATION.nodes);
+    return deeper;
+  };
+  const [review] = labelPlies(await verifyPinnedPressure(input, evaluate));
+  assert.equal(review.label, 'best');
+  assert.equal(review.best, move.lan);
+  assert.equal(review.reply, deepReply.uci);
+  assert.equal(review.explanation, 'This adds pressure to the pinned knight.');
+
+  deeper.set(move.after, [{ ...deepReply, score: { cp: -476 } }]);
+  assert.equal(await verifyPinnedPressure(input, evaluate), input);
+
+  const unpinned = new Chess(fen.replace('p1r5/Qn1k', 'p1r1k3/Qn2')).move('a5');
+  const control = [{ ...input[0], fenBefore: unpinned.before, fenAfter: unpinned.after }];
+  assert.equal(await verifyPinnedPressure(control, evaluate), control);
+});

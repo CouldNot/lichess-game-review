@@ -1249,6 +1249,10 @@ function detectAddedPressure(fenBefore, uci) {
   } catch { return null; }
 }
 
+export function pressuresPinnedPiece(fen, uci) {
+  return Boolean(detectAddedPressure(fen, uci)?.pinned);
+}
+
 function addsPressureToPinnedTarget(fen, uci, targetSq) {
   const pressure = detectAddedPressure(fen, uci);
   return Boolean(pressure?.pinned && pressure.targetSq === targetSq);

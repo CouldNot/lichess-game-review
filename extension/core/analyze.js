@@ -4,11 +4,11 @@ import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments } from './keymoments.js';
-import { blocksAttackOn, coordinatesBeforeEqualTrade, explainMove } from './explain.js';
+import { blocksAttackOn, coordinatesBeforeEqualTrade, explainMove, pressuresPinnedPiece } from './explain.js';
 import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
-import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL, MATE_VERIFICATION } from './config.js';
+import { BOOK_MAX_PLY, CONFIG_VERSION, ENGINE, MATERIAL, MATE_VERIFICATION, PRESSURE_VERIFICATION } from './config.js';
 
 /** Material balance in pawns from `color`'s point of view ('w' or 'b'). */
 export function materialBalance(fen, color) {
@@ -183,6 +183,36 @@ export async function verifyMissedMates(input, evaluate) {
     ? { ...ply, verifiedMissedMate: confirmed.get(ply) } : ply) : input;
 }
 
+/** Recheck close recommendations when the played move adds pressure to a pinned piece. */
+export async function verifyPinnedPressure(input, evaluate) {
+  const { nodes, maxShallowDropCp, maxShallowLeadCp, minDeepLeadCp } = PRESSURE_VERIFICATION;
+  const candidates = input.filter((p) => {
+    if (p.book || p.terminal || p.legalMoves === 1 || p.captured || p.best?.uci === p.uci) return false;
+    const best = p.best?.score?.cp;
+    const second = p.second?.score?.cp;
+    const played = p.played?.cp;
+    return Number.isFinite(best) && Number.isFinite(second) && Number.isFinite(played)
+      && best - second <= maxShallowLeadCp && best > played && best - played <= maxShallowDropCp
+      && pressuresPinnedPiece(p.fenBefore, p.uci);
+  });
+  if (!candidates.length) return input;
+  const fens = [...new Set(candidates.flatMap((p) => [p.fenBefore, p.fenAfter]))];
+  const deeper = await evaluate(fens, () => {}, { nodes });
+  const confirmed = new Map();
+  for (const p of candidates) {
+    const before = deeper.get(p.fenBefore);
+    const after = deeper.get(p.fenAfter);
+    const reply = after?.[0];
+    const alternative = before?.find((line) => line.uci !== p.uci);
+    if (!Number.isFinite(reply?.score?.cp) || !Number.isFinite(alternative?.score?.cp)
+      || -reply.score.cp < alternative.score.cp + minDeepLeadCp || reply.pv?.[0] !== reply.uci) continue;
+    const played = { uci: p.uci, score: negate(reply.score), pv: [p.uci, ...reply.pv] };
+    const resolved = new Map([[p.fenBefore, [played, alternative]], [p.fenAfter, after]]);
+    confirmed.set(p, classificationInput([p], resolved)[0]);
+  }
+  return confirmed.size ? input.map((p) => confirmed.get(p) ?? p) : input;
+}
+
 /** Replay SAN moves; record what classification needs for each ply. */
 export function preparePlies(sans, book) {
   const chess = new Chess();
@@ -346,7 +376,8 @@ export async function analyzeGame({ sans, book, evaluate, ratings = {}, openingN
   const evals = await evaluate(fens, (done) => onProgress(done, fens.length));
   const input = classificationInput(prepared, evals).map((p) => ({ ...p, rating: ratings[p.color] }));
   // Keep the primary review if the supplemental search fails.
-  const checked = await verifyMissedMates(input, evaluate).catch(() => input);
+  const pressureChecked = await verifyPinnedPressure(input, evaluate).catch(() => input);
+  const checked = await verifyMissedMates(pressureChecked, evaluate).catch(() => pressureChecked);
   const plies = labelPlies(checked, undefined, { openingName });
   const accuracy = gameAccuracy(plies);
   const summary = {};

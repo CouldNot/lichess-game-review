@@ -10,8 +10,8 @@
 //   npm run bench:coach -- --score-judge    # Summarize calibration/judge-log.jsonl by version & split
 import fs from 'node:fs';
 import { Chess } from '../extension/vendor/chess.js';
-import { preparePlies, positionsToSearch, classificationInput, labelPlies, verifyMissedMates } from '../extension/core/analyze.js';
-import { CONFIG_VERSION, MATE_VERIFICATION } from '../extension/core/config.js';
+import { preparePlies, positionsToSearch, classificationInput, labelPlies, verifyMissedMates, verifyPinnedPressure } from '../extension/core/analyze.js';
+import { CONFIG_VERSION, MATE_VERIFICATION, PRESSURE_VERIFICATION } from '../extension/core/config.js';
 import { createNodePool } from '../test/node-engine.mjs';
 
 const args = new Set(process.argv.slice(2));
@@ -35,7 +35,6 @@ const JUDGE_LOG_PATH = 'calibration/judge-log.jsonl';
 const JUDGE_BATCH_DIR = 'calibration/judge-batches';
 const EXTRA_PATH = 'calibration/chesscom-coach-extra.jsonl';
 const EXTRA_CACHE_PATH = 'calibration/cache/evals-extra.jsonl';
-const MATE_CACHE_PATH = `calibration/cache/mate-checks-${MATE_VERIFICATION.nodes}.jsonl`;
 
 function loadJsonl(path) {
   if (!fs.existsSync(path)) return [];
@@ -208,22 +207,30 @@ if (CACHE_MISSING) {
   }
 }
 
-const mateEvals = new Map(loadJsonl(MATE_CACHE_PATH).map(({ fen, lines }) => [fen, lines]));
-async function mateVerificationEvals(fens, onDone, options) {
-  const missing = fens.filter((fen) => !mateEvals.has(fen));
+const verificationCaches = new Map([
+  [MATE_VERIFICATION.nodes, 'mate-checks'],
+  [PRESSURE_VERIFICATION.nodes, 'pressure-checks'],
+].map(([nodes, name]) => {
+  const path = `calibration/cache/${name}-${nodes}.jsonl`;
+  return [nodes, { path, evals: new Map(loadJsonl(path).map(({ fen, lines }) => [fen, lines])) }];
+}));
+
+async function verificationEvals(fens, onDone, options) {
+  const { path, evals: cached } = verificationCaches.get(options.nodes);
+  const missing = fens.filter((fen) => !cached.has(fen));
   if (CACHE_MISSING && missing.length) {
     const pool = await createNodePool(Math.min(4, missing.length));
     try {
       const found = await pool.evaluate(missing, onDone, options);
       const entries = [...found].map(([fen, lines]) => ({ fen, lines }));
-      for (const { fen, lines } of entries) mateEvals.set(fen, lines);
+      for (const { fen, lines } of entries) cached.set(fen, lines);
       fs.mkdirSync('calibration/cache', { recursive: true });
-      fs.appendFileSync(MATE_CACHE_PATH, entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+      fs.appendFileSync(path, entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
     } finally {
       pool.terminate();
     }
   }
-  return mateEvals;
+  return cached;
 }
 
 let gamesProcessed = 0;
@@ -240,7 +247,8 @@ for (const cc of allGames) {
   if (prep.some((p) => !p.book && !evals.has(p.fenBefore))) continue;
   gamesProcessed++;
   if (split === 'extra') extraProcessed++;
-  const inp = await verifyMissedMates(classificationInput(prep, evals), mateVerificationEvals);
+  const pressureChecked = await verifyPinnedPressure(classificationInput(prep, evals), verificationEvals);
+  const inp = await verifyMissedMates(pressureChecked, verificationEvals);
   const plies = labelPlies(inp);
 
   // Map ply (1-based) -> Chess.com record (supports both full `moves` and sparse `keyMoments`)
