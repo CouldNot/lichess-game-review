@@ -1294,6 +1294,48 @@ function netCaptureValue(move) {
   return move?.captured ? VAL[move.captured] - exchangeGain(new Chess(move.after), move.to) : 0;
 }
 
+/** An apparent recapture can leave a second target without its defender. */
+function overloadAtCapture(fen, uci) {
+  const first = moveOnBoard(fen, uci);
+  if (!first?.captured || first.promotion) return null;
+  const after = new Chess(first.after);
+  const recaptures = after.moves({ verbose: true }).filter((move) => move.to === first.to && move.captured);
+  if (recaptures.length !== 1) return null;
+  const [recapture] = recaptures;
+  const exchange = VAL[first.captured] - VAL[recapture.captured];
+  if (exchange > 0 || netCaptureValue(recapture) < 0) return null;
+
+  const before = new Chess(fen);
+  const exposed = new Chess(recapture.after);
+  for (const payoff of exposed.moves({ verbose: true })) {
+    if (!payoff.captured || payoff.to === first.to || payoff.to === recapture.from
+      || !before.attackers(payoff.to, recapture.color).includes(recapture.from)) continue;
+    const value = netCaptureValue(payoff);
+    if (exchange + value <= 0) continue;
+    const oldCapture = moveOnBoard(fen, payoff.lan);
+    if (oldCapture?.captured !== payoff.captured || netCaptureValue(oldCapture) > 0) continue;
+    const oldDefense = moveOnBoard(oldCapture.after, recapture.from + payoff.to);
+    if (!oldDefense?.captured || netCaptureValue(oldDefense) <= 0) continue;
+    return first.captured;
+  }
+  return null;
+}
+
+function explainOverload(piece, prefix) {
+  const target = piece === 'p' ? 'a pawn' : 'material';
+  return `${prefix} ${target} by overloading a defender.`;
+}
+
+function overloadInLine(fen, pv) {
+  if (!pv?.[0]) return null;
+  const direct = overloadAtCapture(fen, pv[0]);
+  if (direct || !pv[2]) return direct;
+  const setup = moveOnBoard(fen, pv[0]);
+  if (!setup?.san.endsWith('+')) return null;
+  const response = moveOnBoard(setup.after, pv[1]);
+  return response ? overloadAtCapture(response.after, pv[2]) : null;
+}
+
 /** A legal move off a relative pin can let the pinning piece take a more valuable target. */
 function captureExposedByPin(move, pinnerSq) {
   if (!move || !pinnerSq) return null;
@@ -2422,6 +2464,9 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     }
   }
   if (bestUci !== uci && bestPv?.[0] === bestUci) {
+    if (overloadInLine(fenBefore, bestPv) && !overloadInLine(fenBefore, [uci, ...(replyPv ?? [])])) {
+      return 'This misses an opportunity to exploit an overloaded defender.';
+    }
     const skewer = winningDelayedSkewer(fenBefore, bestPv);
     if (skewer && skewer.gain > (winningDelayedSkewer(fenBefore, [uci, ...(replyPv ?? [])])?.gain ?? 0)) {
       return explainDelayedSkewer(skewer, 'This misses an opportunity to win');
@@ -2698,6 +2743,8 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
       return 'This blocks the check.';
     }
     if (m.promotion) return explainsPromotion(m.promotion);
+    const overloaded = replyPv?.[0] === replyUci && overloadInLine(fenBefore, [uci, ...(replyPv ?? [])]);
+    if (overloaded) return explainOverload(overloaded, 'This will win');
     if (m.captured && replyPv?.length) {
       const trade = winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]);
       if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
@@ -2945,6 +2992,8 @@ export function explainMove({
       const promotion = moveOnBoard(fenBefore, uci)?.promotion;
       if (promotion) return explainsPromotion(promotion);
     }
+    const overloaded = replyPv?.[0] === replyUci && overloadInLine(fenBefore, [uci, ...(replyPv ?? [])]);
+    if (overloaded) return explainOverload(overloaded, 'This will win');
     const trade = replyPv?.length ? winningCaptureSequence(fenBefore, uci, [uci, ...replyPv]) : null;
     if (trade) return `Capturing that ${trade} wins material after the follow-up trades.`;
     if (createsLadderThreat(fenBefore, fenAfter, me)) {
@@ -3032,6 +3081,11 @@ export function explainMove({
     }
     if (replyUci) {
       if (ignoresRelativePin(fenBefore, uci, bestUci, replyUci)) return explainAlso(IGNORED_RELATIVE_PIN);
+      const missedOverload = bestUci !== uci && bestPv?.[0] === bestUci && overloadInLine(fenBefore, bestPv);
+      if (missedOverload && detectFreeCapture(fenAfter, replyUci, { includePawns: true, allowTrade: false }) === 'pawn'
+        && !overloadInLine(fenBefore, [uci, ...(replyPv ?? [])])) {
+        return 'This gives away a free pawn. This misses an opportunity to exploit an overloaded defender.';
+      }
       const trade = winningCaptureSequence(fenAfter, replyUci, replyPv);
       if (trade && !isEqualOrBetterRecapture(fenBefore, uci, replyUci)) {
         return explainAlso(`This allows the opponent to capture a ${trade} and win material after the follow-up trades.`);
@@ -3153,6 +3207,13 @@ export function explainMove({
     }
     const tactic = explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bestPv, playedScore, replyUci, replyPv, me });
     if (tactic) return tactic;
+    if (replyPv?.[0] === replyUci && bestPv?.[0] === bestUci && bestUci !== uci) {
+      const overloaded = overloadAtCapture(fenAfter, replyUci);
+      const best = overloaded && moveOnBoard(fenBefore, bestUci);
+      if (best && !overloadAtCapture(best.after, replyUci) && !overloadInLine(best.after, bestPv.slice(1))) {
+        return explainOverload(overloaded, 'This allows the opponent to win');
+      }
+    }
     if (ignoresRelativePin(fenBefore, uci, bestUci, replyUci)) return IGNORED_RELATIVE_PIN;
     const abandoned = freeCaptureAfterMovingDefender(fenBefore, uci, bestUci, replyUci, replyPv);
     if (abandoned) return abandoned;
@@ -3171,7 +3232,7 @@ export function explainMove({
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;
     const kingShield = weakensKingShield(fenBefore, uci, me) && !weakensKingShield(fenBefore, bestUci, me);
-    const sameReplySquare = bestPv?.[0] === bestUci && bestPv[1]?.slice(2, 4) === replyUci?.slice(2, 4);
+    const sameReplySquare = bestPv?.[0] === bestUci && bestPv?.[1]?.slice(2, 4) === replyUci?.slice(2, 4);
     const promotionBlocked = !sameReplySquare && /^[a-h]/.test(san ?? '')
       && allowsOccupationOfPromotionSquare(fenBefore, uci, replyUci);
     const action = explainBetterMoveAction({

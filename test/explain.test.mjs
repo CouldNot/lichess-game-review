@@ -1695,3 +1695,40 @@ test('the recommendation does not explain a blockade if the played move removes 
     bestUci: 'f8f7', replyUci: 'c1c7',
   }), /blockade/);
 });
+
+test('a pawn cannot recapture safely when it also guards a bishop', () => {
+  const args = {
+    label: 'mistake', san: 'c5', color: 'white', uci: 'c4c5',
+    fenBefore: 'r1q3k1/4n1pp/1bP1p3/p2pBr2/Q1PP4/4P3/3N1P1P/R3K2R w KQ - 1 20',
+    fenAfter: 'r1q3k1/4n1pp/1bP1p3/p1PpBr2/Q2P4/4P3/3N1P1P/R3K2R b KQ - 0 20',
+    bestUci: 'c4d5', bestPv: ['c4d5', 'e6d5'], replyUci: 'b6c5', replyPv: ['b6c5', 'h1g1'],
+  };
+  assert.equal(explainMove(args), 'This allows the opponent to win a pawn by overloading a defender.');
+  assert.doesNotMatch(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('p2pBr2', 'p2p1r2').replace('/4P3/', '/4P1B1/'),
+    fenAfter: args.fenAfter.replace('p1PpBr2', 'p1Pp1r2').replace('/4P3/', '/4P1B1/'),
+  }), /overloading/);
+});
+
+test('a forcing check can set up an overloaded king', () => {
+  const args = {
+    label: 'mistake', tacticalError: true, san: 'a4', color: 'white', uci: 'a2a4',
+    fenBefore: '5r2/p1r5/Qn1kb2p/3pb1pB/2p5/2P3PP/P2N2PK/4R3 w - - 0 28',
+    fenAfter: '5r2/p1r5/Qn1kb2p/3pb1pB/P1p5/2P3PP/3N2PK/4R3 b - - 0 28',
+    bestUci: 'a6a3', bestPv: ['a6a3', 'c7c5', 'e1e5', 'e6f5'],
+    replyUci: 'e5c3', replyPv: ['e5c3', 'e1e6', 'd6e6'],
+  };
+  assert.equal(explainMove(args),
+    'This gives away a free pawn. This misses an opportunity to exploit an overloaded defender.');
+
+  const played = {
+    ...args, label: 'best', san: 'Qa3+', uci: 'a6a3', replyUci: 'c7c5',
+    replyPv: ['c7c5', 'e1e5', 'd6e5', 'a3c5'],
+  };
+  assert.equal(explainMove(played), 'This will win material by overloading a defender.');
+  assert.doesNotMatch(explainMove({
+    ...played, fenBefore: args.fenBefore.replace('Qn1kb2p', 'Qn1kbp1p'),
+    replyPv: ['c7c5', 'e1e5', 'f6e5', 'a3c5'],
+  }), /overloading/);
+});
