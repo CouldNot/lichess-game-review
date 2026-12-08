@@ -2151,3 +2151,16 @@ test('opponent pawn promotion never claims mover loses a ghost queen', () => {
   });
   assert.doesNotMatch(msg, /loses a queen/i);
 });
+
+test('hardened puzzler rejects equal-trade and blocked-ray false discoveries (20. f4??)', () => {
+  const fBefore = 'r3r1k1/ppq2pp1/2p5/4b2p/P3p3/2P1B2P/1P1Q1PP1/R3R1K1 w - - 0 20';
+  const fAfter = 'r3r1k1/ppq2pp1/2p5/4b2p/P3pP2/2P1B2P/1P1Q2P1/R3R1K1 b - f3 0 20';
+  const msg = explainMove({
+    ply: 39, label: 'blunder', san: 'f4', uci: 'f2f4', color: 'white',
+    keyMoment: true, tacticalError: true,
+    fenBefore: fBefore, fenAfter: fAfter, bestUci: 'd2e2', bestScore: { cp: -50 }, bestPv: ['d2e2'],
+    playedScore: { cp: -520 }, replyUci: 'e4f3', replyScore: { cp: 520 },
+    replyPv: ['e4f3', 'g2f3', 'a8d8', 'd2c2', 'e5g3', 'e3f2', 'e8e1', 'a1e1'],
+  });
+  assert.doesNotMatch(msg, /discovered attack|win a rook/i);
+});

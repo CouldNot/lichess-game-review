@@ -1,8 +1,9 @@
 // PV-verified tactical motif classifier ported from ornicar/lichess-puzzler (tagger/cook.py & util.py),
-// enhanced with concrete piece-name extraction for natural coaching explanations.
+// hardened for full-game PVs with SEE winning-capture checks, clear-ray verification, and PV material-gain guards.
 // License: GPL-3.0-or-later (matching both ornicar/lichess-puzzler and this repository).
 // Controlled by PUZZLER_MODE ('primary' | 'fallback' | 'off') in extension/core/config.js.
 import { Chess } from '../../vendor/chess.js';
+import { exchangeGain } from '../exchange.js';
 import { NAMES, toMoveObj } from './board.js';
 
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9 };
@@ -120,6 +121,14 @@ function isInBadSpot(chess, sq) {
     && (isHanging(chess, piece, sq) || canBeTakenByLowerPiece(chess, piece, sq));
 }
 
+/** True iff `node`'s capture actually wins material by SEE (rejects equal trades like Rxe1+ Rxe1). */
+function isWinningCapture(node) {
+  if (!node?.move?.captured) return false;
+  const gained = VAL[node.move.captured] ?? 0;
+  const lostBack = exchangeGain(node.boardAfter, node.move.to);
+  return gained - lostBack > 0;
+}
+
 function isTrapped(chess, sq) {
   if (chess.inCheck()) return false;
   const piece = chess.get(sq);
@@ -162,6 +171,30 @@ function materialDiff(chess, side) {
   return diff;
 }
 
+/**
+ * Verify that `pov` actually gains settled material (>= minGain) or checkmates along the PV.
+ * Prevents full-game positional PVs (0 material gain) from triggering material-winning puzzle motifs.
+ */
+function pvWinsMaterialOrMate(nodes, pov, minGain = 2) {
+  if (nodes.length < 2) return false;
+  const startDiff = materialDiff(nodes[0].boardAfter, pov);
+  let lastSettled = startDiff;
+  for (let i = 1; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n.move.color === pov && n.boardAfter.isCheckmate()) return true;
+    const next = nodes[i + 1];
+    const pendingRecapture = Boolean(n.move.captured && next?.move?.captured && next.move.to === n.move.to);
+    if (!pendingRecapture) {
+      // Also check if the capturing piece is immediately hanging at the end of the PV
+      const diff = materialDiff(n.boardAfter, pov)
+        - (i === nodes.length - 1 && n.move.color === pov && n.move.captured
+          ? exchangeGain(n.boardAfter, n.move.to) : 0);
+      lastSettled = diff;
+    }
+  }
+  return lastSettled - startDiff >= minGain;
+}
+
 function formatPair(types) {
   const unique = [...types].sort((a, b) => KING_VAL[b] - KING_VAL[a]).slice(0, 2);
   if (unique.length < 2) return '';
@@ -201,7 +234,7 @@ function buildMainline(fenStart, ucis, maxPlies = 6) {
   return nodes;
 }
 
-// ---------- Ported cook.py Motif Detectors (with piece details) ----------
+// ---------- Hardened cook.py Motif Detectors (with piece details) ----------
 
 function detectBackRankMate(nodes, pov) {
   const last = nodes[nodes.length - 1];
@@ -247,7 +280,7 @@ function detectSmotheredMate(nodes, pov) {
 }
 
 function detectDiscoveredCheck(nodes) {
-  for (let i = 1; i < nodes.length; i += 2) {
+  for (let i = 1; i < Math.min(nodes.length, 4); i += 2) {
     const node = nodes[i];
     if (isCastling(node.move)) continue;
     const board = node.boardAfter;
@@ -263,31 +296,35 @@ function detectDiscoveredCheck(nodes) {
   return null;
 }
 
-function detectDiscoveredAttack(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+function detectDiscoveredAttack(nodes, pov) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
-    if (!node.move.captured) continue;
+    if (!isWinningCapture(node)) continue;
     const prevOp = nodes[i - 1];
     const prevPov = nodes[i - 2];
-    if (prevOp.move.to === node.move.to) return null;
+    if (prevOp.move.to === node.move.to) continue;
     const between = betweenSquares(node.move.from, node.move.to);
     if (
-      between.includes(prevPov.move.from)
-      && node.move.to !== prevPov.move.to
-      && node.move.from !== prevPov.move.to
-      && !isCastling(prevPov.move)
-    ) {
-      return { tag: 'discoveredAttack', target: NAMES[node.move.captured], targetType: node.move.captured };
-    }
+      !between.includes(prevPov.move.from)
+      || node.move.to === prevPov.move.to
+      || node.move.from === prevPov.move.to
+      || isCastling(prevPov.move)
+    ) continue;
+    // Hardening 1: slider must have ALREADY been on node.move.from before prevPov moved
+    const sliderBefore = prevPov.boardBefore.get(node.move.from);
+    if (!sliderBefore || sliderBefore.color !== pov || !RAY_TYPES.has(sliderBefore.type)) continue;
+    // Hardening 2: ray between slider and target must be COMPLETELY CLEAR right after prevPov vacates it
+    if (between.some((sq) => prevPov.boardAfter.get(sq) !== null)) continue;
+    return { tag: 'discoveredAttack', target: NAMES[node.move.captured], targetType: node.move.captured };
   }
   return null;
 }
 
 function detectSkewer(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
     const prev = nodes[i - 1];
-    if (!node.move.captured || node.move.captured === 'p' || !RAY_TYPES.has(node.move.piece) || node.boardAfter.isCheckmate()) continue;
+    if (!isWinningCapture(node) || node.move.captured === 'p' || !RAY_TYPES.has(node.move.piece) || node.boardAfter.isCheckmate()) continue;
     const between = betweenSquares(node.move.from, node.move.to);
     if (prev.move.to === node.move.to || !between.includes(prev.move.from)) continue;
     if (
@@ -306,10 +343,13 @@ function detectSkewer(nodes) {
 
 function detectFork(nodes, pov) {
   const opp = pov === 'w' ? 'b' : 'w';
-  for (let i = 1; i + 1 < nodes.length; i += 2) {
+  for (let i = 1; i + 1 < Math.min(nodes.length, 5); i += 2) {
     const node = nodes[i];
     const board = node.boardAfter;
     if (isInBadSpot(board, node.move.to)) continue;
+    // If the opponent immediately captures the forking piece for equal/less value, it's not a fork
+    const nextOp = nodes[i + 1];
+    if (nextOp?.move.to === node.move.to && (VAL[nextOp.move.piece] ?? 0) <= (VAL[node.move.piece] ?? 0)) continue;
     const targets = [];
     for (const { piece, sq } of attackedOpponentSquares(board, node.move.to, pov)) {
       if (piece.type === 'p') continue;
@@ -328,13 +368,14 @@ function detectFork(nodes, pov) {
 }
 
 function detectCapturingDefender(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
     const prevOp = nodes[i - 1];
     const prevPov = nodes[i - 2];
     const capture = prevOp.boardAfter.get(node.move.to);
     const qualifies = node.boardAfter.isCheckmate() || (
       capture
+      && isWinningCapture(node)
       && node.move.piece !== 'k'
       && VAL[capture.type] <= VAL[node.move.piece]
       && isHanging(prevOp.boardAfter, capture, node.move.to)
@@ -361,12 +402,13 @@ function detectCapturingDefender(nodes) {
 }
 
 function detectDeflection(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
     const prevOp = nodes[i - 1];
     const grandpa = nodes[i - 2];
     const captured = prevOp.boardAfter.get(node.move.to);
     if (!captured && !node.move.promotion) continue;
+    if (captured && !isWinningCapture(node)) continue;
     if (captured && KING_VAL[captured.type] > KING_VAL[node.move.piece]) continue;
     const sq = node.move.to;
     const prevCap = grandpa.boardBefore.get(grandpa.move.to);
@@ -393,26 +435,25 @@ function detectDeflection(nodes) {
 }
 
 function detectAttraction(nodes, pov) {
-  for (let i = 1; i + 2 < nodes.length; i += 2) {
-    const node = nodes[i];
-    const opReply = nodes[i + 1];
-    if (opReply.move.to !== node.move.to) continue;
-    if (!['k', 'q', 'r'].includes(opReply.move.piece)) continue;
-    const attractedSq = opReply.move.to;
-    const follow = nodes[i + 2];
-    if (!follow.boardAfter.attackers(attractedSq, pov).includes(follow.move.to)) continue;
-    if (opReply.move.piece === 'k') return { tag: 'attraction', piece: 'king' };
-    const n3 = nodes[i + 4];
-    if (n3 && n3.move.to === attractedSq) return { tag: 'attraction', piece: NAMES[opReply.move.piece] };
-  }
+  if (nodes.length < 4) return null;
+  const node = nodes[1];
+  const opReply = nodes[2];
+  if (opReply.move.to !== node.move.to) return null;
+  if (!['k', 'q', 'r'].includes(opReply.move.piece)) return null;
+  const attractedSq = opReply.move.to;
+  const follow = nodes[3];
+  if (!follow.boardAfter.attackers(attractedSq, pov).includes(follow.move.to)) return null;
+  if (opReply.move.piece === 'k') return { tag: 'attraction', piece: 'king' };
+  const n3 = nodes[5];
+  if (n3 && n3.move.to === attractedSq && isWinningCapture(n3)) return { tag: 'attraction', piece: NAMES[opReply.move.piece] };
   return null;
 }
 
 function detectIntermezzo(nodes, pov) {
   const opp = pov === 'w' ? 'b' : 'w';
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
-    if (!node.move.captured) continue;
+    if (!isWinningCapture(node)) continue;
     const capSq = node.move.to;
     const opNode = nodes[i - 1];
     const prevPov = nodes[i - 2];
@@ -429,13 +470,13 @@ function detectIntermezzo(nodes, pov) {
 }
 
 function detectInterference(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
     const prevOp = nodes[i - 1];
     const prevPov = nodes[i - 2];
     const sq = node.move.to;
     const cap = prevOp.boardAfter.get(sq);
-    if (!cap || sq === prevOp.move.to || !isHanging(prevOp.boardAfter, cap, sq)) continue;
+    if (!cap || !isWinningCapture(node) || sq === prevOp.move.to || !isHanging(prevOp.boardAfter, cap, sq)) continue;
     const initBoard = prevPov.boardBefore;
     const defenders = initBoard.attackers(sq, cap.color);
     const defenderSq = defenders[0];
@@ -448,9 +489,9 @@ function detectInterference(nodes) {
 }
 
 function detectXRay(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
-    if (!node.move.captured) continue;
+    if (!isWinningCapture(node)) continue;
     const prevOp = nodes[i - 1];
     const prevPov = nodes[i - 2];
     if (prevOp.move.to !== node.move.to || prevOp.move.piece === 'k') continue;
@@ -463,12 +504,12 @@ function detectXRay(nodes) {
 }
 
 function detectTrappedPiece(nodes) {
-  for (let i = 3; i < nodes.length; i += 2) {
+  for (let i = 3; i < Math.min(nodes.length, 6); i += 2) {
     const node = nodes[i];
     const prev = nodes[i - 1];
     let sq = node.move.to;
     const cap = prev.boardAfter.get(sq);
-    if (!cap || cap.type === 'p') continue;
+    if (!cap || cap.type === 'p' || !isWinningCapture(node)) continue;
     if (prev.move.to === sq) sq = prev.move.from;
     if (isTrapped(prev.boardBefore, sq)) return { tag: 'trappedPiece', piece: NAMES[cap.type] };
   }
@@ -481,8 +522,7 @@ function detectHangingPiece(nodes, pov) {
   const reply = nodes[1];
   const to = reply.move.to;
   const captured = trigger.boardAfter.get(to);
-  if (!captured || captured.type === 'p') return null;
-  if (trigger.boardAfter.inCheck() && captured.type === 'p') return null;
+  if (!captured || captured.type === 'p' || !isWinningCapture(reply)) return null;
   if (!isHanging(trigger.boardAfter, captured, to)) return null;
   // Exclude equal/higher recaptures on the same square
   const opCap = trigger.boardBefore.get(trigger.move.to);
@@ -502,7 +542,9 @@ function collectMotifs(nodes, pov, { includeHanging = false } = {}) {
   add(detectSmotheredMate(nodes, pov));
   const dc = detectDiscoveredCheck(nodes);
   if (dc) add(dc);
-  else add(detectDiscoveredAttack(nodes));
+  // Material-winning tactical motifs require the PV to actually gain material (>= 2) or deliver mate
+  if (!pvWinsMaterialOrMate(nodes, pov, 2)) return out;
+  if (!dc) add(detectDiscoveredAttack(nodes, pov));
   add(detectSkewer(nodes));
   add(detectFork(nodes, pov));
   add(detectDeflection(nodes));
@@ -620,7 +662,7 @@ export function cookWinningTags(fenBefore, pv) {
 }
 
 /**
- * Explain a punishment line using cook.py motifs with concrete piece names.
+ * Explain a punishment line using hardened cook.py motifs with concrete piece names.
  * Returns `{ tag, text }` or `null`.
  */
 export function explainPuzzlerAllows(fenBefore, playedUci, replyPv, { includeHanging = false } = {}) {
@@ -636,7 +678,7 @@ export function explainPuzzlerAllows(fenBefore, playedUci, replyPv, { includeHan
 }
 
 /**
- * Explain a missed winning line using cook.py motifs with concrete piece names.
+ * Explain a missed winning line using hardened cook.py motifs with concrete piece names.
  * Returns `{ tag, text }` or `null`.
  */
 export function explainPuzzlerMisses(fenBefore, bestPv) {
