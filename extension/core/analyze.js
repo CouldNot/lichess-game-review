@@ -4,7 +4,7 @@ import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments } from './keymoments.js';
-import { blocksAttackOn, explainMove } from './explain.js';
+import { blocksAttackOn, coordinatesBeforeEqualTrade, explainMove } from './explain.js';
 import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
 import { negate } from './winprob.js';
@@ -256,6 +256,7 @@ export function classificationInput(prepared, evals) {
       allowsMate: Boolean(after?.[0]?.score && 'mate' in after[0].score && after[0].score.mate > 0),
       allowsFork: isForkReply(p.fenAfter, after?.[0]?.uci ?? null),
       savesPawnByTrade: savesPawnByOfferingEqualTrade(p, before?.[0], before?.[1], after?.[0]?.uci),
+      coordinatesBeforeTrade: coordinatesBeforeEqualTrade(p.fenBefore, p.uci, before?.[0]?.pv),
       // material the mover ends up with vs. before the move, after the opponent's best reply line
       playedMaterial: after ? settledBalance(p.fenAfter, after[0].pv, me) - base
         : materialBalance(p.fenAfter, me) - base,

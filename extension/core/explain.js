@@ -1139,6 +1139,74 @@ function isPinnedToKing(board, targetSq, pinnerSq, color) {
   return rear?.piece.type === 'k' && rear.piece.color !== color;
 }
 
+/** Check whether aligning two sliders makes a capture more profitable. */
+function coordinatesSliders(fen, uci) {
+  if (!fen || !uci) return false;
+  try {
+    const chess = new Chess(fen);
+    const move = chess.move(toMoveObj(uci));
+    if (!RAYS[move.piece] || move.captured || chess.inCheck() || exchangeGain(chess, move.to) > 0) return false;
+
+    const board = chess.board();
+    const file = move.to.charCodeAt(0) - 97;
+    const rank = 8 - Number(move.to[1]);
+    const moved = { square: move.to, piece: chess.get(move.to) };
+    const ownTurn = chess.fen().split(' ');
+    ownTurn[1] = move.color;
+    ownTurn[3] = '-';
+    const after = ownTurn.join(' ');
+    for (const [df, dr] of RAYS[move.piece]) {
+      const ahead = firstPieceAlongRay(board, file, rank, df, dr);
+      if (!ahead) continue;
+      const movedFront = ahead.piece.color !== move.color;
+      const rear = movedFront ? firstPieceAlongRay(board, file, rank, -df, -dr) : moved;
+      const front = movedFront ? moved : ahead;
+      const other = movedFront ? rear : front;
+      if (other?.piece.color !== move.color
+        || !RAYS[other.piece.type]?.some(([f, r]) => f === df && r === dr)
+        || (move.piece === 'r' && other.piece.type === 'r')) continue;
+      const target = movedFront ? ahead : firstPieceAlongRay(board,
+        front.square.charCodeAt(0) - 97, 8 - Number(front.square[1]), df, dr);
+      if (!target || target.piece.color === move.color || target.piece.type === 'k') continue;
+
+      const capture = front.square + target.square;
+      const supported = moveOnBoard(after, capture);
+      if (!supported?.captured) continue;
+      const withSupport = new Chess(supported.after);
+      const cost = exchangeGain(withSupport, target.square);
+      if (cost >= VAL[supported.captured]) continue;
+
+      if (movedFront) {
+        withSupport.remove(rear.square);
+        if (exchangeGain(withSupport, target.square) > cost) return true;
+      } else {
+        const earlier = moveOnBoard(fen, capture);
+        if (earlier?.captured === supported.captured
+          && exchangeGain(new Chess(earlier.after), target.square) > cost) return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function stackingExplanation(color) {
+  return `By stacking pieces, ${color === 'w' ? 'White' : 'Black'} improves coordination.`;
+}
+
+function firstExchangesEqualMaterial(fen, line) {
+  if (!line?.[0] || !line[1]) return false;
+  const first = moveOnBoard(fen, line[0]);
+  if (!first?.captured || first.promotion) return false;
+  const recapture = moveOnBoard(first.after, line[1]);
+  return recapture?.to === first.to && !recapture.promotion && VAL[first.captured] === VAL[recapture.captured]
+    && exchangeGain(new Chess(recapture.after), first.to) === 0;
+}
+
+export function coordinatesBeforeEqualTrade(fen, uci, bestPv) {
+  return Boolean(uci && bestPv?.[2] === uci
+    && firstExchangesEqualMaterial(fen, bestPv) && coordinatesSliders(fen, uci));
+}
+
 /** Find a safe move that adds an attacker, preferring pressure on an already pinned target. */
 function detectAddedPressure(fenBefore, uci) {
   if (!fenBefore || !uci) return null;
@@ -2332,6 +2400,7 @@ function explainPositiveMove({ ply, uci, fenBefore, fenAfter, playedScore, me, p
     }
     const tempo = tempoAttack(fenBefore, uci, replyUci);
     if (tempo) return explainTempo(tempo);
+    if (coordinatesSliders(fenBefore, uci)) return stackingExplanation(me);
     if (prevLabel && ERRORS.has(prevLabel)) return 'This capitalizes on the mistake.';
     if (m.flags.includes('k') || m.flags.includes('q')) return 'This gets the king to safety.';
     const saved = detectSavesPiece(fenBefore, uci);
@@ -2561,6 +2630,7 @@ export function explainMove({
     if (block) return `This blocks an attack on a ${block.piece}.`;
     const followUp = explainGreatFallback({ fenBefore, uci, bestUci, bestPv, replyUci, replyPv, me, pressure });
     if (followUp) return followUp;
+    if (coordinatesSliders(fenBefore, uci)) return stackingExplanation(me);
     const tempo = tempoAttack(fenBefore, uci, replyUci);
     if (tempo) return explainTempo(tempo);
     if (prevLabel && ERRORS.has(prevLabel)) return 'This punishes the mistake.';

@@ -1194,3 +1194,44 @@ test('a missed move can threaten the same rook from a better square', () => {
   assert.equal(explainMove(move), 'This misses a better way to win a tempo by threatening a rook.');
   assert.doesNotMatch(explainMove({ ...move, bestPv: ['g7g6', 'h2h3'] }), /tempo/);
 });
+
+test('an equal pawn swap does not obscure a bishop and queen coordinating', async () => {
+  const move = {
+    label: 'inaccuracy', color: 'black', ply: 24, san: 'Qb6', uci: 'd8b6',
+    fenBefore: 'r2qk1nr/pp1n1pp1/4p2p/2bpP1P1/5B1P/3Q1N2/PPP2P2/RN2K2R b KQkq - 2 12',
+    fenAfter: 'r3k1nr/pp1n1pp1/1q2p2p/2bpP1P1/5B1P/3Q1N2/PPP2P2/RN2K2R w KQkq - 3 13',
+    bestUci: 'h6g5', bestPv: ['h6g5', 'f4g5', 'd8b6', 'b1c3', 'c5f2', 'e1d1'],
+    bestScore: { cp: 265 }, playedScore: { cp: 186 }, replyUci: 'e1g1',
+  };
+  const { buildReview } = await import('../extension/core/analyze.js');
+  const { arrowForPly } = await import('../extension/core/keymoments.js');
+  const evals = new Map([
+    [move.fenBefore, [{ uci: move.bestUci, score: move.bestScore, pv: move.bestPv }]],
+    [move.fenAfter, [{ uci: move.replyUci, score: { cp: -186 }, pv: ['e1g1'] }]],
+  ]);
+  const [review] = buildReview([{ ...move, legalMoves: 20, book: false, captured: false, to: 'b6' }], evals);
+  assert.equal(review.label, 'good');
+  assert.equal(review.explanation, 'By stacking pieces, Black improves coordination.');
+  assert.equal(arrowForPly(review), null);
+  assert.equal(explainMove({ ...move, label: 'excellent' }), 'By stacking pieces, Black improves coordination.');
+
+  assert.doesNotMatch(explainMove({
+    ...move, label: 'good',
+    fenBefore: move.fenBefore.replace('pp1n1pp1/4p2p/2bpP1P1', 'pp1nbpp1/4p2p/3pP1P1'),
+    fenAfter: move.fenAfter.replace('pp1n1pp1/1q2p2p/2bpP1P1', 'pp1nbpp1/1q2p2p/3pP1P1'),
+  }), /stacking/);
+});
+
+test('the front slider can improve coordination by moving onto the supported diagonal', () => {
+  const move = {
+    label: 'best', color: 'white', ply: 71, san: 'Be5', uci: 'g3e5',
+    fenBefore: '6k1/p2b1pp1/3P3p/r7/n2QP3/5NBP/p1q2PPK/R7 w - - 3 36',
+    fenAfter: '6k1/p2b1pp1/3P3p/r3B3/n2QP3/5N1P/p1q2PPK/R7 b - - 4 36',
+  };
+  assert.equal(explainMove(move), 'By stacking pieces, White improves coordination.');
+  assert.doesNotMatch(explainMove({
+    ...move,
+    fenBefore: move.fenBefore.replace('n2QP3/5NBP', 'n3P3/4QNBP'),
+    fenAfter: move.fenAfter.replace('n2QP3/5N1P', 'n3P3/4QN1P'),
+  }), /stacking/);
+});

@@ -62,6 +62,11 @@ export function classifyPlies(plies, P = CLASSIFY) {
       : loss <= EP.mistake ? 'mistake'
       : 'blunder';
 
+    // A sound coordination move can reach the same setup before a neutral trade.
+    if (label === 'inaccuracy' && p.coordinatesBeforeTrade && bucket(epPlayed) === 2 && (p.playedMaterial ?? 0) >= 0) {
+      return out.push({ label: 'good', loss, gap });
+    }
+
     // A concrete mate in one remains significant when expected points are already saturated.
     if (!isTop && p.played?.mate === -1 && !(p.best.score?.mate < 0) && !ERRORS.has(label)
       && p.reply && ladderMateInLine(p.fenAfter, [p.reply])) {
