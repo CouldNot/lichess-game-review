@@ -707,9 +707,10 @@
       badgeEl.style.left = `${(col + 1) * 12.5}%`;
       badgeEl.style.top = `${row * 12.5}%`;
 
+      const hint = hintMoveForPly(p);
       let arrow = arrowForPly(p, myColor);
-      if (bestArrowOverride === true && p.best && p.best !== p.uci) {
-        arrow = { from: p.best.slice(0, 2), to: p.best.slice(2, 4), color: 'green' };
+      if (bestArrowOverride === true && hint) {
+        arrow = { from: hint.uci.slice(0, 2), to: hint.uci.slice(2, 4), color: 'green' };
       } else if (bestArrowOverride === false && arrow?.color === 'green') {
         arrow = null;
       }
@@ -798,16 +799,25 @@
         if (token === typeToken && activeInstance) {
           const nextArrow = arrowForPly(p, myColor);
           if (nextArrow?.color !== prevArrow?.color || nextArrow?.from !== prevArrow?.from || nextArrow?.to !== prevArrow?.to) {
-            renderBoardOverlay();
+            syncBoardOverlay();
           }
           streamCoachText(coachNote, text, plyIdx, token);
         }
       });
     }
 
+    function hintMoveForPly(p) {
+      if (!p) return null;
+      const isError = p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder';
+      if (isError && p.best && p.best !== p.uci) return { uci: p.best, tip: 'best move' };
+      if (inVariation && p.reply) return { uci: p.reply, tip: 'best continuation' };
+      return null;
+    }
+
     function renderState() {
       const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
-      document.documentElement.classList.toggle('lgr-in-variation', inVariation && !p);
+      // Keep Lichess's default Stockfish arrow suppressed while a variation is evaluating or classified
+      document.documentElement.classList.toggle('lgr-in-variation', inVariation && !p && !activeVarKey);
       const coachIcon = $('.coach-icon');
       const coachMove = $('.coach-move');
       const evalPill = $('.eval-pill');
@@ -857,8 +867,8 @@
 
       const controlsEl = $('.review-view .controls');
       const hintBtn = $('.review-view .hint-btn');
-      const isError = Boolean(p && (p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder'));
-      const hasBest = Boolean(isError && p.best && p.best !== p.uci);
+      const hint = hintMoveForPly(p);
+      const hasBest = Boolean(hint);
       const defaultArrow = p ? arrowForPly(p, myColor) : null;
       const showingBest = hasBest && (bestArrowOverride === true || (bestArrowOverride === null && defaultArrow?.color === 'green'));
       hintBtn.hidden = !hasBest;
@@ -866,7 +876,7 @@
       hintBtn.disabled = isAnimating || !hasBest;
       hintBtn.classList.toggle('active', showingBest);
       hintBtn.setAttribute('aria-pressed', String(showingBest));
-      hintBtn.dataset.tip = showingBest ? 'Hide best move (H)' : 'Show best move (H)';
+      hintBtn.dataset.tip = showingBest ? `Hide ${hint.tip} (H)` : `Show ${hint ? hint.tip : 'best move'} (H)`;
 
       decorateLichessMoves();
       syncBoardOverlay();
@@ -959,8 +969,8 @@
     function toggleBestArrow() {
       if (isAnimating) return;
       const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
-      const isError = Boolean(p && (p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder'));
-      if (!isError || !p.best || p.best === p.uci) return;
+      const hint = hintMoveForPly(p);
+      if (!hint) return;
       const defaultIsGreen = arrowForPly(p, myColor)?.color === 'green';
       const currentlyShowingBest = bestArrowOverride === true || (bestArrowOverride === null && defaultIsGreen);
       bestArrowOverride = currentlyShowingBest ? (defaultIsGreen ? false : null) : true;
