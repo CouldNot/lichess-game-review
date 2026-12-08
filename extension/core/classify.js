@@ -41,7 +41,7 @@ export function discoveredQueenMistake(p, label) {
 }
 
 function freePieceMistake(p, label) {
-  if (label !== 'inaccuracy' || !(p.deepMaterial <= -3)) return false;
+  if (!['excellent', 'good', 'inaccuracy'].includes(label) || !(p.deepMaterial <= -3)) return false;
   const drops = (p.played?.mate < 0 && !(p.best?.score?.mate < 0))
     || (Number.isFinite(p.best?.score?.cp) && Number.isFinite(p.played?.cp) && p.played.cp <= p.best.score.cp - 150);
   if (!drops) return false;
