@@ -111,3 +111,16 @@ export const polishRegressions = {
     replyUci: 'a6b5', replyPv: ['a6b5', 'a2a3', 'b4d5', 'g7g3', 'c8e6', 'g3f3'],
   },
 };
+
+export const attributionRegressions = {
+  'BJAZEaut-bishop-development': {
+    label: 'good', ply: 22, san: 'Be6', uci: 'c8e6',
+    fenBefore: 'r1b2rk1/ppp2ppp/3p1n2/8/4P2q/2N1QP2/PPP2P1P/2KR1BR1 b - - 1 11',
+    replyPv: ['f3f4', 'f6g4', 'e3d4', 'h4f6', 'd4b4', 'f6f4'],
+  },
+  'BJAZEaut-pawn-attack': {
+    label: 'excellent', ply: 42, san: 'b4', uci: 'b5b4',
+    fenBefore: 'r3r1k1/p1p2ppp/3pb3/Qp2n3/4P3/2N1q3/PPP1B3/1K1R3R b - - 1 21',
+    replyPv: ['a5b4', 'a8b8', 'b4a3', 'h7h6', 'd1g1', 'e6c4', 'e2d1', 'b8b6'],
+  },
+};

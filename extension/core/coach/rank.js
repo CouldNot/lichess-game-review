@@ -1,4 +1,4 @@
-import { branchPreference, ERROR_LABELS } from './contrast.js';
+import { branchPreference, ERROR_LABELS, IMMEDIATE_MOVE_LABELS } from './contrast.js';
 
 const RELEVANCE = {
   simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
@@ -14,6 +14,7 @@ const RELEVANCE = {
   castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76, breaches_king_shelter: 116,
   clean_recapture: 56, equal_trade: 45, changes_capturer: 58, exchange_pawn: 84,
   saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, adds_attacker: 72, challenges_piece: 51, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
+  pawn_offer_with_attack: 66,
   creates_passer: 65, advances_passer: 51, blockades_passer: 62,
   rook_seventh: 56, rook_file: 51, knight_outpost: 56, activates_king: 53,
   develops_piece: 58, center_control: 46, pawn_break: 60, pawn_chain: 38,
@@ -37,6 +38,11 @@ function magnitude(fact) {
     return Math.abs(fact.materialDelta);
   }
   return Math.max(0, Math.min(fact.materialDelta, fact.meta.capture?.netGain ?? fact.materialDelta));
+}
+
+function quietFollowUp(fact) {
+  return fact.branch === 'played' && fact.plyDepth >= 2 && fact.id !== 'exchange_pawn'
+    && fact.domain !== 'mate' && magnitude(fact) < 3;
 }
 
 function decisiveEvents(facts) {
@@ -124,8 +130,17 @@ function complements(a, b) {
 export function rankFacts(facts, args) {
   const preference = branchPreference(args);
   const events = decisiveEvents(facts);
-  const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference, events, facts) }))
-    .sort((a, b) => b.score - a.score || a.plyDepth - b.plyDepth);
+  const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference, events, facts) }));
+  if (IMMEDIATE_MOVE_LABELS.has(args.label)) {
+    const bestImmediate = Math.max(-Infinity, ...candidates.filter((fact) => fact.branch === 'played' && fact.plyDepth === 0)
+      .map((fact) => fact.score));
+    for (const fact of candidates.filter(quietFollowUp)) {
+      // A verified follow-up can support the explanation, but the played move leads.
+      const followUpScore = Math.round(fact.score * 0.35 ** (fact.plyDepth / 2));
+      fact.score = bestImmediate === -Infinity ? followUpScore : Math.min(followUpScore, bestImmediate - 1);
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score || a.plyDepth - b.plyDepth);
   // If the move ignores a major immediate threat and passes up an even bigger capture, lead with the cause.
   const highest = candidates[0];
   const ignored = highest?.branch === 'misses' && candidates.find((candidate) =>

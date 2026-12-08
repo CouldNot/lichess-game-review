@@ -293,6 +293,37 @@ function moveVictim(move) {
   return move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
 }
 
+function fenForSide(board, color) {
+  if (board.turn() === color) return board.fen();
+  const fen = board.fen().split(' ');
+  fen[1] = color;
+  fen[3] = '-';
+  return fen.join(' ');
+}
+
+function hasRootCause(line, fact) {
+  const { id, plyDepth: ply, meta: { rootCause: cause, setupPly } } = fact;
+  const [root] = line;
+  const node = line[ply];
+  const { color } = root.move;
+  if (cause === 'promotion') {
+    const position = new Chess(fenForSide(root.after, color));
+    return id === 'promotion_stoppage' && setupPly === 0 && ply === 2 && !root.after.inCheck()
+      && position.moves({ square: node.move.from, verbose: true }).some((move) => move.promotion && !move.captured
+        && PIECE_VAL[move.promotion] > exchangeGain(new Chess(move.after), move.to));
+  }
+  if (cause === 'forcing') {
+    return Boolean(root.move.captured || root.after.inCheck()) && line.slice(1, ply).every((step, i) =>
+      step.before.inCheck() || (step.move.color === color && step.after.inCheck())
+      || moveVictim(step.move) === line[i].move.to)
+      && (node.move.captured || node.after.inCheck() || node.before.inCheck());
+  }
+  if (cause !== 'movement' || ply !== 2 || root.before.inCheck() || root.after.inCheck()) return false;
+  const from = node.move.from === root.move.to ? root.move.from : node.move.from;
+  return Boolean(applyUci(fenForSide(root.after, color), node.uci))
+    && !applyUci(root.before.fen(), from + node.uci.slice(2));
+}
+
 function stableSquare(board, square, color, reply) {
   const piece = board.get(square);
   return piece?.color === color && moveVictim(reply) !== square
@@ -322,6 +353,22 @@ function auditCoachFacts(args, debug, push) {
     reply: auditLine(args.fenAfter, reply),
   };
   const selected = [debug.primary, debug.secondary].filter(Boolean);
+  const positive = ['good', 'excellent', 'best'].includes(args.label);
+  if (/\bby\b[^.]{1,35}\bby\b/i.test(debug.text)) {
+    push('REPEATED_BY_PHRASE', 'a clause repeats “by” before the sentence ends');
+  }
+  const root = lines.played[0];
+  const primary = debug.primary;
+  const immediate = debug.candidates.some((fact) => fact.branch === 'played' && fact.plyDepth === 0);
+  if (positive && root && immediate && primary?.branch === 'played' && primary.plyDepth >= 2) {
+    const attack = debug.text.split('.')[0].match(new RegExp(`\\battack(?:s|ing)? the (?:opposing )?${PIECE_RE}\\b`, 'i'));
+    if (attack && !directTargetsFrom(root.after, root.move.to, root.move.color)
+      .some((target) => target.type === NAME_PIECE[attack[1].toLowerCase()])) {
+      push('FUTURE_MOVE_ATTACK', 'a later attack leads despite a valid explanation of the played move');
+    } else if (primary.domain === 'positional') {
+      push('FUTURE_POSITIONAL_LEAD', 'a later positional fact leads despite a valid explanation of the played move');
+    }
+  }
   const duplicateAttack = new RegExp(`\\buses the ${PIECE_RE} to attack the \\1\\b`, 'i');
   if (duplicateAttack.test(debug.text)) push('DUPLICATE_ATTACK_PIECE', 'the same mover and target are repeated');
   const exactRatio = new RegExp(`\\b${PIECE_RE}s? for (?:a|an|two|three) ${PIECE_RE}s?\\b`, 'i');
@@ -369,6 +416,10 @@ function auditCoachFacts(args, debug, push) {
     if (meta.actor !== actor && id !== 'prevents_mate') fail('witness belongs to the other side');
     if (branch === 'misses' && meta.line !== 'best' || branch === 'allows' && actor === lines.played[0]?.move.color) {
       fail('fact assigned to the wrong branch');
+    }
+    if (positive && branch === 'played' && plyDepth >= 2 && !meta.afterExchange
+      && (!hasRootCause(line, fact) || domain === 'positional' && meta.rootCause !== 'movement')) {
+      fail('the continuation has no causal witness from the played move');
     }
     const payoff = line[meta.capturePly];
     const square = payoff?.move.isEnPassant() ? payoff.move.to[0] + payoff.move.from[1] : payoff?.move.to;
@@ -509,6 +560,17 @@ function auditCoachFacts(args, debug, push) {
       if (!target || target.color === color || PIECE_NAME[target.type] !== meta.target || id !== expected
         || previous.includes(from) || !current.includes(to) || previous.length !== meta.beforeCount
         || current.length !== meta.count || defended !== meta.defended) fail('attack relationship has no board witness');
+    }
+    if (id === 'pawn_offer_with_attack') {
+      const { from, to, color, piece } = node.move;
+      const target = node.after.get(meta.targetId);
+      if (piece !== 'p' || node.move.captured || node.move.promotion || moveVictim(reply?.move) !== to
+        || target?.color === color || !target || PIECE_NAME[target.type] !== meta.target
+        || !node.after.attackers(meta.targetId, color).includes(to) || node.before.attackers(meta.targetId, color).includes(from)
+        || exchangeGain(node.after, to) < 1 || exchangeGain(reply.after, reply.move.to) > 0
+        || exchangeGain(new Chess(fenForSide(node.after, color)), meta.targetId) <= exchangeGain(node.before, meta.targetId)) {
+        fail('the pawn offer does not create a new profitable attack and get accepted on the reply');
+      }
     }
     if (id === 'castles' && meta.rookReady && !stableSquare(node.after, meta.rookSquare, node.move.color, reply?.move)) {
       fail('the castling rook does not survive the immediate reply');

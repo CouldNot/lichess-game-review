@@ -9,6 +9,7 @@ const GAINS = new Set([
 ]);
 const SHIELD = new Set(['shatters_king_shield', 'weakens_king_shield']);
 export const ERROR_LABELS = new Set(['blunder', 'mistake', 'miss', 'inaccuracy']);
+export const IMMEDIATE_MOVE_LABELS = new Set(['good', 'excellent', 'best']);
 
 function shared(fact, alternative) {
   if (fact.id === 'material_gain' && Math.abs(fact.materialDelta - alternative.materialDelta) <= 1

@@ -6,7 +6,8 @@ import { extractFacts, settledMaterial, survivesImmediateReply, traceLine } from
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
 import { rankFacts } from '../extension/core/coach/rank.js';
 import { renderCoach } from '../extension/core/coach/render.js';
-import { coachRegressions, refinementRegressions, nuanceRegressions, polishRegressions } from './fixtures/coach-regressions.mjs';
+import { coachRegressions, refinementRegressions, nuanceRegressions, polishRegressions,
+  attributionRegressions } from './fixtures/coach-regressions.mjs';
 
 test('Qd7 ignores the threatened bishop and misses the free queen', () => {
   const text = explainMove(coachRegressions.q4m0Mof9);
@@ -396,4 +397,53 @@ test('a net pawn gain after an equal exchange is named as a gain', () => {
 test('an immediate recapture still invalidates a temporary doubled pawn', () => {
   const { facts } = extractFacts(polishRegressions['187969039324-ephemeral-doubled-pawns']);
   assert.ok(!facts.some((fact) => fact.id === 'doubled_pawns' && fact.branch === 'played'));
+});
+
+test('Be6 gets credit for the bishop move ahead of the knight attack in the PV', () => {
+  const args = attributionRegressions['BJAZEaut-bishop-development'];
+  const { text, primary, candidates } = explainMoveDebug(args);
+  assert.equal(primary.plyDepth, 0);
+  assert.match(text, /bishop.*center|develops the bishop/);
+  assert.doesNotMatch(text, /queen/);
+  assert.ok(!candidates.some((fact) => fact.branch === 'played' && fact.plyDepth >= 2));
+});
+
+test('b4 explains the pawn attack on the knight even when the queen takes the pawn', () => {
+  const args = attributionRegressions['BJAZEaut-pawn-attack'];
+  const { text, primary, candidates } = explainMoveDebug(args);
+  assert.equal(primary.plyDepth, 0);
+  assert.match(text, /attacks the knight/);
+  assert.doesNotMatch(text, /attack(?:s|ing) the queen/);
+  assert.ok(!candidates.some((fact) => fact.id === 'gains_tempo' && fact.plyDepth >= 2));
+});
+
+test('clearing the way for castling enables a follow-up, with the immediate move ranked first', () => {
+  const { primary, candidates } = explainMoveDebug({
+    label: 'best', fenBefore: '4k3/7p/8/8/8/8/8/4KB1R w K - 0 1', uci: 'f1c4',
+    replyPv: ['h7h6', 'e1g1', 'h6h5'],
+  });
+  const castle = candidates.find((fact) => fact.id === 'castles');
+  assert.equal(castle.plyDepth, 2);
+  assert.equal(castle.meta.rootCause, 'movement');
+  assert.equal(primary.id, 'develops_piece');
+  assert.ok(primary.score > castle.score);
+});
+
+test('an independent fork four plies later does not get credit for a quiet move', () => {
+  const args = {
+    ply: 21, fenBefore: 'r3k3/7p/8/1N6/8/8/3P2P1/6K1 w - - 0 11', uci: 'd2d4',
+    replyPv: ['h7h6', 'g2g3', 'h6h5', 'b5c7', 'e8d7', 'c7a8', 'd7c6'],
+  };
+  for (const label of ['good', 'excellent', 'best']) {
+    const { primary, candidates } = explainMoveDebug({ ...args, label });
+    assert.equal(primary.plyDepth, 0);
+    assert.ok(!candidates.some((fact) => fact.id === 'fork'));
+  }
+});
+
+test('tempo follow-up copy names the piece that acts later', () => {
+  const primary = { id: 'gains_tempo', domain: 'positional', branch: 'played', plyDepth: 2,
+    meta: { piece: 'knight', target: 'queen', effect: 'tempo_attack' } };
+  assert.equal(renderCoach({ primary }, {}), 'The knight can then attack the queen with tempo.');
+  assert.match(renderCoach({ primary: { ...primary, branch: 'allows' } }, {}), /opponent’s knight can then attack/);
 });

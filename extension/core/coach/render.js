@@ -159,7 +159,6 @@ const FOLLOW_UP = {
   advance_passer: () => 'advancing the passed pawn',
   rook_open_file: () => 'putting a rook on an open file',
   develop_to_center: ({ piece }) => `developing the ${piece} toward the center`,
-  tempo_attack: ({ target }) => `gaining time by attacking the ${target}`,
 };
 
 function describe(fact) {
@@ -170,12 +169,18 @@ function describe(fact) {
     if (branch === 'allows') return 'This leaves the opponent with a passed pawn after the trades';
     return action(branch, 'create a passed pawn after the trades', 'leaves you with a passed pawn after the trades');
   }
+  if (meta.effect === 'tempo_attack') {
+    const subject = branch === 'allows' ? 'The opponent’s' : branch === 'misses' ? 'In the better line, the' : 'The';
+    return `${subject} ${piece} can then attack the ${target} with tempo`;
+  }
   if (meta.effect) {
     const subject = { allows: 'The opponent can follow up', misses: 'The better line follows up', played: 'The line continues' };
     return `${subject[branch]} by ${FOLLOW_UP[meta.effect](meta)}`;
   }
   if (POSITIONAL[id]) return action(branch, ...POSITIONAL[id](meta));
   switch (id) {
+    case 'pawn_offer_with_attack': return action(branch,
+      `attack the ${target} by offering a pawn`, `attacks the ${target} and offers the pawn`);
     case 'prevents_material_loss': {
       if (meta.action === 'saves_piece') return `This moves the threatened ${target} to safety`;
       if (meta.action === 'blocks_attack') return `This cuts off the attack on the ${target}`;

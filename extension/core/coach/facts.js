@@ -7,6 +7,7 @@ import {
 } from '../explain/positional.js';
 import { isKnightOutpost, firstPieceAlongRay } from '../explain/tactics.js';
 import { inspectCoachMotifs } from '../explain/puzzler.js';
+import { IMMEDIATE_MOVE_LABELS } from './contrast.js';
 
 const VALUES = MATERIAL.values;
 const MAX_PLIES = 10;
@@ -156,8 +157,29 @@ function createFact(id, domain, branch, pieces, squares, materialDelta, plyDepth
   return { id, domain, branch, pieces, squares: [...new Set(squares.filter(Boolean))], materialDelta, plyDepth, confidence, meta };
 }
 
-function collector(facts, line, branch, nodes) {
+function rootMoveCause(nodes, node) {
+  const root = nodes[0];
+  if (node.ply === 2 && !root.before.inCheck() && !root.after.inCheck()) {
+    const previous = node.mover === root.mover ? root.move.from + node.uci.slice(2) : node.uci;
+    const afterRoot = asTurn(root.after, root.move.color);
+    if (legalMove(afterRoot, node.uci) && !legalMove(new Chess(root.before.fen()), previous)) return 'movement';
+  }
+  if ((root.victim || root.after.inCheck()) && nodes.slice(1, node.ply).every((step, i) =>
+    step.before.inCheck() || (step.move.color === root.move.color && step.after.inCheck())
+    || (step.victim && step.victimId === nodes[i].mover))
+    && (node.victim || node.after.inCheck() || node.before.inCheck())) return 'forcing';
+  return null;
+}
+
+function collector(facts, line, branch, nodes, prioritizeRoot = false) {
+  const causes = prioritizeRoot ? new Map() : null;
   return (id, domain, node, pieces, squares, meta = {}, gain = 0, confidence = 1) => {
+    if (causes && node.ply >= 2 && !meta.afterExchange) {
+      if (!causes.has(node.ply)) causes.set(node.ply, rootMoveCause(nodes, node));
+      const rootCause = id === 'promotion_stoppage' && meta.setupPly === 0 ? 'promotion' : causes.get(node.ply);
+      if (!rootCause || (domain === 'positional' && rootCause !== 'movement')) return;
+      meta = { ...meta, rootCause };
+    }
     if (domain === 'positional' && id !== 'only_legal_move') {
       meta = positionalWitness(id, nodes, node, meta);
       if (!meta) return;
@@ -817,7 +839,17 @@ function positionalFacts(nodes, ply, add) {
     }
   }
   for (const p of oldTargets.values()) {
-    if (!safe || p.type === 'p' || p.type === 'k' || p.square === node.victim) continue;
+    if (p.type === 'p' || p.type === 'k' || p.square === node.victim) continue;
+    if (!safe) {
+      // A pawn can create an immediate threat even when the reply accepts the offer.
+      if (piece === 'p' && !move.captured && !move.promotion && reply?.victimId === mover
+        && after.attackers(p.square, color).includes(to) && !before.attackers(p.square, color).includes(from)
+        && exchangeAfter(reply) === 0 && canCapture(after, p.square) > canCapture(before, p.square)) {
+        add('pawn_offer_with_attack', 'tactic', node, ['pawn', NAMES[p.type]], [from, to, p.square],
+          { target: NAMES[p.type], targetId: p.square });
+      }
+      continue;
+    }
     const attack = attackRelationship(node, p);
     if (attack) {
       const kicks = piece === 'p' && reply?.mover === p.square && !reply.move.captured;
@@ -1030,7 +1062,7 @@ export function extractFacts(args) {
   const best = comparable ? traceLine(fenBefore, bestLine) : [];
   lines.best = best;
   if (played.length) {
-    const own = collector(facts, 'played', 'played', played);
+    const own = collector(facts, 'played', 'played', played, IMMEDIATE_MOVE_LABELS.has(label));
     const allowed = collector(facts, 'played', 'allows', played);
     if (label === 'book') {
       positionalFacts(played, ply, own);
