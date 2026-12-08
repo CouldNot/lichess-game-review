@@ -1,7 +1,7 @@
 import { Chess } from '../vendor/chess.js';
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
-import { exposesPieceToWinningSkewer, exposesQueenToDiscoveredAttack, exposesQueenToFreeCapture } from './explain.js';
+import { detectFork, exposesPieceToWinningSkewer, exposesQueenToDiscoveredAttack, exposesQueenToFreeCapture } from './explain.js';
 import { ladderMateInLine } from './ladder.js';
 import { queenLossAfterEvasion } from './evasion.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
@@ -175,11 +175,16 @@ export function classifyPlies(plies, P = CLASSIFY) {
       return out.push({ label: 'mistake', loss, gap, exposesSkewer: true });
     }
 
-    // Blunder must be concrete: it loses material or allows a forced mate (chess.com's rule).
+    // Blunder must be concrete: immediate material loss, a 2-move piece loss (deepMaterial <= -3), forced mate, or a safe fork/skewer.
     const playedMaterial = p.playedMaterial ?? 0;
+    const deepMaterial = p.deepMaterial ?? 0;
     const allowsMate = !isTop && 'mate' in p.played && p.played.mate < 0;
-    const losesMaterial = playedMaterial <= -P.blunderLoss;
-    const concrete = allowsMate || losesMaterial;
+    const allowsTactic = Boolean(p.reply && detectFork(p.fenAfter, p.reply)) || exposesPieceToWinningSkewer({
+      fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci,
+      bestUci: p.best?.uci, bestPv: p.best?.pv, replyUci: p.reply, replyPv: p.replyPv,
+    });
+    const losesMaterial = playedMaterial <= -P.blunderLoss || deepMaterial <= -3;
+    const concrete = allowsMate || losesMaterial || allowsTactic;
 
     if (p.verifiedMissedMate && !allowsMate && !(label === 'blunder' && concrete)) {
       return out.push({ label: 'miss', loss, gap });

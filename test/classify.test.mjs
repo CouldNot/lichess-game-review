@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyPlies as classifyWith } from '../extension/core/classify.js';
+import { labelPlies } from '../extension/core/analyze.js';
 import { CLASSIFY } from '../extension/core/config.js';
 import { expectedPoints } from '../extension/core/winprob.js';
 import { popupCounters, countLabels } from '../extension/core/counters.js';
@@ -67,4 +68,26 @@ test('popup shows first three non-zero positive categories', () => {
     { label: 'great', count: 1 }, { label: 'best', count: 2 }, { label: 'excellent', count: 1 },
   ]);
   assert.deepEqual(popupCounters(countLabels(['blunder'])), []);
+});
+
+test('2-move rook skewer after opponent error stays Blunder (not Miss) and explains skewer', () => {
+  const fenBefore = '2k4r/pRp2pp1/3r1p2/8/2P5/4n3/P3P1BP/1R5K b - - 0 27';
+  const fenAfter = '2k4r/pRp2pp1/3r1p2/8/2P5/8/P3n1BP/1R5K w - - 0 28';
+  const res = labelPlies([
+    {
+      ply: 53, color: 'white', san: 'Rgb1', uci: 'g1b1', to: 'b1', captured: false, legalMoves: 20, book: false,
+      best: { uci: 'b7b8', score: { cp: 490 }, pv: ['b7b8'] },
+      played: { cp: 0 }, playedMaterial: 0, deepMaterial: 0,
+    },
+    {
+      ply: 54, color: 'black', san: 'Nxe2', uci: 'e3e2', to: 'e2', captured: true, legalMoves: 20, book: false,
+      fenBefore, fenAfter,
+      best: { uci: 'd6b6', score: { cp: 0 }, pv: ['d6b6'] },
+      played: { cp: -780 }, playedMaterial: 0, deepMaterial: -4,
+      reply: 'b7b8', replyScore: { cp: 780 }, replyPv: ['b7b8', 'c8d7', 'b8h8'],
+    },
+  ]);
+  assert.equal(res[1].label, 'blunder');
+  assert.equal(res[1].tacticalError, true);
+  assert.match(res[1].explanation, /skewer/i);
 });
