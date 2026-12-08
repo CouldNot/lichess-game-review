@@ -1582,3 +1582,54 @@ test('moving a queen can leave the knight it defended free for the taking', () =
     bestUci: 'd3e5', replyUci: 'e2d3',
   }), 'This removes protection from the knight, allowing White a free capture.');
 });
+
+test('a pawn-shield warning can accompany an active alternative', () => {
+  const args = {
+    label: 'inaccuracy', color: 'black', ply: 34, san: 'f5', uci: 'f7f5',
+    fenBefore: 'r4rk1/bppnqp2/p2p3p/3Pp1pn/PP1P4/1QP2NB1/3N1PPP/R3R1K1 b - - 0 17',
+    fenAfter: 'r4rk1/bppnq3/p2p3p/3Ppppn/PP1P4/1QP2NB1/3N1PPP/R3R1K1 w - - 0 18',
+    bestUci: 'g5g4', bestPv: ['g5g4', 'f3h4'],
+    bestScore: { cp: 27 }, playedScore: { cp: -49 },
+    replyUci: 'd4e5', replyPv: ['d4e5', 'f5f4'],
+  };
+  const shield = 'Advancing the pawns in front of the king can compromise the king’s safety.';
+  assert.equal(explainMove(args), shield + ' The best option was to attack the knight with a pawn.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('r4rk1', 'r4r1k'),
+    fenAfter: args.fenAfter.replace('r4rk1', 'r4r1k'),
+  }), /compromise the king/);
+  assert.doesNotMatch(explainMove({
+    ...args, san: 'g4', uci: 'g5g4', label: 'best', bestUci: 'g5g4', replyUci: 'f3h4',
+  }), /compromise the king/);
+});
+
+test('one-step king luft can weaken the shield when the attacking queen contests the pawn', () => {
+  const args = {
+    label: 'blunder', tacticalError: true, color: 'black', ply: 44, san: 'g6', uci: 'g7g6',
+    fenBefore: 'r2r2k1/5ppp/1qP5/pB1bpQ2/Pp5b/4N3/1P3PPP/R2R2K1 b - - 3 22',
+    fenAfter: 'r2r2k1/5p1p/1qP3p1/pB1bpQ2/Pp5b/4N3/1P3PPP/R2R2K1 w - - 0 23',
+    bestUci: 'd5c6', bestPv: ['d5c6', 'e3c4'],
+    bestScore: { cp: 33 }, playedScore: { cp: -308 },
+    replyUci: 'f5h3', replyPv: ['f5h3', 'h4f2', 'g1f2', 'd5c6', 'b5c6', 'b6c6'],
+  };
+  assert.equal(explainMove(args),
+    'Advancing the pawns in front of the king can compromise the king’s safety. The best option was to add an attacker against a bishop.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('pB1bpQ2', 'pB1bp3').replace('/4N3/', '/4NQ2/'),
+    fenAfter: args.fenAfter.replace('pB1bpQ2', 'pB1bp3').replace('/4N3/', '/4NQ2/'),
+    replyUci: 'f3h3', replyPv: ['f3h3'],
+  }), /compromise the king/);
+});
+
+test('castling can walk into an absolute pin that the alternative avoids', () => {
+  const args = {
+    label: 'mistake', color: 'black', ply: 40, san: 'O-O-O', uci: 'e8c8',
+    fenBefore: 'r3k2r/1p2qpp1/p1p1nn2/3pR3/3P4/2NBP1QP/PP4P1/2R3K1 b kq - 4 20',
+    fenAfter: '2kr3r/1p2qpp1/p1p1nn2/3pR3/3P4/2NBP1QP/PP4P1/2R3K1 w - - 5 21',
+    bestUci: 'f6d7', bestPv: ['f6d7', 'e5f5', 'e7h4'],
+    bestScore: { cp: 0 }, playedScore: { cp: -144 },
+    replyUci: 'd3f5', replyPv: ['d3f5', 'g7g6', 'f5e6'],
+  };
+  assert.match(explainMove(args), /^This castles into an attack/);
+  assert.doesNotMatch(explainMove({ ...args, replyUci: 'd3e2', replyPv: ['d3e2'] }), /castles into an attack/);
+});

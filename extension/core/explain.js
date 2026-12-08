@@ -10,6 +10,7 @@ const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: '
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const ERRORS = new Set(['mistake', 'miss', 'blunder']);
 const IGNORED_RELATIVE_PIN = 'The pin is ignored here, leaving a bigger target exposed.';
+const WEAKENED_KING_SHIELD = 'Advancing the pawns in front of the king can compromise the king’s safety.';
 const STRONG_REPLY_FALLBACK = 'This allows a strong reply.';
 const LADDER_THREAT = 'This threatens to deliver a ladder mate.';
 const ONLY_GOOD_MOVE_MISSED = 'This was a tough spot. There was only one good move, and it was easy to miss.';
@@ -1353,14 +1354,14 @@ export function coordinatesBeforeEqualTrade(fen, uci, bestPv) {
 }
 
 /** Find a safe move that adds an attacker, preferring pressure on an already pinned target. */
-function detectAddedPressure(fenBefore, uci) {
+function detectAddedPressure(fenBefore, uci, { allowCapture = false } = {}) {
   if (!fenBefore || !uci) return null;
   try {
     const before = new Chess(fenBefore);
     const beforeBoard = before.board();
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
-    if (!m || m.captured) return null;
+    if (!m || (m.captured && !allowCapture)) return null;
     const hanging = isHangingAfter(after, m.to);
     const capturesOfAttacker = hanging ? after.moves({ verbose: true }).filter((move) => move.to === m.to && move.captured) : [];
     const afterBoard = after.board();
@@ -1508,7 +1509,7 @@ function weakensKingShield(fenBefore, uci, me) {
   try {
     const c = new Chess(fenBefore);
     const m = c.move(toMoveObj(uci));
-    if (!m || m.piece !== 'p' || m.captured) return false;
+    if (!m || m.piece !== 'p' || m.captured || m.from[1] !== (me === 'w' ? '2' : '7')) return false;
     const board = c.board();
     const backR = me === 'w' ? 7 : 0;
     let kf = -1;
@@ -1518,13 +1519,28 @@ function weakensKingShield(fenBefore, uci, me) {
     }
     if (kf < 0) return false;
     const pf = m.from.charCodeAt(0) - 97;
-    const kingside = kf >= 6 && pf >= 5;
-    const queenside = kf <= 2 && pf <= 2;
-    if (!kingside && !queenside) return false;
-    // Allow routine 1-square g/h luft unless it's the f-pawn or a 2-square push
-    const twoSq = Math.abs(Number(m.to[1]) - Number(m.from[1])) === 2;
-    return m.from[0] === 'f' || twoSq || !isKingLuft(board, m);
+    if ((kf > 2 && kf < 6) || Math.abs(pf - kf) > 1) return false;
+    const innerFile = kf >= 6 ? kf - 1 : kf + 1;
+    const twoSquares = Math.abs(Number(m.to[1]) - Number(m.from[1])) === 2;
+    if (pf === innerFile || twoSquares) return true;
+
+    // A flank pawn can give the king an escape square when the new pawn position is not contested by a queen.
+    const opponent = c.turn();
+    return c.attackers(m.from, opponent).length > 0
+      || c.attackers(m.to, opponent).some((square) => c.get(square)?.type === 'q');
   } catch { return false; }
+}
+
+/** Verify that the opponent's reply pins a piece to the king on its new castled square. */
+function castlesIntoAttack(fen, uci, bestUci, replyUci) {
+  const played = moveOnBoard(fen, uci);
+  if (!played || !/[kq]/.test(played.flags)) return false;
+  const danger = detectNewPinOrSkewer(played.after, replyUci);
+  if (danger?.kind !== 'pin' || danger.back !== 'king') return false;
+  const best = moveOnBoard(fen, bestUci);
+  if (!best) return false;
+  const alternative = detectNewPinOrSkewer(best.after, replyUci);
+  return alternative?.kind !== 'pin' || alternative.back !== 'king';
 }
 
 function nonPawnCount(fen) {
@@ -2013,7 +2029,9 @@ function passivelyRetreatsWithRook(played, best, replyUci) {
 }
 
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
-function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv) {
+function explainBetterMoveAction({
+  fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv, kingShield,
+}) {
   if (!fenBefore || !bestUci) return '';
   try {
     const c = new Chess(fenBefore);
@@ -2110,13 +2128,15 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     }
     const target = detectPieceAttack(fenBefore, bestUci);
     if (target && detectPieceAttack(fenBefore, uci) !== target) {
+      if (m.piece === 'p' && kingShield) return `The best option was to attack the ${target} with a pawn.`;
       return m.piece === 'p' ? `Kicking the ${target} with a pawn was better.` : `Attacking the ${target} was better.`;
     }
     const pawnChallenge = classifyPawnChallenge(board, m);
     const attacksNewPawnChain = !m.captured && pawnChallenge === 'chain'
       && !(played?.piece === 'p' && classifyPawnChallenge(cPlayed.board(), played) === 'chain');
     if (pressure && (pressure.piece !== 'pawn' || !attacksNewPawnChain)) {
-      return `Adding an attacker on the ${pressure.piece} was better.`;
+      return kingShield ? `The better move was to add an attacker against a ${pressure.piece}.`
+        : `Adding an attacker on the ${pressure.piece} was better.`;
     }
     if (c.inCheck() && safe) {
       if (playedInCheck && played?.from === m.from && played.to !== m.to
@@ -3028,7 +3048,15 @@ export function explainMove({
       if (lost === 'the exchange' && san?.startsWith('R') && uci?.slice(2, 4) === replyUci.slice(2, 4)) {
         return explainAlso('This moves the rook to an unsafe square and loses the exchange.');
       }
-      if (lost) return explainAlso(`This loses ${lost}.`);
+      if (lost) {
+        if (weakensKingShield(fenBefore, uci, me) && !weakensKingShield(fenBefore, bestUci, me)) {
+          const alternative = detectAddedPressure(fenBefore, bestUci, { allowCapture: true });
+          if (alternative && detectAddedPressure(fenBefore, uci)?.targetSq !== alternative.targetSq) {
+            return WEAKENED_KING_SHIELD + ` The best option was to add an attacker against a ${alternative.piece}.`;
+          }
+        }
+        return explainAlso(`This loses ${lost}.`);
+      }
       if (detectMateThreat(fenAfter, replyUci)) return 'This allows a checkmate threat.';
       if (threatensFreePawn(fenAfter, replyUci, replyPv)) return explainAlso('This leads to losing a pawn.');
       const replyAct = explainReplyAction(fenBefore, fenAfter, uci, replyUci, me, replyPv);
@@ -3097,8 +3125,10 @@ export function explainMove({
     // Distinguish a single winning continuation from a generally favorable position.
     const missedOnlyWin = label !== 'inaccuracy' && bestUci !== uci && bestScore?.cp >= WINNING_CP
       && Math.abs(secondScore?.cp) <= EQUAL_CP && Math.abs(playedScore?.cp) <= EQUAL_CP;
-    const action = explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me,
-      prevUci, prevCaptured, missedOnlyWin, bestPv);
+    const kingShield = weakensKingShield(fenBefore, uci, me) && !weakensKingShield(fenBefore, bestUci, me);
+    const action = explainBetterMoveAction({
+      fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv, kingShield,
+    });
     // The green arrow can point to a different piece while the danger is on the played square.
     if (uci && bestUci && uci.slice(0, 2) !== bestUci.slice(0, 2)
       && replyUci?.slice(2, 4) === uci.slice(2, 4) && san && !san.includes('x')) {
@@ -3127,8 +3157,12 @@ export function explainMove({
         }
       }
     }
-    if (action) return withTempo(action);
-    if (tempo) return tempo;
+    let kingDanger = kingShield ? WEAKENED_KING_SHIELD : '';
+    if (san?.startsWith('O-O') && castlesIntoAttack(fenBefore, uci, bestUci, replyUci)) {
+      kingDanger = 'This castles into an attack, giving the opponent strong pressure on the king.';
+    }
+    if (action) return withTempo(kingDanger ? kingDanger + ' ' + action : action);
+    if (tempo) return kingDanger ? kingDanger + ' ' + tempo : tempo;
     const transition = explainEvaluationTransition(bestScore, playedScore, me);
     if (transition && replyUci && replyPv?.[0] === replyUci
       && replyUci.slice(2, 4) === uci?.slice(2, 4)
@@ -3145,10 +3179,7 @@ export function explainMove({
         return abandoned ? `Moving the ${abandoned} leaves a pawn undefended.` : 'This leaves a pawn undefended.';
       }
     }
-    if (weakensKingShield(fenBefore, uci, me)) {
-      return 'Pushing pawns in front of the king weakens king safety.';
-    }
-    return outcomeFallback(label, false, bestScore, playedScore, me);
+    return kingDanger || outcomeFallback(label, false, bestScore, playedScore, me);
   }
 
   // Positive moves (Best / Excellent / Good): concise factual description when something concrete occurred
