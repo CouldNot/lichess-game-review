@@ -429,6 +429,18 @@ test('explainMove v40 LLM-loop regressions (quiet-attack PV loss, passed-pawn ca
     }),
     'This captures a free pawn.',
   );
+
+  // Moving a slider along a ray (21.Qxh1 along a8-h1) must NOT call the moved piece itself a discovered slider!
+  const qd7Before = 'r2k2nr/p3q1bp/6P1/2pQ4/1p1P2P1/3B4/PP2N3/RNB1K2b b Q - 2 20';
+  const qd7After = 'r2k2nr/p2q2bp/6P1/2pQ4/1p1P2P1/3B4/PP2N3/RNB1K2b w Q - 3 21';
+  assert.equal(detectDiscoveredAttack(qd7After, 'd5h1'), null);
+  assert.equal(
+    explainMove({
+      ply: 40, label: 'blunder', san: 'Qd7', uci: 'e7d7', color: 'black', tacticalError: true,
+      fenBefore: qd7Before, fenAfter: qd7After, bestUci: 'h1d5', replyUci: 'd5h1',
+    }),
+    'This ignores the threat on the bishop. This misses an opportunity to capture a free queen.',
+  );
 });
 
 

@@ -1171,7 +1171,7 @@ export function explainMove({
         if (free) {
           const abandoned = detectAbandonedDefender(fenBefore, uci, replyUci, me);
           if (abandoned) return `Moving the ${abandoned} leaves the ${free} undefended.`;
-          if (detectIgnoredHangingPiece(fenBefore, uci, replyUci, me)) return `This ignores the threat on the ${free}.`;
+          if (detectIgnoredHangingPiece(fenBefore, uci, replyUci, me)) return explainAlso(`This ignores the threat on the ${free}.`);
           return explainAlso(`This leaves a ${free} hanging.`);
         }
       }

@@ -458,7 +458,7 @@ export function detectedDiscovery(fen, uci) {
         }
         break;
       }
-      if (!slider) continue;
+      if (!slider || sliderSq === m.to) continue;
       for (let step = 1; step < 8; step++) {
         const f = f0 + df * step, r = r0 + dr * step;
         if (f < 0 || f > 7 || r < 0 || r > 7) break;
