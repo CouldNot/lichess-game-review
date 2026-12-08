@@ -4,7 +4,7 @@ import { classifyPlies } from './classify.js';
 import { countLabels, popupCounters } from './counters.js';
 import { gameAccuracy } from './accuracy.js';
 import { markKeyMoments } from './keymoments.js';
-import { blocksAttackOn, coordinatesBeforeEqualTrade, detectDiscoveredAttack, detectPinOrSkewer, explainMove, pressuresPinnedPiece } from './explain.js';
+import { blocksAttackOn, coordinatesBeforeEqualTrade, detectDiscoveredAttack, detectFork, detectPinOrSkewer, explainMove, pressuresPinnedPiece } from './explain.js';
 import { detectFreeCapture } from './explain/tactics.js';
 import { exchangeGain } from './exchange.js';
 import { positionKey } from './position.js';
@@ -324,9 +324,9 @@ export function labelPlies(input, params, { openingName = null } = {}) {
     const replyUci = p.reply ?? null;
     const material = p.deepMaterial ?? p.playedMaterial ?? 0;
     const tacticalError = labels[i].label === 'blunder'
-      || (labels[i].label === 'mistake' && (material < -1 || Boolean(p.allowsMate) || Boolean(p.allowsFork)
+      || (labels[i].label === 'mistake' && (material < -1 || Boolean(p.allowsMate)
         || Boolean(labels[i].losesQueenAfterEvasion) || Boolean(labels[i].exposesSkewer || labels[i].exposesQueen || labels[i].discoveredQueenLoss)
-        || Boolean(replyUci && (detectPinOrSkewer(p.fenAfter, replyUci) || detectDiscoveredAttack(p.fenAfter, replyUci)
+        || Boolean(replyUci && (detectFork(p.fenAfter, replyUci) || detectPinOrSkewer(p.fenAfter, replyUci) || detectDiscoveredAttack(p.fenAfter, replyUci)
           || (material === -1 && detectFreeCapture(p.fenAfter, replyUci, { includePawns: true, allowTrade: false }))))));
     return {
       ply: p.ply, color: p.color, san: p.san, uci: p.uci,
