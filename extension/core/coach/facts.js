@@ -882,6 +882,13 @@ function positionalFacts(nodes, ply, add) {
     ready('center_control', { occupies: CENTER.includes(to) });
   }
   if (piece === 'p' && !move.promotion) {
+    const fianchettoMap = color === 'w'
+      ? { b2: ['b3', 'c1'], g2: ['g3', 'f1'] }
+      : { b7: ['b6', 'c8'], g7: ['g6', 'f8'] };
+    const fian = fianchettoMap[from];
+    if (fian && to === fian[0] && before.get(fian[1])?.type === 'b' && before.get(fian[1])?.color === color) {
+      ready('prepares_fianchetto', { positionSquares: [to, fian[1]] });
+    }
     const structureBefore = pawnStructure(before, from, color);
     const structureAfter = pawnStructure(after, to, color);
     for (const id of Object.keys(structureAfter)) {

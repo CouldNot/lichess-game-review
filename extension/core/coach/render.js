@@ -110,6 +110,7 @@ const POSITIONAL = {
   backs_piece_with_pawn: ({ target }) => [`give the ${target} pawn support`, ''],
   centralizes_piece: ({ piece }) => [`use the ${piece} to control more of the center`, ''],
   prepares_castling: () => ['clear the way for castling', ''],
+  prepares_fianchetto: () => ['prepare to fianchetto the bishop', 'prepares to fianchetto the bishop'],
   connects_rooks: () => ['connect the rooks so they can support each other', ''],
   preserves_pawn_structure: ({ piece, target, weakness }) => [
     `take the ${target} with the ${piece} and avoid ${weakness === 'doubled_pawns' ? 'doubling the pawns' : 'isolating a pawn'}`, '',

@@ -593,3 +593,15 @@ test('allows tempo attack names the acting piece and sets allows branch for arro
   assert.equal(res.primary?.branch, 'allows');
   assert.match(res.text, /knight.*attacking the rook/i);
 });
+
+test('1. b3 in Nimzo-Larsen Attack explains fianchetto instead of pawn chain', () => {
+  const fenBefore = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const fenAfter = 'rnbqkbnr/pppppppp/8/8/8/1P6/P1PPPPPP/RNBQKBNR b KQkq - 0 1';
+  const res = explainMoveDebug({
+    ply: 1, label: 'book', san: 'b3', uci: 'b2b3', color: 'white',
+    openingName: 'Nimzo-Larsen Attack',
+    fenBefore, fenAfter, bestUci: 'b2b3',
+  });
+  assert.match(res.text, /fianchetto/i);
+  assert.doesNotMatch(res.text, /pawn chain/i);
+});

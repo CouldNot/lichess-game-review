@@ -17,7 +17,7 @@ const RELEVANCE = {
   pawn_offer_with_attack: 66,
   creates_passer: 65, advances_passer: 51, blockades_passer: 62,
   rook_seventh: 56, rook_file: 51, knight_outpost: 56, activates_king: 53,
-  develops_piece: 58, center_control: 46, pawn_break: 60, pawn_chain: 38,
+  develops_piece: 58, center_control: 46, pawn_break: 60, prepares_fianchetto: 50, pawn_chain: 38,
   backward_pawn: 49, isolated_pawn: 45, doubled_pawns: 46, passive_retreat: 54,
 };
 
@@ -101,7 +101,7 @@ function complements(a, b) {
     return b.id === 'offers_trade' && b.meta.checker && a.branch === b.branch && a.plyDepth === b.plyDepth;
   }
   if (a.id === 'opening') {
-    return ['develops_piece', 'center_control', 'pawn_break', 'pawn_chain', 'castles', 'free_capture', 'check_evasion'].includes(b.id);
+    return ['develops_piece', 'center_control', 'pawn_break', 'prepares_fianchetto', 'pawn_chain', 'castles', 'free_capture', 'check_evasion'].includes(b.id);
   }
   if (a.id === 'shatters_king_shield' || a.id === 'weakens_king_shield') {
     return b.id === 'opens_king_line' && a.meta.king === b.meta.king && b.plyDepth >= a.plyDepth;
