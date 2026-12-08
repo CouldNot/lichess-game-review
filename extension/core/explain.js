@@ -9,6 +9,7 @@ import { positionKey } from './position.js';
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
 const ERRORS = new Set(['mistake', 'miss', 'blunder']);
+const STRONG_REPLY_FALLBACK = 'This allows a strong reply.';
 const LADDER_THREAT = 'This threatens to deliver a ladder mate.';
 const ONLY_GOOD_MOVE_MISSED = 'This was a tough spot. There was only one good move, and it was easy to miss.';
 const EQUAL_CP = 100;
@@ -1437,7 +1438,7 @@ function nonPawnCount(fen) {
 }
 
 /** Detect if a move rescues an attacked non-pawn piece to a safe square (not an immediate equal trade). */
-function detectSavesPiece(fenBefore, uci, { includePawns = false } = {}) {
+function detectSavesPiece(fenBefore, uci, { includePawns = false, allowLosingCaptures = false } = {}) {
   if (!fenBefore || !uci) return null;
   try {
     const before = new Chess(fenBefore);
@@ -1457,10 +1458,10 @@ function detectSavesPiece(fenBefore, uci, { includePawns = false } = {}) {
     const after = new Chess(fenBefore);
     const m = after.move(toMoveObj(uci));
     if (!m || isHangingAfter(after, m.to)) return null;
-    // Reject if opponent can immediately capture it on `m.to` (e.g. Rxe8+ Qxe8)
-    if (after.moves({ verbose: true }).some((x) => x.to === m.to && x.captured)) {
-      return null;
-    }
+    // An immediate equal trade is not a retreat. Captures that lose material do not
+    // make the destination unsafe.
+    if (after.moves({ verbose: true }).some((capture) => capture.to === m.to && capture.captured
+      && (!allowLosingCaptures || VAL[capture.captured] >= exchangeGain(new Chess(capture.after), capture.to)))) return null;
     return NAMES[piece.type];
   } catch { return null; }
 }
@@ -1858,6 +1859,27 @@ function detectSavesOrDefendsPawn(fenBefore, fenAfter, bestUci, replyUci, me) {
   } catch { return ''; }
 }
 
+function opposingRookChallengesOpenFile(played, best, replyUci) {
+  const reply = moveOnBoard(played.after, replyUci);
+  if (reply?.piece !== 'r' || reply.captured || reply.from[0] === reply.to[0]) return false;
+  const file = reply.to.charCodeAt(0) - 97;
+  const after = new Chess(reply.after);
+  if (!isCompletelyOpenFile(after.board(), file)) return false;
+  const rookCapture = after.moves({ verbose: true }).find((capture) =>
+    capture.piece === 'r' && capture.to === reply.to && capture.from[0] === reply.to[0]);
+  return Boolean(rookCapture && new Chess(best.after).attackers(rookCapture.from, best.color).includes(best.to)
+    && !new Chess(played.after).attackers(rookCapture.from, played.color).includes(played.to));
+}
+
+function passivelyRetreatsWithRook(played, best, replyUci) {
+  if (played.piece !== 'r' || !replyUci) return false;
+  const attacker = replyUci.slice(0, 2);
+  if (!new Chess(best.before).attackers(best.from, best.color === 'w' ? 'b' : 'w').includes(attacker)
+    || !new Chess(best.after).attackers(attacker, best.color).includes(best.to)
+    || new Chess(played.after).attackers(attacker, played.color).includes(played.to)) return false;
+  return Boolean(detectForkTargets(played.after, replyUci)?.some((target) => target.to === played.to));
+}
+
 /** Describe concrete Tier 2 & Tier 3 features of a better move (`bestUci` on `fenBefore`). */
 function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, bestScore, ply, me, prevUci, prevCaptured, missedOnlyWin, bestPv) {
   if (!fenBefore || !bestUci) return '';
@@ -1903,13 +1925,19 @@ function explainBetterMoveAction(fenBefore, fenAfter, uci, bestUci, replyUci, be
     if (prevCaptured && prevUci && m.captured && m.to === prevUci.slice(2, 4) && played?.to !== m.to) {
       return `Recapturing the ${NAMES[m.captured]} was better.`;
     }
-    const saved = detectSavesPiece(fenBefore, bestUci, { includePawns: true });
+    const saved = detectSavesPiece(fenBefore, bestUci, { includePawns: true, allowLosingCaptures: true });
     if (saved) {
       if (saved === 'pawn') return 'The best option was to move a pawn out of danger.';
       if (played && played.from === m.from) {
-        return isHangingAfter(cPlayed, played.to)
-          ? `Moving the ${saved} to a safer square was better.`
-          : `Moving the ${saved} to a better square was better.`;
+        if (isHangingAfter(cPlayed, played.to)) return `Moving the ${saved} to a safer square was better.`;
+        const retreat = `The best option was to move a ${saved} to safety.`;
+        if (passivelyRetreatsWithRook(played, m, replyUci)) {
+          return 'This places the rook in a passive position. This misses a better way to move a rook out of danger.';
+        }
+        if (bestPv?.[1] && bestPv[1] !== replyUci && opposingRookChallengesOpenFile(played, m, replyUci)) {
+          return retreat + ' This allows the opponent to challenge the opposing rook for the open file.';
+        }
+        return retreat;
       }
       return `Moving the ${saved} to safety was better.`;
     }
@@ -2283,7 +2311,7 @@ function outcomeFallback(label, isPunish, bestScore, playedScore, me) {
       if (bestCp >= 150 && playedCp < 80) return 'This gives away the advantage.';
       if (bestCp >= -80 && playedCp <= -200) return 'This gives the opponent a winning edge.';
     }
-    return isPunish ? 'This allows a strong reply.' : 'A more accurate move was available.';
+    return isPunish ? STRONG_REPLY_FALLBACK : 'A more accurate move was available.';
   }
   return 'A slightly more accurate move was available.';
 }
@@ -2848,6 +2876,10 @@ export function explainMove({
       }
       if (replyAct && replyAct !== 'This allows a strong check.') return replyAct;
       const fallback = replyAct || outcomeFallback(label, true, bestScore, playedScore, me);
+      if (fallback === STRONG_REPLY_FALLBACK && bestUci !== uci) {
+        const retreat = detectSavesPiece(fenBefore, bestUci, { allowLosingCaptures: true });
+        if (retreat) return `The better move was to move a ${retreat} out of danger.`;
+      }
       const offer = recommendedPieceOffer(fenBefore, uci, bestUci, bestScore, playedScore);
       return offer && (!replyAct || offer.capture) ? fallback + ' ' + offer.text : fallback;
     }

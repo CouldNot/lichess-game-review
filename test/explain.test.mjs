@@ -1379,3 +1379,51 @@ test('a newly pinned rook can be the main reason even when the move is an inaccu
   assert.equal(explainMove(args), win);
   assert.notEqual(explainMove({...args, replyPv: args.replyPv.slice(0, 4)}), win);
 });
+
+test('compare safe queen retreats while naming the available rook challenge', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Qf3', color: 'white', uci: 'e3f3',
+    fenBefore: 'r4rk1/2q1bppp/p3pn2/2p2n2/Np3N2/1P2Q1P1/PBPR1P1P/5RK1 w - - 10 19',
+    bestUci: 'e3e2', bestPv: ['e3e2', 'c7c6'],
+    bestScore: { cp: -129 }, playedScore: { cp: -213 }, replyUci: 'a8d8',
+  };
+  const retreat = 'The best option was to move a queen to safety.';
+  assert.equal(explainMove(args),
+    retreat + ' This allows the opponent to challenge the opposing rook for the open file.');
+  assert.equal(explainMove({ ...args, bestPv: ['e3e2', 'a8d8'] }), retreat);
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('p3pn2/2p2n2', 'p3pn1n/2p5'),
+  }), /queen to safety/);
+});
+
+test('a safe rook retreat can be passive when the same attacker gets a fork', () => {
+  const args = {
+    label: 'inaccuracy', san: 'Re2', color: 'white', uci: 'b2e2',
+    fenBefore: '4r1k1/5ppp/1R2b3/1p2P3/8/1P1n2PP/1R4BK/8 w - - 3 35',
+    bestUci: 'b2d2', bestPv: ['b2d2', 'd3c1'],
+    bestScore: { cp: 421 }, playedScore: { cp: 270 }, replyUci: 'd3c1',
+  };
+  assert.equal(explainMove(args),
+    'This places the rook in a passive position. This misses a better way to move a rook out of danger.');
+  assert.equal(explainMove({ ...args, replyUci: 'b5b4' }), 'The best option was to move a rook to safety.');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: args.fenBefore.replace('1p2P3/8/1P1n2PP', '1pn1P3/8/1P4PP'),
+    replyUci: 'b5b4',
+  }), /out of danger|to safety/);
+});
+
+test('a losing capture does not make a recommended knight retreat unsafe', () => {
+  const args = {
+    label: 'blunder', san: 'Be2', color: 'white', uci: 'b5e2', tacticalError: true,
+    fenBefore: '3r2k1/5p1p/1qP3p1/pB2p3/Pp5Q/8/1P3PPP/3N2K1 w - - 1 27',
+    fenAfter: '3r2k1/5p1p/1qP3p1/p3p3/Pp5Q/8/1P2BPPP/3N2K1 b - - 2 27',
+    bestUci: 'd1e3', bestScore: { cp: 533 }, playedScore: { cp: 161 },
+    replyUci: 'd8d6', replyPv: ['d8d6', 'd1e3', 'b6c6', 'b2b3'],
+  };
+  assert.equal(explainMove(args), 'The better move was to move a knight out of danger.');
+  assert.doesNotMatch(explainMove({
+    ...args,
+    fenBefore: args.fenBefore.replace('1P3PPP', '1P4PP'),
+    fenAfter: args.fenAfter.replace('1P2BPPP', '1P2B1PP'),
+  }), /knight out of danger/);
+});
