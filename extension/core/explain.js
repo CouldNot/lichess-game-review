@@ -2868,8 +2868,23 @@ function classifyPawnChallenge(board, m) {
   return (foundFile === 3 || foundFile === 4) ? 'center' : 'pawn';
 }
 
+/** An opening pawn offer can be taken without an immediate material recovery. */
+function takesOfferedBookPawn(move, prevCaptured, prevUci) {
+  return move.captured === 'p' && !prevCaptured && prevUci?.slice(2, 4) === move.to
+    && netCaptureValue(move) === VAL.p;
+}
+
+function offersBookPawn(move, chess) {
+  if (!'cdef'.includes(move.to[0]) || !'45'.includes(move.to[1])) return false;
+  const opponent = chess.turn();
+  const targets = chess.findPiece({ type: 'p', color: opponent })
+    .filter((square) => 'de'.includes(square[0]) && chess.attackers(square, move.color).includes(move.to));
+  return targets.length > 0 && chess.moves({ verbose: true }).some((capture) =>
+    capture.to === move.to && capture.captured === 'p' && netCaptureValue(capture) === VAL.p);
+}
+
 /** Produce a natural, notation-free description of a book move (avoiding robotic "Book move: X: Y."). */
-function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prevUci = null) {
+function explainBookMove(fenBefore, uci, openingName, prevCaptured, prevUci, ply) {
   const suffix = openingName
     ? ` in ${/^the /i.test(openingName) ? openingName : `the ${openingName}`}`
     : '';
@@ -2886,7 +2901,12 @@ function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prev
       lead = 'Castles to safety';
     } else if (m.captured) {
       const isRecap = Boolean(prevCaptured && prevUci && m.to === prevUci.slice(2, 4));
-      if (m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Captures in the center';
+      const advancesIntoOpponentHalf = m.color === 'w' ? Number(m.to[1]) >= 5 : Number(m.to[1]) <= 4;
+      if (takesOfferedBookPawn(m, prevCaptured, prevUci)) {
+        lead = m.piece === 'p' && advancesIntoOpponentHalf && 'bcdefg'.includes(m.to[0])
+          ? "Accepts the gambit and takes control of squares in the opponent's half"
+          : 'Accepts the gambit';
+      } else if (m.piece === 'p' && 'cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Captures in the center';
       else if (m.captured === 'p') lead = 'Captures a pawn';
       else if (m.piece === m.captured) lead = `Trades the ${NAMES[m.captured]}`;
       else lead = isRecap ? `Recaptures the ${NAMES[m.captured]}` : `Captures the ${NAMES[m.captured]}`;
@@ -2899,16 +2919,24 @@ function explainBookMove(fenBefore, uci, openingName, prevCaptured = false, prev
       else lead = `Develops the ${NAMES[m.piece]}`;
     } else if (m.piece === 'p') {
       const target = detectPieceAttack(fenBefore, uci);
+      const opensBishop = opensBackRankBishop(board, m);
       if (target) lead = `Challenges the ${target}`;
+      else if (offersBookPawn(m, c)) lead = 'Offers a pawn to challenge the center';
       else if (createsPawnChain(board, m)) lead = 'Creates a pawn chain';
-      else if ('cde'.includes(m.to[0]) && '45'.includes(m.to[1])) lead = 'Fights for the center';
-      else if (supportsCentralPawn(board, m)) lead = 'Supports the center';
+      else if ('cdef'.includes(m.to[0]) && '45'.includes(m.to[1])) {
+        lead = opensBishop ? 'Controls the center and opens a diagonal for the bishop' : 'Fights for the center';
+      } else if (supportsCentralPawn(board, m)) lead = 'Supports the center';
       else if (preparesFianchetto(board, m)) lead = 'Prepares to fianchetto the bishop';
       else {
         const ch = classifyPawnChallenge(board, m);
         if (ch === 'chain') lead = 'Challenges the pawn chain';
         else if (ch === 'center') lead = 'Challenges the center';
         else if (ch === 'pawn') lead = 'Challenges the pawn';
+        else if (opensBishop) {
+          lead = ply === 1 && 'de'.includes(m.to[0])
+            ? 'Prepares the bishop for development with a modest claim to the center'
+            : 'Prepares the bishop for development';
+        }
         else lead = 'Standard theory';
       }
     } else if (m.piece === 'q') {
@@ -3172,7 +3200,7 @@ function addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore }) {
 
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
 export function explainMove({
-  ply = 20, label, san, uci, color, keyMoment, tacticalError, exposesSkewer,
+  ply = 20, label, san, uci, color, tacticalError, exposesSkewer,
   fenBefore, fenAfter, bestUci, bestScore, bestPv, playedScore, secondScore,
   replyUci, replyScore, replyPv,
   prevLabel, prevUci, prevCaptured, openingName,
@@ -3180,8 +3208,7 @@ export function explainMove({
   const me = color === 'white' ? 'w' : 'b';
 
   if (label === 'book') {
-    if (!keyMoment) return '';
-    return explainBookMove(fenBefore, uci, openingName, prevCaptured, prevUci);
+    return explainBookMove(fenBefore, uci, openingName, prevCaptured, prevUci, ply);
   }
   if (label === 'forced') return 'Only legal move.';
   if (san?.endsWith('#')) return ladderMateInLine(fenBefore, [uci]) ? 'This delivers a ladder mate.' : 'Checkmate.';

@@ -1927,3 +1927,30 @@ test('a verified skewer reclassification explains the material consequence', () 
   assert.equal(explainMove(args), 'This allows a skewer on the queen and rook.');
   assert.equal(explainMove({ ...args, exposesSkewer: true }), 'This allows the opponent to win material through a skewer.');
 });
+
+test('opening notes explain central development and gambits before the last book move', async () => {
+  const { Chess } = await import('../extension/vendor/chess.js');
+  function openingNote(sans) {
+    const chess = new Chess();
+    let previous;
+    let move;
+    for (const san of sans) {
+      previous = move;
+      move = chess.move(san, { strict: true });
+    }
+    return explainMove({
+      label: 'book', keyMoment: false, ply: sans.length, san: move.san, uci: move.lan,
+      fenBefore: move.before, fenAfter: move.after,
+      prevUci: previous?.lan, prevCaptured: Boolean(previous?.captured),
+    });
+  }
+  assert.equal(openingNote(['d4']), 'Controls the center and opens a diagonal for the bishop.');
+  assert.equal(openingNote(['e4']), 'Controls the center and opens a diagonal for the bishop.');
+  assert.equal(openingNote(['e3']), 'Prepares the bishop for development with a modest claim to the center.');
+  assert.equal(openingNote(['f4']), 'Fights for the center.');
+  assert.equal(openingNote(['d4', 'd5', 'e4']), 'Offers a pawn to challenge the center.');
+  assert.equal(openingNote(['d4', 'e5', 'dxe5']),
+    "Accepts the gambit and takes control of squares in the opponent's half.");
+  assert.equal(openingNote(['e4', 'd5', 'exd5']), 'Captures in the center.');
+  assert.doesNotMatch(openingNote(['d4', 'd5', 'c4', 'e6']), /accepts|declines the gambit/i);
+});

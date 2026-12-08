@@ -34,14 +34,14 @@ function observedLine(fen, sans, first) {
 
 const cases = (await fs.readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 if (!cases.length) throw new Error('The input must contain at least one position');
-const positions = cases.map(({ fenBefore, san, ply = 1 }) => {
+const positions = cases.map(({ fenBefore, san, ply = 1, label }) => {
   const chess = new Chess(fenBefore);
   const legalMoves = chess.moves().length;
   const move = chess.move(san);
   const fenAfter = chess.fen();
   return {
     ply, color: move.color === 'w' ? 'white' : 'black', san: move.san, uci: move.lan,
-    to: move.to, captured: Boolean(move.captured), legalMoves, book: false,
+    to: move.to, captured: Boolean(move.captured), legalMoves, book: label === 'book',
     fenBefore, fenAfter,
     terminal: chess.isCheckmate() ? 'mate' : chess.isStalemate() || chess.isInsufficientMaterial() ? 'draw' : null,
     sacrifice: chess.isGameOver() ? 0 : newSacrifice(fenBefore, fenAfter, move, MATERIAL.values[move.captured] ?? 0),
@@ -52,12 +52,12 @@ const branches = align ? cases.map(({ bestMove, bestLine, replySan, replyLine },
   reply: follow(positions[i].fenAfter, replySan ?? replyLine?.[0]),
 })) : [];
 const searchable = (branch) => branch && !branch.mate && !branch.draw ? branch.fen : null;
-const fens = [...new Set(positions.flatMap((p, i) => [
+const fens = [...new Set(positions.flatMap((p, i) => p.book ? [] : [
   p.fenBefore, p.terminal ? null : p.fenAfter, searchable(branches[i]?.best), searchable(branches[i]?.reply),
 ]).filter(Boolean))];
-const engine = await createNodePool(Math.min(fens.length, 4));
+const engine = fens.length ? await createNodePool(Math.min(fens.length, 4)) : null;
 try {
-  const evals = await engine.evaluate(fens);
+  const evals = engine ? await engine.evaluate(fens) : new Map();
   const continuation = (branch, fallback) => {
     if (!branch || branch.uci === fallback?.uci) return fallback;
     const line = evals.get(branch.fen)?.[0];
@@ -65,9 +65,16 @@ try {
     return { uci: branch.uci, score, pv: [branch.uci, ...(line?.pv ?? [])] };
   };
   for (const [i, position] of positions.entries()) {
+    const { fenBefore, san, ...reference } = cases[i];
+    if (position.book) {
+      const { openingName, prevUci, prevCaptured } = reference;
+      const label = 'book';
+      const explanation = explainMove({ ...position, label, openingName, prevUci, prevCaptured });
+      console.log(JSON.stringify({ fenBefore, san, reference, local: { version: CONFIG_VERSION, label, explanation } }));
+      continue;
+    }
     const [input] = await verifyMissedMates(classificationInput([position], evals), engine.evaluate);
     const { bestSan, replySan, label, explanation, tacticalError } = labelPlies([input])[0];
-    const { fenBefore, san, ...reference } = cases[i];
     const local = { version: CONFIG_VERSION, bestSan, replySan, label, explanation };
     const branch = branches[i];
     const output = { fenBefore, san, reference, local };
@@ -98,5 +105,5 @@ try {
     console.log(JSON.stringify(output));
   }
 } finally {
-  engine.terminate();
+  engine?.terminate();
 }
