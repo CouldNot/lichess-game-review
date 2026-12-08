@@ -1134,3 +1134,37 @@ test('a fork can win a pawn protected by the piece driven away', () => {
     replyUci: undefined, replyPv: undefined,
   }), /fork/);
 });
+
+test('a check can fork a pawn whose capture opens an attack on a second piece', () => {
+  const move = {
+    label: 'miss', color: 'white', ply: 21, san: 'Qb3', uci: 'd1b3',
+    fenBefore: 'r1b1kbr1/pppp2pp/2n5/q5B1/3PP3/2P5/PP3PPP/RN1Q1RK1 w - - 3 11',
+    fenAfter: 'r1b1kbr1/pppp2pp/2n5/q5B1/3PP3/1QP5/PP3PPP/RN3RK1 b - - 4 11',
+    bestUci: 'd1h5', bestPv: ['d1h5', 'g7g6', 'h5h7', 'a5g5', 'h7g8', 'c6e7'],
+    bestScore: { cp: 216 }, playedScore: { cp: 0 },
+  };
+  const opportunity = 'This misses an opportunity to win material through a fork.';
+  assert.equal(explainMove(move), opportunity);
+
+  for (const backRank of ['rrb1kb2', '2b1kbrr']) {
+    assert.doesNotMatch(explainMove({
+      ...move,
+      fenBefore: move.fenBefore.replace('r1b1kbr1', backRank),
+      fenAfter: move.fenAfter.replace('r1b1kbr1', backRank),
+    }), /through a fork/);
+  }
+  assert.doesNotMatch(explainMove({ ...move, bestPv: move.bestPv.slice(0, 4) }), /through a fork/);
+});
+
+test('a missed capture and the allowed fork can both be explained', () => {
+  const move = {
+    color: 'black', ply: 20, san: 'Ke8', uci: 'e7e8',
+    fenBefore: 'r1b2br1/ppppk1pp/2n5/q5B1/3PP3/2P5/PP3PPP/RN1Q1RK1 b - - 2 10',
+    fenAfter: 'r1b1kbr1/pppp2pp/2n5/q5B1/3PP3/2P5/PP3PPP/RN1Q1RK1 w - - 3 11',
+    bestUci: 'a5g5', bestScore: { cp: 486 }, playedScore: { cp: -216 },
+    replyUci: 'd1h5', replyPv: ['d1h5', 'g7g6', 'h5h7', 'a5g5', 'h7g8'],
+  };
+  const explanation = 'This allows the opponent to win material through a fork. This misses an opportunity to capture a free bishop.';
+  assert.equal(explainMove({ ...move, label: 'miss' }), explanation);
+  assert.equal(explainMove({ ...move, label: 'blunder' }), explanation);
+});

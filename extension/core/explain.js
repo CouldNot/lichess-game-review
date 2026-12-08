@@ -280,8 +280,45 @@ function winningDelayedFork(fen, pv) {
   return null;
 }
 
+/** A check forks a pawn, and taking that pawn attacks a second piece. */
+function forkFollowedByCapture(fen, pv) {
+  if (!fen || !pv || pv.length < 5) return null;
+  const [check, checkReply, pawnCapture, reply, pieceCapture] = pv;
+  const checkSquare = check.slice(2, 4);
+  const pawnSquare = pawnCapture.slice(2, 4);
+  const pieceSquare = pieceCapture.slice(2, 4);
+  if (!pawnCapture.startsWith(checkSquare) || !pieceCapture.startsWith(pawnSquare)
+    || reply.startsWith(pieceSquare) || reply.slice(2, 4) === pieceSquare) return null;
+
+  try {
+    const chess = new Chess(fen);
+    const first = chess.move(toMoveObj(check));
+    if (!chess.inCheck() || first.captured) return null;
+    const opponent = chess.turn();
+    const king = chess.findPiece({ type: 'k', color: opponent })[0];
+    const pawn = chess.get(pawnSquare);
+    const target = chess.get(pieceSquare);
+    if (pawn?.type !== 'p' || pawn.color !== opponent || !target || target.color !== opponent
+      || !'nbrq'.includes(target.type) || !chess.attackers(king, first.color).includes(checkSquare)
+      || !chess.attackers(pawnSquare, first.color).includes(checkSquare)
+      || chess.attackers(pieceSquare, first.color).includes(checkSquare)) return null;
+
+    const response = chess.move(toMoveObj(checkReply));
+    if (response.from === pawnSquare || response.from === pieceSquare || response.to === pieceSquare) return null;
+    const takePawn = chess.move(toMoveObj(pawnCapture));
+    if (takePawn.captured !== 'p' || exchangeGain(chess, pawnSquare) > 0
+      || !chess.attackers(pieceSquare, first.color).includes(pawnSquare)) return null;
+    const answer = chess.move(toMoveObj(reply));
+    const takePiece = chess.move(toMoveObj(pieceCapture));
+    if (takePiece.captured !== target.type) return null;
+    const gain = VAL.p + VAL[takePiece.captured] - (VAL[response.captured] ?? 0)
+      - (VAL[answer.captured] ?? 0) - exchangeGain(chess, pieceSquare);
+    return gain > 0 ? { gain } : null;
+  } catch { return null; }
+}
+
 function winningForkSequence(fen, pv) {
-  return winningDelayedFork(fen, pv) || forkOnPawnDefender(fen, pv);
+  return forkFollowedByCapture(fen, pv) || winningDelayedFork(fen, pv) || forkOnPawnDefender(fen, pv);
 }
 
 function explainForkWin(fork, prefix) {
@@ -2543,6 +2580,16 @@ export function explainMove({
     if (replyScore && 'mate' in replyScore && replyScore.mate > 0) {
       if (isBackRankMate(fenAfter, replyUci, replyScore, me)) return 'This allows a back-rank checkmate.';
       return replyScore.mate === 1 ? 'This allows checkmate in 1.' : `This allows checkmate in ${replyScore.mate}.`;
+    }
+    const replyFork = replyPv?.[0] === replyUci && forkFollowedByCapture(fenAfter, replyPv);
+    if (replyFork && bestUci && bestUci !== uci) {
+      const best = moveOnBoard(fenBefore, bestUci);
+      if (best && !forkFollowedByCapture(best.after, replyPv)
+        && !(bestPv?.[0] === bestUci && forkFollowedByCapture(best.after, bestPv.slice(1)))) {
+        const consequence = explainForkWin(replyFork, 'This allows the opponent to win');
+        const explanation = addMissedOpportunity(consequence, { fenBefore, uci, bestUci, bestScore });
+        if (explanation !== consequence) return explanation;
+      }
     }
     // If both the played move and best move capture on the exact same square, explain recapturing with the right piece
     if (fenBefore && uci && bestUci && uci.slice(2, 4) === bestUci.slice(2, 4)) {
