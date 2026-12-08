@@ -1,6 +1,10 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '121';
+export const CONFIG_VERSION = '122';
+
+// Toggle for PV-verified tactical motif classifier ported from ornicar/lichess-puzzler (tagger/cook.py).
+// Flip to false to disable all puzzler.js motif upgrades cleanly.
+export const USE_PUZZLER_MOTIFS = true;
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',

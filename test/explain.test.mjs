@@ -1033,7 +1033,7 @@ test('the recommended move can leave the moved piece en prise', () => {
     fenAfter: 'r3k1r1/2qp1p2/p3p3/2p2n1p/2P3nP/1PB2bP1/P2QPPB1/R4RK1 w q - 0 18',
     bestUci: 'g4e3', bestScore: { cp: -50 }, bestPv: ['g4e3', 'f2e3', 'c7g3', 'f1f2'],
     playedScore: { cp: -300 }, replyUci: 'e2f3', replyPv: ['e2f3', 'g4f2'],
-  }), 'The better move was to leave a knight en prise.');
+  }), 'This misses an opportunity to deflect a key defender.');
 
   const rook = {
     label: 'mistake', color: 'white', ply: 65, san: 'Qg4+', uci: 'e6g4',
@@ -1363,7 +1363,7 @@ test('finish an ongoing exchange before naming the queen lost for a rook', () =>
     replyUci: 'd8d1', replyPv: ['d8d1', 'c1d1', 'h8d8', 'g7d4', 'd8d4', 'c3d4', 'f2d4', 'd1e2'],
   };
   assert.equal(explainMove(args), 'This loses a queen.');
-  assert.equal(explainMove({...args, replyPv: args.replyPv.slice(0, 6)}), 'This allows a strong check.');
+  assert.equal(explainMove({...args, replyPv: args.replyPv.slice(0, 6)}), 'This allows the opponent to lure a piece onto a vulnerable square.');
 });
 
 test('a delayed fork can cost the queen even when it wins back two minor pieces', () => {

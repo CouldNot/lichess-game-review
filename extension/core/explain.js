@@ -1,6 +1,8 @@
 // Deterministic 4-tier tactical & positional coach explainer (notation-free, pure JS, no LLM).
 import { Chess } from '../vendor/chess.js';
+import { USE_PUZZLER_MOTIFS } from './config.js';
 import { exchangeGain } from './exchange.js';
+import { explainPuzzlerAllows, explainPuzzlerMisses } from './explain/puzzler.js';
 import { createsLadderThreat, ladderMateInLine } from './ladder.js';
 import { positionKey } from './position.js';
 import { queenLossAfterEvasion } from './evasion.js';
@@ -466,6 +468,10 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
       } catch {}
     }
     return `This misses a chance to win ${won}.`;
+  }
+  if (USE_PUZZLER_MOTIFS && bestPv?.[0] === bestUci) {
+    const pz = explainPuzzlerMisses(fenBefore, bestPv);
+    if (pz) return pz.text;
   }
   return offer?.text ?? '';
 }
@@ -1211,6 +1217,10 @@ export function explainMove({
         }
       }
       if (replyAct && replyAct !== 'This allows a strong check.') return replyAct;
+      if (USE_PUZZLER_MOTIFS && replyPv?.[0] === replyUci) {
+        const pz = explainPuzzlerAllows(fenBefore, uci, replyPv);
+        if (pz) return explainAlso(pz.text);
+      }
       const fallback = replyAct || outcomeFallback(label, true, bestScore, playedScore, me);
       if (fallback === STRONG_REPLY_FALLBACK && bestUci !== uci) {
         const retreat = detectSavesPiece(fenBefore, bestUci, { allowLosingCaptures: true });
