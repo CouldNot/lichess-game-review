@@ -390,6 +390,24 @@ function forkFollowedByCapture(fen, pv) {
   } catch { return null; }
 }
 
+/** A checking fork can win its other target on the following move. */
+function winningCheckingFork(fen, pv) {
+  if (!pv?.[2]) return null;
+  const fork = moveOnBoard(fen, pv[0]);
+  if (!fork?.san.endsWith('+')) return null;
+  const targets = detectForkTargets(fen, pv[0]);
+  if (!targets?.some((target) => target.captured === 'k')) return null;
+  const defense = moveOnBoard(fork.after, pv[1]);
+  const payoff = defense && moveOnBoard(defense.after, pv[2]);
+  // Report the main target, rather than a smaller capture the defender concedes.
+  const mainTarget = targets.find((target) => target.captured !== 'k');
+  if (!payoff?.captured || payoff.from !== fork.to
+    || mainTarget?.to !== payoff.to || mainTarget.captured !== payoff.captured
+    || defense.from === payoff.to || defense.to === payoff.to) return null;
+  const gain = netCaptureValue(payoff) - (VAL[defense.captured] ?? 0);
+  return gain >= VAL[payoff.captured] ? { gain, piece: NAMES[payoff.captured] } : null;
+}
+
 function winningForkSequence(fen, pv) {
   return forkFollowedByCapture(fen, pv) || winningDelayedFork(fen, pv)
     || pawnForkForcesExchange(fen, pv) || forkOnPawnDefender(fen, pv);
@@ -1196,6 +1214,22 @@ function winningCheckContinuation(fen, uci, pv) {
     const settledGain = Math.min(gain, pvNetMaterialChange(fen, pv, color)?.netDelta ?? 0);
     return settledGain > 0 ? { kind, gain: settledGain, piece: settledGain >= VAL[wonPiece] ? NAMES[wonPiece] : null } : null;
   } catch { return null; }
+}
+
+/** A check can uncover a queen attack and retain it until the queen is lost. */
+export function exposesQueenToDiscoveredAttack({ fenBefore, fenAfter, uci, bestUci, bestPv, replyUci, replyPv }) {
+  if (!bestUci || uci === bestUci || !replyPv?.[2] || replyPv[0] !== replyUci || bestPv?.[0] !== bestUci) return false;
+  const threat = moveOnBoard(fenAfter, replyUci);
+  if (!threat?.san.endsWith('+')) return false;
+  const discovery = detectedDiscovery(fenAfter, replyUci);
+  if (discovery?.kind !== 'attack' || discovery.target !== 'queen') return false;
+  const line = pvNetMaterialChange(fenAfter, replyPv, threat.color, { ...discovery, fenBefore });
+  if (!line?.settledTargetCapture || line.netDelta < VAL.n) return false;
+  const best = moveOnBoard(fenBefore, bestUci);
+  if (!best) return false;
+  const sameThreat = detectedDiscovery(best.after, replyUci);
+  if (sameThreat?.targetSq === discovery.targetSq) return false;
+  return !(pvNetMaterialChange(best.after, bestPv.slice(1), threat.color, { ...discovery, fenBefore })?.settledTargetCapture);
 }
 
 /** A check can set up a discovered double attack whose moving piece wins the second target. */
@@ -2890,8 +2924,10 @@ function explainMissedTactic({ fenBefore, fenAfter, uci, bestUci, bestScore, bes
     if (skewer && skewer.gain > (winningDelayedSkewer(fenBefore, [uci, ...(replyPv ?? [])])?.gain ?? 0)) {
       return explainDelayedSkewer(skewer, 'This misses an opportunity to win');
     }
-    const fork = winningForkSequence(fenBefore, bestPv);
-    if (fork && fork.gain > (winningForkSequence(fenBefore, [uci, ...(replyPv ?? [])])?.gain ?? 0)) {
+    const playedLine = [uci, ...(replyPv ?? [])];
+    const fork = winningForkSequence(fenBefore, bestPv) || winningCheckingFork(fenBefore, bestPv);
+    const playedFork = fork && (winningForkSequence(fenBefore, playedLine) || winningCheckingFork(fenBefore, playedLine));
+    if (fork && fork.gain > (playedFork?.gain ?? 0)) {
       return explainForkWin(fork, 'This misses an opportunity to win');
     }
   }
@@ -3399,7 +3435,7 @@ function addMissedOpportunity(primary, { fenBefore, uci, bestUci, bestScore }) {
 
 /** Generate a concise, notation-free coach message aligned with the board arrow. */
 export function explainMove({
-  ply = 20, label, san, uci, color, tacticalError, exposesSkewer, exposesQueen,
+  ply = 20, label, san, uci, color, tacticalError, exposesSkewer, exposesQueen, discoveredQueenLoss,
   fenBefore, fenAfter, bestUci, bestScore, bestPv, playedScore, secondScore,
   replyUci, replyScore, replyPv,
   prevLabel, prevUci, prevCaptured, openingName,
@@ -3422,6 +3458,7 @@ export function explainMove({
     return 'This misses an opportunity to deliver a ladder mate.';
   }
 
+  if (discoveredQueenLoss) return 'This leads to losing a queen.';
   if (exposesQueen) return 'This gives away a free queen.';
 
   if ((label === 'mistake' || label === 'miss' || label === 'inaccuracy')

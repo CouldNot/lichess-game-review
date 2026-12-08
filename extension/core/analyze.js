@@ -323,7 +323,7 @@ export function labelPlies(input, params, { openingName = null } = {}) {
     const replyUci = p.reply ?? null;
     const tacticalError = labels[i].label === 'blunder'
       || (labels[i].label === 'mistake' && ((p.deepMaterial ?? p.playedMaterial ?? 0) <= -1 || Boolean(p.allowsMate) || Boolean(p.allowsFork)
-        || Boolean(labels[i].losesQueenAfterEvasion) || Boolean(labels[i].exposesSkewer || labels[i].exposesQueen)));
+        || Boolean(labels[i].losesQueenAfterEvasion) || Boolean(labels[i].exposesSkewer || labels[i].exposesQueen || labels[i].discoveredQueenLoss)));
     return {
       ply: p.ply, color: p.color, san: p.san, uci: p.uci,
       from: p.uci.slice(0, 2), to: p.to,
@@ -346,6 +346,7 @@ export function labelPlies(input, params, { openingName = null } = {}) {
       ply: p.ply,
       label: p.label, san: p.san, uci: p.uci, color: p.color,
       keyMoment: keys[i], tacticalError: p.tacticalError, exposesSkewer: labels[i].exposesSkewer, exposesQueen: labels[i].exposesQueen,
+      discoveredQueenLoss: labels[i].discoveredQueenLoss,
       fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
       bestUci: p.best, bestScore: (input[i].verifiedMissedMate ?? input[i].best)?.score ?? null,
       bestPv: (input[i].verifiedMissedMate ?? input[i].best)?.pv ?? null,

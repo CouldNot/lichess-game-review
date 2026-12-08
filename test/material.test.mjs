@@ -274,3 +274,25 @@ test('an immediate free queen and a verified missed mate remain significant in l
   const [unverified] = labelPlies([position(mateFen.replace('2q5', '1Rq5'), 'Rg5', mateInputs)]);
   assert.notEqual(unverified.label, 'miss');
 });
+
+test('a verified discovered queen loss stays a tactical mistake when expected points saturate', async () => {
+  const { labelPlies } = await import('../extension/core/analyze.js');
+  const { arrowForPly } = await import('../extension/core/keymoments.js');
+  const { Chess } = await import('../extension/vendor/chess.js');
+  const fenBefore = '5bnr/pQ3ppp/n3pk2/qp6/2pP4/1BN4P/PPPB1PP1/R3K2R b KQ - 4 14';
+  const chess = new Chess(fenBefore);
+  const move = chess.move('cxb3');
+  const args = {
+    ply: 28, color: 'black', uci: move.lan, san: move.san, to: move.to, captured: true, legalMoves: 30, book: false,
+    fenBefore, fenAfter: move.after,
+    best: { uci: 'f8b4', score: { cp: -717 }, pv: ['f8b4', 'c3e4', 'f6g6', 'c2c3'] },
+    second: { uci: 'a5c7', score: { cp: -730 } }, played: { cp: -1372 },
+    reply: 'c3d5', replyScore: { cp: 1372 }, replyPv: ['c3d5', 'e6d5', 'b7c6', 'f6e7', 'd2a5', 'f7f5'],
+  };
+  const [review] = labelPlies([args]);
+  assert.equal(review.label, 'mistake');
+  assert.equal(review.explanation, 'This leads to losing a queen.');
+  assert.deepEqual(arrowForPly(review, 'black'), { from: 'c3', to: 'd5', color: 'red' });
+  const [short] = labelPlies([{ ...args, replyPv: args.replyPv.slice(0, 4) }]);
+  assert.equal(short.label, 'good');
+});

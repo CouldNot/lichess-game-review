@@ -1,7 +1,7 @@
 import { Chess } from '../vendor/chess.js';
 // Deterministic move classification. Pure function of the game's moves and engine output.
 import { CLASSIFY } from './config.js';
-import { exposesPieceToWinningSkewer, exposesQueenToFreeCapture } from './explain.js';
+import { exposesPieceToWinningSkewer, exposesQueenToDiscoveredAttack, exposesQueenToFreeCapture } from './explain.js';
 import { ladderMateInLine } from './ladder.js';
 import { queenLossAfterEvasion } from './evasion.js';
 import { expectedPoints as epOf, negate, mapScore } from './winprob.js';
@@ -26,6 +26,15 @@ export function freeQueenMistake(p, label) {
     && (p.played?.mate < 0 || p.played?.cp < p.best.score.cp)
     && exposesQueenToFreeCapture({
       fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci, bestUci: p.best.uci, replyUci: p.reply,
+    });
+}
+
+export function discoveredQueenMistake(p, label) {
+  return ['excellent', 'good', 'inaccuracy'].includes(label) && p.best?.score?.cp < 0
+    && p.played?.cp < p.best.score.cp
+    && exposesQueenToDiscoveredAttack({
+      fenBefore: p.fenBefore, fenAfter: p.fenAfter, uci: p.uci,
+      bestUci: p.best.uci, bestPv: p.best.pv, replyUci: p.reply, replyPv: p.replyPv,
     });
 }
 
@@ -135,6 +144,8 @@ export function classifyPlies(plies, P = CLASSIFY) {
 
     if (missedForcingMateInTwo(p, label)) return out.push({ label: 'miss', loss, gap });
     if (freeQueenMistake(p, label)) return out.push({ label: 'mistake', loss, gap, exposesQueen: true });
+
+    if (discoveredQueenMistake(p, label)) return out.push({ label: 'mistake', loss, gap, discoveredQueenLoss: true });
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.

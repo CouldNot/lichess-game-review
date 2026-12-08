@@ -2098,3 +2098,18 @@ test('a free pawn capture can also defend against mate on the next move', () => 
     fenAfter: args.fenAfter.replace('4Q2p', 'Q6p'),
   }), /prevents checkmate/);
 });
+
+test('a missed checking fork names the piece won on the next turn', () => {
+  const args = {
+    label: 'miss', color: 'white', san: 'Qe2', uci: 'f3e2',
+    fenBefore: 'r3kbnr/p4ppp/n1p1p3/qp6/3P4/1BN2Q1P/PPP2PP1/R1B1K2R w KQkq - 2 10',
+    fenAfter: 'r3kbnr/p4ppp/n1p1p3/qp6/3P4/1BN4P/PPP1QPP1/R1B1K2R b KQkq - 3 10',
+    bestUci: 'f3c6', bestPv: ['f3c6', 'e8e7', 'c6a8'], replyUci: 'g8f6', replyPv: ['g8f6', 'c1d2'],
+  };
+  assert.equal(explainMove(args), 'This misses an opportunity to win a rook through a fork.');
+  assert.doesNotMatch(explainMove({ ...args, bestPv: args.bestPv.slice(0, 2) }), /win a rook/);
+  const moveRook = (fen) => fen.replace('r3kbnr', '1r2kbnr').replace('KQkq', 'KQk');
+  assert.doesNotMatch(explainMove({
+    ...args, fenBefore: moveRook(args.fenBefore), fenAfter: moveRook(args.fenAfter),
+  }), /win a rook/);
+});
