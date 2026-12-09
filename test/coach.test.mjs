@@ -11,6 +11,47 @@ import { renderCoach } from '../extension/core/coach/render.js';
 import { coachRegressions, refinementRegressions, nuanceRegressions, polishRegressions,
   attributionRegressions } from './fixtures/coach-regressions.mjs';
 
+test('a move that clears the bishop’s next check explains the opening of the diagonal', () => {
+  const args = {
+    label: 'great', ply: 31, fenBefore: '2r3nr/pp4pp/1kn5/8/1pB2Q2/P7/2PP1PPP/qNB1K2R w K - 11 16',
+    uci: 'd2d3', playedScore: { cp: 317 },
+  };
+  for (const replyPv of [['c8e8', 'c1e3', 'e8e3', 'f4e3'], ['a1f6', 'c1e3', 'b6a5']]) {
+    const { text, primary } = explainMoveDebug({ ...args, replyPv });
+    assert.equal(text, 'This opens the bishop’s diagonal.');
+    assert.equal(primary.plyDepth, 0);
+  }
+  const quiet = explainMoveDebug({ ...args, replyPv: ['a1f6', 'c1d2'] });
+  assert.equal(quiet.text, 'This advances the passed pawn.');
+  assert.ok(!quiet.candidates.some(({ id }) => id === 'opens_piece_lines'));
+});
+
+test('a passed pawn nearing promotion leads over a line it also opens', () => {
+  const positions = [
+    { fenBefore: '3r3n/3k4/8/3P4/2B5/8/3R4/6K1 w - - 0 35', uci: 'd5d6', replyPv: ['h8f7', 'c4e6'] },
+    { fenBefore: '1r5n/8/1PB5/B3k3/8/8/8/6K1 w - - 0 35', uci: 'b6b7', replyPv: ['h8f7', 'a5c7'] },
+  ];
+  for (const position of positions) {
+    const result = explainMoveDebug({ ...position, label: 'best', ply: 69 });
+    assert.equal(result.text, 'This advances the passed pawn.');
+    assert.ok(result.candidates.some(({ id }) => id === 'opens_piece_lines'));
+  }
+});
+
+test('a concrete defense or trade still leads when the move also opens a line', () => {
+  const positions = [
+    { label: 'best', fenBefore: 'r3k2r/pp3ppb/2p1p2p/4P2P/2B2P2/2P1b1N1/PP4PK/R2R4 w kq - 0 18',
+      uci: 'd1f1', replyPv: ['a8d8', 'a1e1'], text: 'This protects the threatened pawn.' },
+    { label: 'great', fenBefore: 'r4rk1/bppnq3/p2p3p/3PP1pn/PP3p2/1QP2NB1/3N1PPP/R3R1K1 w - - 0 19',
+      uci: 'e5d6', replyPv: ['e7d6', 'e1e6'], text: 'This trades pawns.' },
+  ];
+  for (const { text, ...position } of positions) {
+    const result = explainMoveDebug({ ...position, ply: 35 });
+    assert.equal(result.text, text);
+    assert.ok(result.candidates.some(({ id }) => id === 'opens_piece_lines'));
+  }
+});
+
 test('Qd7 ignores the threatened bishop and misses the free queen', () => {
   const text = explainMove(coachRegressions.q4m0Mof9);
   assert.match(text, /threat on the bishop/);
@@ -503,6 +544,7 @@ test('Be6 gets credit for the bishop move ahead of the knight attack in the PV',
   assert.equal(primary.plyDepth, 0);
   assert.match(text, /bishop.*center|develops the bishop/);
   assert.doesNotMatch(text, /queen/);
+  assert.ok(!candidates.some(({ id }) => id === 'opens_piece_lines'));
   assert.ok(!candidates.some((fact) => fact.branch === 'played' && fact.plyDepth >= 2));
 });
 

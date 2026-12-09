@@ -90,12 +90,17 @@ function score(fact, args, preference, events, facts) {
     && candidate.id === 'forcing_checks' && candidate.meta.checkCount >= 2 && candidate.plyDepth <= 1);
   const exchangeDetail = fact.meta.afterExchange ? 10 : 0;
   const recoveredMaterial = fact.id === 'clean_recapture' ? 4 * (fact.meta.capture?.capturedValue ?? 0) : 0;
+  const witnessedOpening = fact.id === 'opens_piece_lines' && fact.meta.sliderFrom;
+  const advancedPasser = fact.id === 'advances_passer' && fact.branch === 'played' && fact.plyDepth === 0
+    && (fact.meta.actor === 'w' ? /[67]$/ : /[23]$/).test(fact.squares[1])
+    && facts.some((candidate) => candidate.id === 'opens_piece_lines' && candidate.meta.sliderFrom);
+  const relevance = witnessedOpening ? 59 : (RELEVANCE[fact.id] ?? 0) + (advancedPasser ? 10 : 0);
   const checkingDiscovery = fact.id === 'discovered_check' && (fact.meta.enPassant || fact.meta.doubleCheck) ? 42 : 0;
   const depth = MATES.has(fact.id) ? fact.plyDepth : sequenceStart(fact, facts);
   const decay = 0.77 ** Math.max(0, depth - 2);
   const overshadowed = events.get(fact.branch)?.some((event) => event.ply < payoffDepth(fact) && event.magnitude > material);
   const weight = overshadowed ? decay * 0.25 : decay;
-  return Math.round(((RELEVANCE[fact.id] ?? 0) * fact.confidence
+  return Math.round((relevance * fact.confidence
     + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pawnAttack + pressure + evasion + concession + forced + witnessedDetail
     - isolatedCheck - (forcingLead ? 24 : 0) + exchangeDetail + recoveredMaterial + checkingDiscovery
     + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
@@ -165,6 +170,14 @@ export function rankFacts(facts, args) {
       // A verified follow-up can support the explanation, but the played move leads.
       const followUpScore = Math.round(fact.score * 0.35 ** (fact.plyDepth / 2));
       fact.score = bestImmediate === -Infinity ? followUpScore : Math.min(followUpScore, bestImmediate - 1);
+    }
+    const lineOpening = candidates.find((fact) => fact.id === 'opens_piece_lines' && fact.meta.sliderFrom);
+    if (lineOpening) {
+      const strongest = Math.max(-Infinity, ...candidates.filter((fact) => fact.branch === 'played'
+        && (['trade', 'tactic', 'mate'].includes(fact.domain)
+          || ['kicks_piece', 'defends_piece', 'saves_piece', 'blocks_attack', 'castles'].includes(fact.id)))
+        .map((fact) => fact.score));
+      if (strongest !== -Infinity) lineOpening.score = Math.min(lineOpening.score, strongest - 1);
     }
   }
   candidates.sort((a, b) => b.score - a.score || a.plyDepth - b.plyDepth);

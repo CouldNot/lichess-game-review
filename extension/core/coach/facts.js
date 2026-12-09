@@ -1139,6 +1139,41 @@ function followUpFacts(line, add) {
     { piece: name, target: tempo.piece, targetId: tempo.square, effect: 'tempo_attack' }, 0, 0.9);
 }
 
+function witnessedLineOpening(nodes, facts, add) {
+  const [played, , slider] = nodes;
+  if (!slider || slider.mover === played.mover || !RAYS[slider.move.piece]) return;
+  const { from, to, piece, color } = slider.move;
+  const cleared = played.move.from;
+  const df = Math.sign(file(to) - file(from));
+  const dr = Math.sign(rank(to) - rank(from));
+  const distance = Math.max(Math.abs(file(to) - file(from)), Math.abs(rank(to) - rank(from)));
+  const step = Math.max(Math.abs(file(cleared) - file(from)), Math.abs(rank(cleared) - rank(from)));
+  if (step === 0 || step >= distance || square(file(from) + step * df, rank(from) + step * dr) !== cleared
+    || rootMoveCause(nodes, slider) !== 'movement') return;
+
+  const checks = slider.after.inCheck();
+  const blocks = slider.before.inCheck() && !slider.victim && !canCapture(slider.after, to);
+  const winsCapture = captureOutcome(nodes, slider)?.netGain > 0;
+  const tactics = facts.some((fact) => fact.branch === 'played' && fact.plyDepth === 2
+    && ['pin', 'fork', 'skewer'].includes(fact.id));
+  if (!checks && !blocks && !winsCapture && !tactics) {
+    if (canCapture(slider.after, to)) return;
+    const attacks = slider.after.board().flat().some((target) => target && target.color !== color && target.type !== 'k'
+      && attackRelationship(slider, target)?.id === 'attacks_piece');
+    if (!attacks && !mateInOne(asTurn(slider.after, color))?.startsWith(to)) return;
+  }
+
+  if (!facts.some((fact) => fact.id === 'sound_sacrifice') && played.after.board().flat().some((p) => {
+    if (!p || p.color !== color || p.type === 'k' || canCapture(played.after, p.square) < VALUES[p.type]) return false;
+    const origin = p.square === played.move.to ? cleared : p.square;
+    return canCapture(played.before, origin) < VALUES[p.type];
+  })) return;
+
+  const name = NAMES[piece];
+  add('opens_piece_lines', 'positional', played, [name], [cleared, from, to],
+    { piece: name, sliderFrom: from, sliderTo: to, checks, positionSquares: [from] });
+}
+
 function settledExchange(nodes, start, add) {
   const opener = nodes[start];
   const color = opener.move.color;
@@ -1292,6 +1327,7 @@ export function extractFacts(args) {
       }
     }
     soundSacrifice(played, args, own);
+    if (IMMEDIATE_MOVE_LABELS.has(label)) witnessedLineOpening(played, facts, own);
   } else if (fenAfter && !fenBefore) {
     lines.reply = traceLine(fenAfter, lineWith(replyUci, replyPv));
     extractMoveConcepts(lines.reply, 0, ply + 1, args.replyScore, collector(facts, 'reply', 'allows', lines.reply));

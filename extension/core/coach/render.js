@@ -124,7 +124,8 @@ const POSITIONAL = {
   safer_king_evasion: () => ['answer the check by putting the king under less pressure', ''],
   king_has_room: () => ['move the king to a square with more escape routes', ''],
   more_active_piece: ({ piece }) => [`give the ${piece} more room to move`, ''],
-  opens_piece_lines: ({ piece }) => [`open up lines for the ${piece}`, ''],
+  opens_piece_lines: ({ piece, sliderFrom }) => [`open up lines for the ${piece}`, sliderFrom
+    ? piece === 'bishop' ? 'opens the bishop’s diagonal' : `opens a line for the ${piece}` : ''],
   challenges_pawn: (meta) => [`challenge ${targetPawn(meta)} directly`, ''],
   backs_piece_with_pawn: ({ target }) => [`give the ${target} pawn support`, ''],
   centralizes_piece: ({ piece }) => [`use the ${piece} to control more of the center`, ''],

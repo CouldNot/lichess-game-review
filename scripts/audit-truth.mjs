@@ -443,6 +443,10 @@ function auditCoachFacts(args, debug, push) {
   }
   const root = lines.played[0];
   const primary = debug.primary;
+  if (/\bThis opens (?:the bishop’s diagonal|a line for the (?:rook|queen))\b/i.test(debug.text)
+    && !selected.some((fact) => fact.id === 'opens_piece_lines' && fact.branch === 'played' && fact.meta.sliderFrom)) {
+    push('LINE_OPENING_WITHOUT_WITNESS', 'line-opening copy has no played clearance fact');
+  }
   const immediate = debug.candidates.some((fact) => fact.branch === 'played' && fact.plyDepth === 0);
   const plainAttack = debug.text.match(new RegExp(`^This attacks the (?:opposing )?${PIECE_RE}\\b`, 'i'));
   if (primary?.id === 'attacks_piece' && primary.branch === 'played' && primary.meta.target === 'pawn'
@@ -744,7 +748,22 @@ function auditCoachFacts(args, debug, push) {
         fail('the rook has neither a target on the seventh nor a confined enemy king');
       }
     }
-    if (id === 'improves_mobility' || id === 'more_active_piece' || id === 'opens_piece_lines') {
+    if (id === 'opens_piece_lines' && meta.sliderFrom) {
+      const follow = line[2];
+      const [sf, sr] = sqToCoords(meta.sliderFrom);
+      const [tf, tr] = sqToCoords(meta.sliderTo);
+      const [bf, br] = sqToCoords(node.move.from);
+      const vertical = tf === sf;
+      const fraction = vertical ? (br - sr) / (tr - sr) : (bf - sf) / (tf - sf);
+      const clearsRay = fraction > 0 && fraction < 1
+        && sf + (tf - sf) * fraction === bf && sr + (tr - sr) * fraction === br;
+      if (branch !== 'played' || plyDepth !== 0 || !positive || !follow || !'brq'.includes(follow.move.piece)
+        || follow.move.from !== meta.sliderFrom || follow.move.to !== meta.sliderTo
+        || meta.piece !== PIECE_NAME[follow.move.piece] || meta.checks !== follow.after.inCheck()
+        || !clearsRay || !hasRootCause(line, { id, plyDepth: 2, meta: { rootCause: 'movement' } })) {
+        fail('the next slider move does not use a ray cleared by the played move');
+      }
+    } else if (id === 'improves_mobility' || id === 'more_active_piece' || id === 'opens_piece_lines') {
       const { from, to, color } = node.move;
       const destination = id === 'improves_mobility' ? to : meta.positionSquares.at(-1);
       const origin = id === 'improves_mobility' ? from : meta.targetId;
