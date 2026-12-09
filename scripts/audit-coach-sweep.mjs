@@ -1,5 +1,6 @@
 // Replay cached evaluations without starting Stockfish. With --input, replay only
 // the selected previously classified positions and keep their stable corpus keys.
+// Pass --corpus=/tmp/fresh.json to replay a cohort from prepare-coach-games.mjs.
 import fs from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -39,7 +40,7 @@ if (!isMainThread) {
   const output = option('output');
   if (!output) throw new Error('Pass --output=/path/to/sweep.json');
   const data = input ? { positions: JSON.parse(fs.readFileSync(input, 'utf8')) } : {
-    ...loadCorpus(), book: JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8')),
+    ...loadCorpus(option('corpus')), book: JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8')),
   };
   const source = data.positions ?? data.games;
   const workers = Math.min(availableParallelism(), 8, Math.max(1, source.length));

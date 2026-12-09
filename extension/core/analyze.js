@@ -237,6 +237,7 @@ export function preparePlies(sans, book) {
       uci: m.from + m.to + (m.promotion || ''),
       to: m.to,
       captured: Boolean(m.captured),
+      capturedPiece: m.captured ?? null,
       legalMoves,
       book: isBook,
       bookOpening: isBook ? currentOpening : null,
@@ -310,6 +311,18 @@ export function classificationInput(prepared, evals) {
   });
 }
 
+function previousCaptures(input, index) {
+  const captures = [];
+  for (let i = index - 1; input[i]?.capturedPiece; i -= 2) {
+    const capture = input[i];
+    captures.push({ to: capture.to, captured: capture.capturedPiece });
+    // A checking capture that was itself recaptured can interrupt an exchange on another square.
+    const interruption = input[i - 1];
+    if (!interruption?.capturedPiece || !interruption.san.endsWith('+') || interruption.to !== capture.to) break;
+  }
+  return captures;
+}
+
 /** evals: Map fen -> [{uci, score, pv}, ...] (MultiPV lines, side-to-move POV). */
 export function buildReview(prepared, evals, params) {
   return labelPlies(classificationInput(prepared, evals), params);
@@ -370,6 +383,7 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
       prevLabel: i > 0 ? plies[i - 1].label : null,
       prevUci: i > 0 ? plies[i - 1].uci : null,
       prevCaptured: i > 0 ? Boolean(input[i - 1].captured) : false,
+      previousCaptures: previousCaptures(input, i),
       openingName: input[i].bookOpening ?? (input[i].book ? null : openingName),
     };
     if (lazyExplanations) return { ...p, keyMoment: keys[i], explanation: null, explainBranch: null, explainArgs };

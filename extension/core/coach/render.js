@@ -16,6 +16,10 @@ const tradeOffer = ({ piece, target }) => piece === target
   ? `a ${piece} trade` : `to trade a ${piece} for a ${target}`;
 
 function tactic(fact, verb, thirdPerson) {
+  if (fact.plyDepth >= 4 && !verb.endsWith('in the continuation')) {
+    if (fact.branch === 'allows') return `Later in the line, the opponent can ${verb}`;
+    if (fact.branch === 'misses') return `Later in the better line, you can ${verb}`;
+  }
   if (fact.branch === 'allows') return `This allows the opponent to ${verb}`;
   if (fact.branch === 'misses') return `This misses a chance to ${verb}`;
   if (fact.plyDepth > 0) return `The continuation can ${verb}`;
@@ -204,6 +208,7 @@ function describe(fact, args) {
     case 'pawn_offer_with_attack': return action(branch,
       `attack the ${target} by offering a pawn`, `attacks the ${target} and offers the pawn`);
     case 'offers_trade': return action(branch, `offer ${tradeOffer(meta)}`, `offers ${tradeOffer(meta)}`);
+    case 'king_capture_skewer': return `This allows a ${piece} sacrifice. Taking it with the king allows a ${attacker} skewer on the king and ${target}`;
     case 'prevents_material_loss': {
       if (meta.action === 'saves_piece') return `This moves the threatened ${target} to safety`;
       if (meta.action === 'blocks_attack') return `This cuts off the attack on the ${target}`;
@@ -235,10 +240,14 @@ function describe(fact, args) {
       : `The opponent’s ${attacker} gains a line into the king’s shelter`;
     case 'promotion_threat': return action(branch, 'threaten to promote the pawn', 'threatens to promote the pawn');
     case 'promotion_stoppage':
+      if (branch === 'played' && fact.plyDepth === 0 && meta.capturePly > 0) {
+        return `This promotes the pawn, and if the ${target} takes the new ${meta.promotedTo}, you can take it in return`;
+      }
       if (branch === 'allows') return `Stopping the pawn’s promotion costs the ${target} in this line`;
       return tactic(fact, `win the ${target} after it gets in the way of promotion`,
         `threatens promotion, and stopping the pawn costs the opponent a ${target} in this line`);
     case 'pawn_promotion': {
+      if (fact.plyDepth >= 4 && !meta.givesCheck) return tactic(fact, 'get a pawn to promotion', 'gets a pawn to promotion');
       const what = `${article(meta.promotedTo)} ${meta.promotedTo}${meta.givesCheck ? ' with check' : ''}`;
       return fact.plyDepth === 0 && branch === 'played'
         ? `This promotes the pawn to ${what}`
@@ -288,7 +297,7 @@ function describe(fact, args) {
       }
       const prize = tacticalPrize(fact);
       const payoff = `win ${prize} with a fork on the ${meta.otherTarget} and ${target}`;
-      return tactic(fact, payoff, `forks the ${target} and ${meta.otherTarget}, winning ${prize}`);
+      return tactic(fact, payoff, `forks the ${meta.otherTarget} and ${target}, winning ${prize}`);
     }
     case 'pin': {
       const price = tacticalPrice(fact);
@@ -378,8 +387,9 @@ export function renderCoach({ primary, secondary }, args) {
       return `${first}. A ${secondary.meta.checks[1].piece} check can follow.`;
     }
     const pieces = materialPayoff(primary);
-    const subject = primary.branch === 'allows' ? 'The opponent can use' : primary.branch === 'misses' ? 'The better line would use' : 'This uses';
-    return `${subject} ${checkingPhrase(secondary.meta)} to ${pieces ? `win ${pieces}` : 'come out ahead in material'}.`;
+    const subject = primary.branch === 'allows' ? 'the opponent can use' : primary.branch === 'misses' ? 'you could use' : 'you can use';
+    const context = primary.branch === 'misses' ? 'In the better line' : 'In the continuation';
+    return `${context}, ${subject} ${checkingPhrase(secondary.meta)} to ${pieces ? `win ${pieces}` : 'come out ahead in material'}.`;
   }
   if (secondary.id === 'opens_king_line') {
     const { attacker, direction, checks } = secondary.meta;

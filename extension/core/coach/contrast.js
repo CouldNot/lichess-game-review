@@ -9,7 +9,7 @@ const GAINS = new Set([
 ]);
 const SHIELD = new Set(['shatters_king_shield', 'weakens_king_shield']);
 export const ERROR_LABELS = new Set(['blunder', 'mistake', 'miss', 'inaccuracy']);
-export const IMMEDIATE_MOVE_LABELS = new Set(['good', 'excellent', 'best']);
+export const IMMEDIATE_MOVE_LABELS = new Set(['good', 'excellent', 'best', 'great', 'brilliant']);
 export const PAWN_WEAKNESSES = new Set(['doubled_pawns', 'isolated_pawn', 'backward_pawn']);
 
 function shared(fact, alternative) {
@@ -21,7 +21,8 @@ function shared(fact, alternative) {
     return alternative.materialDelta >= fact.materialDelta
       || alternative.id === fact.id && alternative.materialDelta >= fact.materialDelta - 0.5;
   }
-  if (MATES.has(fact.id)) return MATES.has(alternative.id) && alternative.meta.mateIn <= fact.meta.mateIn + 1;
+  if (MATES.has(fact.id)) return MATES.has(alternative.id)
+    && alternative.meta.mateIn <= fact.meta.mateIn + (fact.branch === 'misses' ? 0 : 1);
   if (SHIELD.has(fact.id)) {
     return SHIELD.has(alternative.id) && fact.meta.king === alternative.meta.king
       && (fact.id !== 'shatters_king_shield' || alternative.id === fact.id);
@@ -74,12 +75,15 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         return error && !bestOpponent.some((candidate) => shared(fact, candidate));
       case 'misses':
         if (MATES.has(fact.id) && args.playedScore?.mate > 0
-          && args.playedScore.mate <= fact.meta.mateIn + 1) return false;
+          && args.playedScore.mate <= fact.meta.mateIn) return false;
         if (PAWN_WEAKNESSES.has(fact.id) || ['check_evasion', 'passive_retreat'].includes(fact.id)) return false;
-        // Same-square capture with a different piece (e.g. Rxf7 vs Nxf7) didn't miss the capture if played still kept the material
-        if ((fact.id === 'free_capture' || fact.id === 'material_gain') && fact.plyDepth === 0
-          && args.uci?.slice(2, 4) && args.uci.slice(2, 4) === args.bestUci?.slice(2, 4)
-          && played.some((c) => GAINS.has(c.id) && c.materialDelta >= fact.materialDelta)) return false;
+        // A worse outcome after taking the same piece is a difference in the capture or its aftermath.
+        if (fact.id === 'free_capture' || fact.id === 'material_gain'
+          && (fact.meta.terms ? fact.meta.terms.wins.length === 1 && !fact.meta.terms.costs.length : fact.meta.namedGain)) {
+          if (fact.meta.targetId && lines.played?.some((node) =>
+            node.move.color === fact.meta.actor && node.victimId === fact.meta.targetId
+            && (node.ply <= fact.meta.capturePly || node.captureCost === 0))) return false;
+        }
         return error && lines.best.length > 0 && !played.some((candidate) => shared(fact, candidate));
       case 'played':
         if (SHIELD.has(fact.id) || ['opens_king_line', 'back_rank_weakness'].includes(fact.id)) {

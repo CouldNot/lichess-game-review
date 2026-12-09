@@ -132,6 +132,24 @@ test('render combines a breached shield and its consequence in at most two sente
   assert.equal(text.split('. ').length, 2);
 });
 
+test('king attack explanations require a surviving attacker and point to the opponent’s reply', () => {
+  const traded = explainMoveDebug({
+    label: 'mistake', fenBefore: 'r4qk1/2p1bp1p/p2p2p1/1p1Bp2n/3nP1Q1/P2P4/1PP2PPP/R3NRK1 b - - 0 16',
+    uci: 'f8c8', bestUci: 'h5f6', bestPv: ['h5f6', 'g4d1'], replyPv: ['g4c8', 'a8c8', 'g2g3'],
+  });
+  assert.ok(!traded.candidates.some(({ id }) => id === 'opens_king_line'));
+  const args = {
+    label: 'mistake', color: 'black', fenBefore: 'r2q2k1/pp4p1/3P1npp/2p5/2P5/2N4P/P2Q1PP1/4R1K1 b - - 0 22',
+    uci: 'f6d7', bestUci: 'd8f8', bestPv: ['d8f8', 'c3d5'], replyPv: ['d2d5', 'g8h8', 'e1e7', 'd7f6', 'd5c5'],
+    bestScore: { cp: -270 }, playedScore: { cp: -447 },
+  };
+  const attack = explainMoveDebug(args);
+  assert.equal(attack.primary.id, 'opens_king_line');
+  assert.equal(attack.primary.branch, 'allows');
+  assert.deepEqual(arrowForPly({ ...args, reply: 'd2d5', best: args.bestUci, explainBranch: attack.primary.branch }),
+    { from: 'd2', to: 'd5', color: 'blue' });
+});
+
 test('opening metadata is sanitized while progressive names remain readable', () => {
   const board = new Chess();
   const first = board.move('e4');
@@ -239,6 +257,85 @@ test('a profitable capture that is immediately recaptured names the compensation
   assert.doesNotMatch(exchange.text, /\bfree\b/i);
   assert.equal(exchange.primary.meta.capture.recapturedPiece, 'bishop');
   assert.equal(exchange.primary.meta.capture.cost, 3);
+});
+
+test('an immediate recapture accounts for the piece lost on the previous move', () => {
+  const args = {
+    label: 'best', fenBefore: 'r2qkbnr/pppb1ppp/2Bpp3/8/3PP3/5N2/PPP2PPP/RNBQK2R b KQkq - 0 5',
+    uci: 'd7c6', bestUci: 'd7c6', bestScore: { cp: -21 }, replyPv: ['d4d5'],
+    previousCaptures: [{ to: 'c6', captured: 'n' }],
+  };
+  const even = explainMoveDebug(args);
+  assert.ok(even.candidates.some(({ id }) => id === 'clean_recapture'));
+  assert.doesNotMatch(even.text, /free bishop|wins a bishop/);
+  const favorable = explainMoveDebug({ ...args, previousCaptures: [{ to: 'c6', captured: 'p' }] });
+  assert.match(favorable.text, /bishop for a pawn/);
+  assert.doesNotMatch(favorable.text, /\bfree\b/);
+});
+
+test('a checking capture and its recapture can interrupt an ongoing trade on another square', () => {
+  const sans = 'e4 Nf6 Nc3 g6 Nf3 Bg7 d4 d6 Bf4 Nc6 Bb5 e5 dxe5 dxe5 O-O Qxd1 Bxc6+ bxc6 Raxd1'.split(' ');
+  const prepared = preparePlies(sans, {});
+  const last = prepared.at(-1);
+  const evals = new Map(prepared.map(({ fenBefore, uci }) => [fenBefore, [{ uci, score: { cp: 0 }, pv: [uci] }]]));
+  evals.set(last.fenBefore, [{ uci: last.uci, score: { cp: -520 }, pv: [last.uci, 'e5f4'] }]);
+  evals.set(last.fenAfter, [{ uci: 'e5f4', score: { cp: 520 }, pv: ['e5f4'] }]);
+  const move = buildReview(prepared, evals).at(-1);
+  assert.match(move.explanation, /recaptures the queen/);
+});
+
+test('promotion and recapture account for the pawn invested, not the nominal queen value', () => {
+  const result = explainMoveDebug({
+    label: 'brilliant', fenBefore: '1r2kb1r/3p2pp/2p1b2n/p3p1pP/P3P1P1/2PR1PK1/1p1Q4/3R4 b k - 1 30',
+    uci: 'b2b1q', bestUci: 'b2b1r', playedScore: { cp: 742 },
+    replyPv: ['d1b1', 'b8b1', 'c3c4'],
+  });
+  assert.ok(!result.candidates.some(({ id }) => id === 'sound_sacrifice'));
+  assert.doesNotMatch(result.text, /queen as a sound sacrifice/);
+  assert.match(result.text, /promotes the pawn.*rook takes the new queen.*take it in return/);
+});
+
+test('positive tactical labels do not credit later quiet moves to the played move', () => {
+  const args = {
+    fenBefore: 'r1b3k1/1ppp2p1/p1n4p/8/1b6/4P3/PqPN1PPP/R2QKB1R w KQ - 4 13',
+    uci: 'f1c4', bestUci: 'f1c4', bestScore: { cp: 342 }, playedScore: { cp: 336 },
+    ply: 25, replyPv: ['g8h8', 'e1g1', 'd7d6', 'c4d5', 'c6e7'],
+  };
+  for (const label of ['great', 'brilliant']) {
+    const result = explainMoveDebug({ ...args, label });
+    assert.equal(result.primary.plyDepth, 0);
+    assert.doesNotMatch(result.text, /castl/);
+  }
+});
+
+test('a missed mate in one leads even when the played move still forces mate', () => {
+  const result = explainMoveDebug({
+    label: 'miss', fenBefore: '8/pk6/4p1p1/1p4np/8/2p5/rr6/6K1 b - - 1 50',
+    uci: 'c3c2', bestUci: 'a2a1', bestPv: ['a2a1'], bestScore: { mate: 1 },
+    playedScore: { mate: 2 }, replyPv: ['g1h2', 'b2b3', 'h2g2', 'c2c1q'],
+  });
+  assert.equal(result.primary.branch, 'misses');
+  assert.equal(result.primary.meta.mateIn, 1);
+  assert.match(result.text, /mate in one/);
+});
+
+test('a delayed capture of the same piece cannot be described as a missed free capture', () => {
+  const result = explainMoveDebug({
+    label: 'inaccuracy', fenBefore: 'q4rk1/pbppnppp/1p2pn2/4N3/1bPPPB2/1PN3P1/P4P1P/R2Q1RK1 b - - 0 12',
+    uci: 'd7d6', bestUci: 'b4c3', bestScore: { cp: 382 }, playedScore: { cp: 277 },
+    bestPv: ['b4c3', 'f4g5', 'c7c5', 'g5f6', 'g7f6'],
+    replyPv: ['e5g4', 'b4c3', 'g4f6', 'g7f6', 'a1c1', 'c3d4'],
+  });
+  assert.doesNotMatch(result.text, /misses a chance to capture a free knight/);
+  assert.ok(!result.candidates.some(({ id, branch }) => id === 'free_capture' && branch === 'misses'));
+});
+
+test('a post-exchange pawn gain charges the pawn already taken by the played move', () => {
+  const { facts } = extractFacts({
+    label: 'miss', fenBefore: 'r2q1b1r/2p2ppp/1pQ1pk2/p7/3p3P/BPPP3P/P3PP2/RN2K1N1 w Q - 2 12',
+    uci: 'c3d4', replyPv: ['f8a3', 'b1a3', 'd8d4', 'a1c1'],
+  });
+  assert.ok(!facts.some(({ id, branch }) => id === 'exchange_pawn' && branch === 'allows'));
 });
 
 
@@ -800,4 +897,73 @@ test('opposite lines name who owns each piece when both captures involve rooks',
     meta: { target: 'rook', capture: { cost: 0 } } });
   assert.equal(renderCoach({ primary: fact('hanging_piece', 'allows'), secondary: fact('free_capture', 'misses') }, {}),
     'This gives away your rook. You could have taken the opponent’s rook for free.');
+});
+
+test('a checking fork can win the forked piece when it takes the attacker', () => {
+  const args = {
+    label: 'best', ply: 78, uci: 'f7f5', fenBefore: '8/p4p1p/1p1bk1p1/4p3/P3B1KP/5P2/8/8 b - - 0 39',
+    replyPv: ['e4f5', 'g6f5', 'g4g3', 'e5e4', 'g3f2', 'h7h5', 'f2g1'],
+  };
+  const accepted = explainMoveDebug(args);
+  assert.equal(accepted.primary.id, 'fork');
+  assert.deepEqual(accepted.primary.squares, ['f5', 'e4', 'g4']);
+  assert.match(accepted.text, /forks the king and bishop, winning the bishop for a pawn/);
+  const declined = explainMoveDebug({ ...args, replyPv: ['g4h3', 'f5e4', 'f3e4', 'h7h5'] });
+  assert.equal(declined.primary.id, 'fork');
+  assert.equal(declined.text, accepted.text);
+  const unproved = explainMoveDebug({ ...args, replyPv: ['e4f5'] });
+  assert.ok(!unproved.candidates.some(({ id }) => id === 'fork'));
+});
+
+test('two recaptures of the same knight are distinguished by the real tactical consequence', () => {
+  const args = {
+    label: 'mistake', ply: 41, uci: 'c2d3', fenBefore: '4r1k1/ppp1qppp/4r3/7b/2NpP3/PP1n1PP1/2P2K1P/R3RQ2 w - - 0 21',
+    bestUci: 'f1d3', bestPv: ['f1d3', 'f7f5', 'd3d4', 'e8d8', 'd4c3', 'f5e4', 'f3f4', 'e6c6', 'a3a4', 'd8d5'],
+    bestScore: { cp: -101 }, replyUci: 'h5f3', replyPv: ['h5f3', 'f2g1', 'f3g4', 'h2h3', 'e6f6', 'f1g2'],
+    replyScore: { cp: 312 }, playedScore: { cp: -312 },
+  };
+  const review = explainMoveDebug(args);
+  assert.equal(review.primary.id, 'king_capture_skewer');
+  assert.equal(review.primary.branch, 'allows');
+  assert.match(review.text, /bishop sacrifice.*rook skewer on the king and queen/);
+  assert.ok(!review.candidates.some((fact) => fact.id === 'free_capture' && fact.meta.targetId === 'd3'));
+  assert.ok(explainMoveDebug({ ...args, replyUci: null, replyPv: [] }).candidates
+    .some((fact) => fact.id === 'changes_capturer'));
+});
+
+test('a pawn taken with check now is not a missed pawn capture later in the better line', () => {
+  const review = explainMoveDebug({
+    label: 'inaccuracy', ply: 61, uci: 'd4e4', fenBefore: '4k1r1/pr6/6q1/2B3p1/1P1Qp1p1/3P1PP1/8/2R2RK1 w - - 0 31',
+    bestUci: 'd4e5', bestPv: ['d4e5','e8d8','e5d5','d8e8','f3e4','g8h8','d5e5','e8d7'],
+    bestScore: { cp: 1527 }, playedScore: { cp: 602 },
+    replyPv: ['g6e4','f3e4','g8h8','c5d6','e8d8','f1f8','h8f8','d6f8'],
+  });
+  assert.doesNotMatch(review.text, /misses a chance to (?:win|capture) (?:a|the) (?:free )?pawn/);
+});
+
+test('off-square countercaptures count both pieces before claiming a free capture', () => {
+  const review = explainMoveDebug({
+    label: 'inaccuracy', ply: 50, uci: 'a5b4', fenBefore: 'r5k1/2q3pp/4p3/p1Pp1r2/QR1P4/4P3/3N1P1P/4K2R b K - 0 25',
+    bestUci: 'a8f8', bestPv: ['a8f8','b4b3','f5f2','e1d1','h7h5','d1c1','f2h2','h1h2','c7h2','a4d7'],
+    bestScore: { cp: -304 }, playedScore: { cp: -434 },
+    replyPv: ['a4a8','f5f8','a8a4','e6e5','a4b4','e5e4','b4b3','c7f7','h1f1','g8h8'],
+  });
+  assert.doesNotMatch(review.text, /take the rook for free/);
+  assert.ok(!review.candidates.some((fact) => fact.id === 'free_capture' && fact.branch === 'allows' && fact.meta.capturePly === 1));
+});
+
+test('a fork several moves into the reply does not bury an immediate missed fork', () => {
+  const args = {
+    label: 'miss', ply: 41, uci: 'e1e7', fenBefore: 'r4r2/5ppk/1p1Q4/p7/5P2/P5Pq/1Pn2K1P/4R2R w - - 1 21',
+    bestUci: 'd6d3', bestPv: ['d6d3','g7g6','d3c2','a8d8','e1e2','f8e8','e2e8','d8e8','c2c4','h7g8'],
+    bestScore: { cp: -37 }, playedScore: { cp: -696 },
+    replyPv: ['a8d8','d6c7','d8d2','e7e2','d2e2','f2e2','h3g2','e2d3','g2h1','c7c2'],
+  };
+  const { primary, secondary, text } = explainMoveDebug(args);
+  assert.equal(primary.id, 'fork');
+  assert.equal(primary.branch, 'misses');
+  assert.match(text, /win the knight with a fork on the king and knight/);
+  assert.equal(secondary, null);
+  const late = { ...primary, branch: 'allows', plyDepth: 7 };
+  assert.match(renderCoach({ primary: late }, args), /^Later in the line, the opponent can/);
 });

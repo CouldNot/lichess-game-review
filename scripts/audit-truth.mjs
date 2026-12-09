@@ -7,6 +7,7 @@
 //   npm run audit:truth -- --verbose       # Show up to 10 examples per bug class
 //   npm run audit:truth -- --rule=FAKE_DISCOVERED_ATTACK
 //   npm run audit:truth -- --strict        # Exit non-zero if any violation found
+//   npm run audit:truth -- --strict --corpus=/tmp/fresh.json  # Eval and game bundle from prepare-coach-games.mjs
 import fs from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -23,6 +24,7 @@ const args = process.argv.slice(2);
 const VERBOSE = args.includes('--verbose');
 const STRICT = args.includes('--strict');
 const RULE_FILTER = args.find((a) => a.startsWith('--rule='))?.slice('--rule='.length) || null;
+const CORPUS_PATH = args.find((a) => a.startsWith('--corpus='))?.slice('--corpus='.length);
 const MAX_EXAMPLES = VERBOSE ? 12 : 4;
 
 const PIECE_NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
@@ -244,12 +246,12 @@ function auditLine(fen, pv) {
   return line;
 }
 
-function witnessedCaptureCost(line, ply) {
+function witnessedCaptureCost(line, ply, priorCaptures = []) {
   const current = line[ply];
   if (!current?.move.captured) return null;
   const { move, after } = current;
   const victim = move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
-  const previous = line[ply - 1]?.move;
+  const previous = ply === 0 ? priorCaptures.find(({ to }) => to === victim) : line[ply - 1]?.move;
   const next = line[ply + 1]?.move;
   const takesPrevious = previous?.captured && previous.to === victim;
   const recaptured = next?.captured && next.to === move.to;
@@ -262,6 +264,25 @@ function witnessedCaptureCost(line, ply) {
 function moveVictim(move) {
   if (!move?.captured) return null;
   return move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
+}
+
+function witnessedMaterial(line, color) {
+  const end = line.at(-1);
+  if (!end) return 0;
+  const net = line.reduce((sum, { move }) => sum + (move.color === color ? 1 : -1)
+    * ((PIECE_VAL[move.captured] ?? 0) + (move.promotion ? PIECE_VAL[move.promotion] - 1 : 0)), 0);
+  return net + (end.move.captured || end.move.promotion
+    ? (end.move.color === color ? -1 : 1) * exchangeGain(end.after, end.move.to) : 0);
+}
+
+function startingSquare(line, depth, square) {
+  for (let i = depth - 1; i >= 0; i--) {
+    const { move } = line[i];
+    if (move.to === square) square = move.from;
+    else if (move.isKingsideCastle() && square === 'f' + move.from[1]) square = 'h' + move.from[1];
+    else if (move.isQueensideCastle() && square === 'd' + move.from[1]) square = 'a' + move.from[1];
+  }
+  return square;
 }
 
 function fenForSide(board, color) {
@@ -414,8 +435,9 @@ function auditCoachFacts(args, debug, push) {
     best: auditLine(args.fenBefore, best),
     reply: auditLine(args.fenAfter, reply),
   };
+  const priorCaptures = args.previousCaptures ?? [];
   const selected = [debug.primary, debug.secondary].filter(Boolean);
-  const positive = ['good', 'excellent', 'best'].includes(args.label);
+  const positive = ['good', 'excellent', 'best', 'great', 'brilliant'].includes(args.label);
   if (/\bby\b[^.]{1,35}\bby\b/i.test(debug.text)) {
     push('REPEATED_BY_PHRASE', 'a clause repeats “by” before the sentence ends');
   }
@@ -479,7 +501,7 @@ function auditCoachFacts(args, debug, push) {
   for (const claim of debug.text.matchAll(freeClaims)) {
     const target = (claim[1] || claim[2]).toLowerCase();
     const witness = selected.some(({ meta }) => meta.target === target
-      && witnessedCaptureCost(lines[meta.line], meta.capturePly) === 0);
+      && witnessedCaptureCost(lines[meta.line], meta.capturePly, meta.line === 'reply' ? [] : priorCaptures) === 0);
     if (!witness) push('FREE_CAPTURE_HAS_COST', `no zero-cost witness for the ${target} capture`);
   }
   for (const fact of debug.candidates) {
@@ -508,10 +530,24 @@ function auditCoachFacts(args, debug, push) {
     const square = payoff?.move.isEnPassant() ? payoff.move.to[0] + payoff.move.from[1] : payoff?.move.to;
     if (meta.capturePly != null && (!payoff?.move.captured || (meta.target && PIECE_NAME[payoff.move.captured] !== meta.target)
       || payoff.before.get(square)?.type !== payoff.move.captured)) fail('named victim was not actually captured');
+    if (branch === 'misses' && payoff?.move.captured && (id === 'free_capture' || id === 'material_gain'
+      && (meta.terms ? meta.terms.wins.length === 1 && !meta.terms.costs.length : meta.namedGain))) {
+      const target = startingSquare(line, meta.capturePly, moveVictim(payoff.move));
+      if (lines.played.some(({ move }, i) => move.color === payoff.move.color
+        && move.captured && startingSquare(lines.played, i, moveVictim(move)) === target
+        && (i <= meta.capturePly || witnessedCaptureCost(lines.played, i, priorCaptures) === 0))) {
+        fail('the played line already captured the named piece');
+      }
+    }
+    if (id === 'free_capture' && branch === 'allows' && meta.line === 'played' && meta.capturePly === 1
+      && root?.move.captured && moveVictim(payoff?.move) !== root.move.to) {
+      fail('the first reply countercaptures after an off-square capture, without accounting for both sides');
+    }
     if (payoff) {
-      const cost = witnessedCaptureCost(line, meta.capturePly);
+      const priorInGame = meta.line === 'reply' ? [] : priorCaptures;
+      const cost = witnessedCaptureCost(line, meta.capturePly, priorInGame);
       const value = PIECE_VAL[payoff.move.captured];
-      const prior = line[meta.capturePly - 1]?.move;
+      const prior = meta.capturePly === 0 ? priorInGame.find(({ to }) => to === square) : line[meta.capturePly - 1]?.move;
       const reply = line[meta.capturePly + 1]?.move;
       const names = [
         prior?.to === square && PIECE_NAME[prior.captured],
@@ -539,17 +575,22 @@ function auditCoachFacts(args, debug, push) {
     if (payoff && ['material_gain', 'fork', 'skewer', 'pin', 'discovered_attack', 'discovered_check',
       'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo', 'interference', 'x_ray', 'trapped_piece'].includes(id)) {
       const start = meta.materialStart ?? (branch === 'allows' && meta.line === 'played' ? 1 : 0);
-      const end = line.at(-1);
-      const net = line.slice(start).reduce((sum, n) => sum + (n.move.color === node.move.color ? 1 : -1)
-        * ((PIECE_VAL[n.move.captured] ?? 0) + (n.move.promotion ? PIECE_VAL[n.move.promotion] - 1 : 0)), 0)
-        + (end.move.captured || end.move.promotion
-          ? (end.move.color === node.move.color ? -1 : 1) * exchangeGain(end.after, end.move.to) : 0);
+      const previous = branch !== 'allows' && start === 0
+        ? priorCaptures.find(({ to }) => to === moveVictim(line[0].move)) : null;
+      const initialCost = PIECE_VAL[previous?.captured] ?? 0;
+      const net = witnessedMaterial(line.slice(start), node.move.color) - initialCost;
       if (net <= 0 || net !== materialDelta) fail(`settled line gain is ${net}, claimed ${materialDelta}`);
     }
     if (id === 'promotion_stoppage') {
-      const reply = line[meta.capturePly + 1]?.move;
-      if (!payoff?.move.promotion || reply?.to !== payoff.move.to || reply?.captured !== payoff.move.promotion
-        || meta.capture?.netGain <= 0) fail('promotion does not win material before being stopped');
+      const reply = line[plyDepth + 1]?.move;
+      const stopped = node.move.promotion && moveVictim(reply) === node.move.to && reply.captured === node.move.promotion;
+      const net = meta.capturePly === plyDepth ? meta.capture?.netGain
+        : payoff && meta.capturePly === plyDepth + 2 && moveVictim(payoff.move) === reply?.to
+        && exchangeGain(payoff.after, payoff.move.to) === 0
+          ? witnessedMaterial(line.slice(plyDepth, meta.capturePly + 1), node.move.color) : 0;
+      if (!stopped || net <= 0 || net !== materialDelta || PIECE_NAME[node.move.promotion] !== meta.promotedTo) {
+        fail('promotion does not win material when stopped');
+      }
     }
     if (id === 'promotion_threat') {
       const fen = node.fenAfter.split(' ');
@@ -586,8 +627,11 @@ function auditCoachFacts(args, debug, push) {
       }
       if (id === 'exchange_pawn') {
         const victim = moveVictim(payoff?.move);
-        const origin = line.slice(meta.exchangeStart, meta.capturePly).findLast((step) => step.move.to === victim)?.move.from ?? victim;
-        const net = exchange.reduce((sum, step) => sum + (step.move.color === actor ? 1 : -1) * PIECE_VAL[step.move.captured], 0);
+        const origin = startingSquare(line, meta.capturePly, victim);
+        const exchangeCost = branchStart === 1 && line[0].move.captured
+          ? PIECE_VAL[line[0].move.captured] - (line[0].move.promotion ? PIECE_VAL[line[0].move.promotion] - 1 : 0) : 0;
+        const net = exchange.reduce((sum, step) => sum + (step.move.color === actor ? 1 : -1) * PIECE_VAL[step.move.captured], 0)
+          - exchangeCost;
         const advanced = actor === 'w' ? Number(origin?.[1]) <= 3 : Number(origin?.[1]) >= 6;
         if (first?.move.captured !== second?.move.captured || PIECE_NAME[first?.move.captured] !== meta.traded
           || payoff?.move.color !== actor || payoff?.move.captured !== 'p' || meta.capturePly <= meta.exchangeStart + 1
@@ -777,6 +821,12 @@ function auditCoachFacts(args, debug, push) {
     }
     if (id === 'sound_sacrifice' && meta.offered && (exchangeGain(node.after, node.move.to)
       - (PIECE_VAL[node.move.captured] ?? 0) !== -materialDelta)) fail('offered piece cannot be won');
+    if (id === 'sound_sacrifice' && !meta.offered && payoff) {
+      const promotedValue = node.move.promotion ? PIECE_VAL[node.move.promotion] - PIECE_VAL.p : 0;
+      const investment = PIECE_VAL[payoff.move.captured] - (PIECE_VAL[node.move.captured] ?? 0)
+        - promotedValue - exchangeGain(payoff.after, payoff.move.to);
+      if (investment <= 0 || investment !== -materialDelta) fail('the offered material costs less than claimed');
+    }
     if (id === 'forcing_checks') {
       const priorKing = piecesOf(node.before, meta.victimColor, 'k')[0]?.square;
       const postKing = piecesOf(node.after, meta.victimColor, 'k')[0]?.square;
@@ -815,9 +865,33 @@ function auditCoachFacts(args, debug, push) {
       if (!rays.some((ray) => ray.sliderSq === squares[0]
         && (ray.pinnedSq ?? ray.frontSq) === squares[1] && ray.behindSq === squares[2])) fail('pin/skewer ray is absent');
     }
+    if (id === 'king_capture_skewer') {
+      const accept = applyUci(node.fenAfter, meta.acceptance);
+      const check = accept && applyUci(accept.fenAfter, meta.checkingMove);
+      const [offered, slider, target] = squares;
+      const victimColor = accept?.move.color;
+      const investment = (PIECE_VAL[accept?.move.captured] ?? 0) - (PIECE_VAL[node.move.captured] ?? 0);
+      const ray = check && findTruePinsAndSkewers(check.after, actor).skewers.some((entry) => entry.sliderSq === slider
+        && entry.frontSq === offered && entry.frontType === 'k' && entry.behindSq === target);
+      const responses = check?.after.moves({ verbose: true }) ?? [];
+      if (branch !== 'allows' || accept?.move.piece !== 'k' || moveVictim(accept?.move) !== offered
+        || PIECE_NAME[accept.move.captured] !== meta.piece || PIECE_NAME[check?.move.piece] !== meta.attacker
+        || !check.after.inCheck() || check.after.turn() !== victimColor || !ray || investment <= 0
+        || !responses.length || !responses.every((response) => {
+          const payoff = applyUci(response.after, slider + target);
+          return PIECE_NAME[payoff?.move.captured] === meta.target
+            && PIECE_VAL[payoff.move.captured] - exchangeGain(payoff.after, target) > investment;
+        })) fail('accepting the offer does not allow a profitable king skewer against all legal replies');
+    }
     if (id === 'fork') {
       const targets = directTargetsFrom(node.after, node.move.to, node.move.color);
       if (!squares.slice(1).every((sq) => targets.some((target) => target.sq === sq))) fail('fork does not attack both targets');
+      if (meta.winsOnRecapture && (meta.otherTarget !== 'king' || !node.after.inCheck()
+        || reply?.move.from !== squares[1] || moveVictim(reply?.move) !== node.move.to
+        || meta.capturePly !== plyDepth + 2 || moveVictim(payoff?.move) !== reply?.move.to
+        || !(meta.capture?.netGain > 0))) {
+        fail('the forked piece did not take the attacker and get profitably recaptured');
+      }
     }
     if (['forced_mate', 'back_rank_mate', 'smothered_mate'].includes(id)) {
       if (meta.score) {
@@ -864,7 +938,11 @@ function auditCoachFacts(args, debug, push) {
     if (id === 'opens_king_line') {
       const [attacker, target] = squares;
       if (!node.after.attackers(target, meta.victimColor === 'w' ? 'b' : 'w').includes(attacker)
-        || PIECE_NAME[node.after.get(attacker)?.type] !== meta.attacker) fail('line into the king’s shelter is blocked');
+        || PIECE_NAME[node.after.get(attacker)?.type] !== meta.attacker
+        || moveVictim(line[plyDepth + 1]?.move) === attacker
+        || branch !== (node.move.color !== meta.victimColor ? 'allows' : 'played')) {
+        fail('the king attack is blocked, immediately traded away, or assigned to the wrong line');
+      }
     }
   }
 }
@@ -904,6 +982,11 @@ function auditPly(gid, p, inp, debug) {
     push('TERMINAL_DRAW_CONTEXT', 'a move that leaves insufficient material is explained without the draw');
   }
   const branch = debug.primary?.branch;
+  if (['blunder', 'mistake', 'miss', 'inaccuracy'].includes(p.label)
+    && p.explainArgs.bestScore?.mate === 1 && p.explainArgs.playedScore?.mate > 1
+    && (branch !== 'misses' || debug.primary?.meta.mateIn !== 1)) {
+    push('FASTER_MATE_PRIORITY', 'the played line still mates, but the better move is immediate checkmate');
+  }
   if (branch === 'allows' && ['forced_mate', 'back_rank_mate', 'smothered_mate'].includes(debug.primary?.id)
     && debug.secondary?.branch === 'misses' && debug.secondary.domain !== 'mate') {
     push('MATE_PRIORITY', 'an allowed forced mate is paired with a lesser missed material opportunity');
@@ -919,6 +1002,12 @@ function auditPly(gid, p, inp, debug) {
     if ((arrow ? arrow.from + arrow.to : null) !== (expected?.slice(0, 4) ?? null)) {
       push('ARROW_BRANCH', 'the arrow does not point to the line used by the primary explanation');
     }
+  }
+  const primaryFact = debug.primary;
+  if (primaryFact?.domain === 'tactic' && primaryFact.plyDepth >= 4
+    && ['allows', 'misses'].includes(primaryFact.branch)
+    && !/later in the|in the better line|in the continuation|in this line/i.test(sentences[0])) {
+    push('DISTANT_TACTIC_ATTRIBUTION', 'a distant tactical payoff is described without its continuation context');
   }
   if (sentences.length > 2) push('FORMAT', 'more than two sentences');
   const normalized = sentences.map((sentence) => sentence.toLowerCase().replace(/[^a-z ]/g, '').trim());
@@ -942,122 +1031,20 @@ function auditPly(gid, p, inp, debug) {
   if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
   if (/\s{2,}|::|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)) push('FORMAT', 'formatting artifact');
 
-  // 2. Discovered attack / check truth
-  for (const s of sentences) {
-    const isAllows = /\b(?:allows|permits)\b.*\bdiscovered (check|attack)\b/i.test(s);
-    const isMisses = /\bmiss(?:es|ed)\b.*\bdiscovered (check|attack)\b/i.test(s);
-    const isOwn = !isAllows && !isMisses && /\b(?:discovers (?:a check|an attack)|with a discovered (?:check|attack)|creates a discovered (?:check|attack)|discovered (?:check|attack))\b/i.test(s);
-    const isThreat = /\bthreaten(?:s|ing) a discovered\b/i.test(s);
-
-    if (isAllows && replyUci) {
-      // Check replyUci AND subsequent opponent moves in replyPv (replyPv[2], replyPv[4]) for eventual discoveries
-      const disc = [];
-      let curFen = inp.fenAfter;
-      for (let k = 0; k < Math.min(replyPv.length, 5); k++) {
-        const u = replyPv[k];
-        if (k % 2 === 0) disc.push(...findTrueDiscoveries(curFen, u));
-        const nxt = applyUci(curFen, u);
-        if (!nxt) break;
-        curFen = nxt.fenAfter;
-      }
-      if (!disc.length) {
-        push('FAKE_DISCOVERED_ATTACK', `replyPv=${replyPv.slice(0, 5).join(' ')} has NO true discovered attack`);
-      } else {
-        const isCheck = /discovered check/i.test(s);
-        if (isCheck && !disc.some((d) => d.targetType === 'k')) {
-          push('FAKE_DISCOVERED_CHECK', `replyPv=${replyPv.slice(0, 4).join(' ')} discovered targets=${disc.map((d) => d.targetType).join(',')} (no king)`);
-        }
-        const mTarget = s.match(new RegExp(`discovered attack on the ${PIECE_RE}`, 'i'));
-        if (mTarget) {
-          const want = NAME_PIECE[mTarget[1].toLowerCase()];
-          if (!disc.some((d) => d.targetType === want)) {
-            push('WRONG_DISCOVERED_TARGET', `claimed ${mTarget[1]} but true discovered targets=${disc.map((d) => PIECE_NAME[d.targetType]).join(',')}`);
-          }
-        }
-      }
-    } else if (isOwn && !isThreat && p.uci) {
-      const delayed = /^The continuation can\b|sets up a discovered/i.test(s);
-      const own = [played, ...pvAfterTrace.moves].filter(Boolean).filter((m) => m.color === mover);
-      const disc = delayed ? own.slice(1).flatMap((m) => findTrueDiscoveries(m.before, m.lan))
-        : findTrueDiscoveries(inp.fenBefore, p.uci);
-      if (!disc.length) {
-        push('FAKE_OWN_DISCOVERED', `played=${p.uci} has NO true discovered attack`);
-      } else {
-        const mTarget = s.match(new RegExp(`discovered attack on the ${PIECE_RE}`, 'i'));
-        if (mTarget) {
-          const want = NAME_PIECE[mTarget[1].toLowerCase()];
-          if (!disc.some((d) => d.targetType === want)) {
-            push('WRONG_DISCOVERED_TARGET', `claimed ${mTarget[1]} but true discovered targets=${disc.map((d) => PIECE_NAME[d.targetType]).join(',')}`);
-          }
-        }
-      }
-    } else if (isMisses && bestUci) {
-      const disc = [];
-      let curFen = inp.fenBefore;
-      for (let k = 0; k < Math.min(bestPv.length || 1, 5); k++) {
-        const u = bestPv[k] || (k === 0 ? bestUci : null);
-        if (!u) break;
-        if (k % 2 === 0) disc.push(...findTrueDiscoveries(curFen, u));
-        const nxt = applyUci(curFen, u);
-        if (!nxt) break;
-        curFen = nxt.fenAfter;
-      }
-      if (!disc.length) {
-        push('FAKE_MISSED_DISCOVERED', `best=${bestUci} (bestPv=${bestPv.slice(0, 4).join(' ')}) has NO true discovered attack`);
-      }
+  // The fact audit replays the exact discovery; bind the copy to the witness's branch.
+  for (const sentence of sentences.filter((text) => /\bdiscovered (?:check|attack)\b/i.test(text))) {
+    const branch = /opponent/i.test(sentence) ? 'allows' : /misses|better line/i.test(sentence) ? 'misses' : 'played';
+    const id = /discovered check/i.test(sentence) ? 'discovered_check' : 'discovered_attack';
+    if (![debug.primary, debug.secondary].some((fact) => fact?.id === id && fact.branch === branch)) {
+      push('DISCOVERY_COPY_WITHOUT_WITNESS', 'discovery wording has no fact in the named branch');
     }
   }
 
-  // 3. Fork truth
-  for (const s of sentences) {
-    const isAllows = /\b(?:allows|permits)\b.*\bfork\b/i.test(s);
-    const isMisses = /\bmiss(?:es|ed)\b.*\bfork\b/i.test(s);
-    const isOwn = !isAllows && !isMisses && !/\b(?:prevents|stops|avoids|defends against) a fork\b/i.test(s) && /\b(?:forks |creates a fork|wins material with a fork|with a fork)\b/i.test(s);
-
-    const checkForkMove = (fen, uci, tag) => {
-      const r = applyUci(fen, uci);
-      if (!r) return;
-      const targets = directTargetsFrom(r.after, r.move.to, r.move.color);
-      if (targets.length < 2) {
-        push(tag, `move=${uci} only attacks ${targets.length} enemy piece(s) (${targets.map((t) => PIECE_NAME[t.type] + '@' + t.sq).join(', ')})`);
-      }
-    };
-
-    if (isAllows && replyUci) {
-      let maxTargets = 0;
-      let curFen = inp.fenAfter;
-      for (let k = 0; k < Math.min(replyPv.length || 1, 5); k++) {
-        const u = replyPv[k] || (k === 0 ? replyUci : null);
-        if (!u) break;
-        const r = applyUci(curFen, u);
-        if (!r) break;
-        if (k % 2 === 0) maxTargets = Math.max(maxTargets, directTargetsFrom(r.after, r.move.to, r.move.color).length);
-        curFen = r.fenAfter;
-      }
-      if (maxTargets < 2) {
-        push('FAKE_ALLOWS_FORK', `replyPv=${replyPv.slice(0, 5).join(' ')} never attacks >=2 enemy pieces (max=${maxTargets})`);
-      }
-    } else if (isOwn && p.uci) {
-      const ownFork = [debug.primary, debug.secondary].find((fact) => fact?.id === 'fork' && fact.branch === 'played');
-      const witness = /^The continuation can\b/i.test(s) && ownFork?.plyDepth > 0
-        ? pvAfterTrace.moves[ownFork.plyDepth - 1] : played;
-      if (witness) checkForkMove(witness.before, witness.lan, 'FAKE_OWN_FORK');
-      else push('FAKE_OWN_FORK', 'fork has no witness in the continuation');
-    } else if (isMisses && bestUci) {
-      let maxTargets = 0;
-      let curFen = inp.fenBefore;
-      for (let k = 0; k < Math.min(bestPv.length || 1, 5); k++) {
-        const u = bestPv[k] || (k === 0 ? bestUci : null);
-        if (!u) break;
-        const r = applyUci(curFen, u);
-        if (!r) break;
-        if (k % 2 === 0) maxTargets = Math.max(maxTargets, directTargetsFrom(r.after, r.move.to, r.move.color).length);
-        curFen = r.fenAfter;
-      }
-      if (maxTargets < 2) {
-        push('FAKE_MISSED_FORK', `bestPv=${bestPv.slice(0, 5).join(' ')} never attacks >=2 enemy pieces (max=${maxTargets})`);
-      }
-    }
+  // Map each rendered fork to its own audited fact, including late continuations.
+  for (const sentence of sentences.filter((text) => /\b(?:forks? )/i.test(text))) {
+    const branch = /opponent/i.test(sentence) ? 'allows' : /misses|better line/i.test(sentence) ? 'misses' : 'played';
+    const witness = [debug.primary, debug.secondary].find((fact) => fact?.id === 'fork' && fact.branch === branch);
+    if (!witness) push('FORK_COPY_WITHOUT_WITNESS', 'fork wording has no fact in the named branch');
   }
 
   // 4. Pin / Skewer truth
@@ -1307,7 +1294,7 @@ if (!isMainThread) {
 } else {
   const t0 = Date.now();
   const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
-  const { evals, games } = loadCorpus();
+  const { evals, games } = loadCorpus(CORPUS_PATH);
 
   const workers = Math.max(1, Math.min(availableParallelism(), games.length, 8));
   const buckets = Array.from({ length: workers }, () => []);

@@ -7,7 +7,7 @@ const RELEVANCE = {
   insufficient_material: 200, repetition_draw: 125,
   forced_mate: 180, back_rank_mate: 185, smothered_mate: 185, prevents_mate: 177, stalemate: 175, prevents_material_loss: 88, mate_threat: 113,
   pawn_promotion: 131, promotion_stoppage: 122, promotion_threat: 88, ignored_hanging_threat: 118, hanging_piece: 115, abandoned_defender: 115,
-  skewer: 115, discovered_attack: 118, fork: 113, pin: 109, discovered_check: 83,
+  skewer: 115, king_capture_skewer: 112, discovered_attack: 118, fork: 113, pin: 109, discovered_check: 83,
   free_capture: 110, exchange_win: 108, favorable_trade: 92, material_gain: 92,
   removes_defender: 106, deflection: 106, attraction: 99, overloaded_defender: 112,
   intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
@@ -65,6 +65,10 @@ function sequenceStart(fact, facts) {
   return forcing?.plyDepth ?? fact.plyDepth;
 }
 
+function unlinkedFollowUp(fact, facts) {
+  return !MATES.has(fact.id) && fact.plyDepth >= 4 && sequenceStart(fact, facts) >= 4;
+}
+
 function score(fact, args, preference, events, facts) {
   const material = magnitude(fact);
   const explainedPayoff = fact.id === 'material_gain' && facts.some((candidate) => candidate !== fact
@@ -85,6 +89,7 @@ function score(fact, args, preference, events, facts) {
   const forcingLead = deepGain && facts.some((candidate) => candidate.branch === fact.branch
     && candidate.id === 'forcing_checks' && candidate.meta.checkCount >= 2 && candidate.plyDepth <= 1);
   const exchangeDetail = fact.meta.afterExchange ? 10 : 0;
+  const recoveredMaterial = fact.id === 'clean_recapture' ? 4 * (fact.meta.capture?.capturedValue ?? 0) : 0;
   const checkingDiscovery = fact.id === 'discovered_check' && (fact.meta.enPassant || fact.meta.doubleCheck) ? 42 : 0;
   const depth = MATES.has(fact.id) ? fact.plyDepth : sequenceStart(fact, facts);
   const decay = 0.77 ** Math.max(0, depth - 2);
@@ -92,12 +97,12 @@ function score(fact, args, preference, events, facts) {
   const weight = overshadowed ? decay * 0.25 : decay;
   return Math.round(((RELEVANCE[fact.id] ?? 0) * fact.confidence
     + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pawnAttack + pressure + evasion + concession + forced + witnessedDetail
-    - isolatedCheck - (forcingLead ? 24 : 0) + exchangeDetail + checkingDiscovery
+    - isolatedCheck - (forcingLead ? 24 : 0) + exchangeDetail + recoveredMaterial + checkingDiscovery
     + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
     + Math.min(5, fact.pieces.length * 2)) * weight);
 }
 
-function complements(a, b) {
+function complements(a, b, facts) {
   if (!a || a === b) return false;
   if (a.id === b.id && (a.id === 'mate_threat' || a.id === 'material_gain'
     && (isDeepPayoff(a) || isDeepPayoff(b)))) return false;
@@ -137,6 +142,7 @@ function complements(a, b) {
     return b.id === 'center_control' && b.branch === 'played' && a.meta.targetId === b.meta.targetId;
   }
   const opposite = (a.branch === 'allows' && b.branch === 'misses') || (a.branch === 'misses' && b.branch === 'allows');
+  if (opposite && (unlinkedFollowUp(a, facts) || unlinkedFollowUp(b, facts))) return false;
   if (opposite && a.branch === 'allows' && MATES.has(a.id) && !MATES.has(b.id)) return false;
   return opposite && (a.materialDelta >= 3 || a.domain === 'mate') && (b.materialDelta >= 3 || b.domain === 'mate');
 }
@@ -165,9 +171,10 @@ export function rankFacts(facts, args) {
   // If the move ignores a major immediate threat and passes up an even bigger capture, lead with the cause.
   const highest = candidates[0];
   const ignored = highest?.branch === 'misses' && candidates.find((candidate) =>
-    (candidate.id === 'ignored_hanging_threat' && candidate.materialDelta >= 3 && complements(candidate, highest))
+    (candidate.id === 'ignored_hanging_threat' && candidate.materialDelta >= 3 && complements(candidate, highest, candidates))
     || (preference.allows > 12 && candidate.branch === 'allows'
-      && (candidate.materialDelta >= 2 || candidate.domain === 'mate') && highest.domain !== 'mate'));
+      && (candidate.materialDelta >= 2 || candidate.domain === 'mate') && highest.domain !== 'mate'
+      && !unlinkedFollowUp(candidate, candidates)));
   const evasion = candidates.find((fact) => fact.id === 'check_evasion' && fact.branch === 'played' && fact.plyDepth === 0);
   const onlyMove = args.label === 'forced' && (evasion || candidates.find((fact) => fact.id === 'only_legal_move'));
   const immediateMate = highest?.branch === 'played' && MATES.has(highest.id) && highest.meta.mateIn === 1;
@@ -178,6 +185,6 @@ export function rankFacts(facts, args) {
   const decisive = highest && (highest.domain === 'mate' || magnitude(highest) >= 2);
   const primary = terminalDraw || (!immediateMate && onlyMove) || (!decisive && evasion)
     || checkOverPawnAttack || ignored || highest || null;
-  const secondary = candidates.find((candidate) => complements(primary, candidate)) ?? null;
+  const secondary = candidates.find((candidate) => complements(primary, candidate, candidates)) ?? null;
   return { primary, secondary, candidates };
 }

@@ -19,7 +19,11 @@ function pgnToSans(pgn) {
   }
 }
 
-export function loadCorpus() {
+export function loadCorpus(path) {
+  if (path) {
+    const { games, evals } = JSON.parse(fs.readFileSync(path, 'utf8'));
+    return { games, evals: new Map(evals) };
+  }
   const evals = new Map();
   for (const p of [
     'calibration/cache/evals-sf30.jsonl',
