@@ -1391,3 +1391,14 @@ test('decisive error swings fall back cleanly instead of bluffing with zero-mate
   };
   assert.doesNotMatch(explainMove(args), /attack the queen/);
 });
+
+test('delayed minor-piece development from its home square leads over a hypothetical ply-2 tempo attack', () => {
+  const args = {
+    label: 'best', ply: 37, uci: 'c1f4', bestUci: 'c1f4',
+    fenBefore: 'r1b2rk1/pp3pnp/2p5/2q5/3pP3/6P1/PP4BP/R1BQ1R1K w - - 0 19',
+    replyPv: ['f8d8', 'f4c7', 'd8d7', 'c7f4'],
+    bestPv: ['c1f4', 'f8d8', 'f4c7', 'd8d7'],
+    playedScore: { cp: 64 }, bestScore: { cp: 64 },
+  };
+  assert.equal(explainMove(args), 'This develops the bishop.');
+});

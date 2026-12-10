@@ -1060,7 +1060,10 @@ function positionalFacts(nodes, ply, add) {
     add('check_evasion', 'king_safety', node, [name], [from, to, ...checker],
       { method, piece: name, checker: method === 'capture' ? NAMES[move.captured] : undefined });
   }
-  if (ply <= 20 && ['n', 'b'].includes(piece) && from[1] === (color === 'w' ? '1' : '8') && safe) {
+  const homeRank = from[1] === (color === 'w' ? '1' : '8');
+  const homeSquare = homeRank && ((piece === 'n' && ['b', 'g'].includes(from[0]))
+    || (piece === 'b' && ['c', 'f'].includes(from[0])));
+  if (['n', 'b'].includes(piece) && (ply <= 20 ? homeRank : homeSquare) && safe) {
     ready('develops_piece');
   }
   if (safe && (ply <= 28 || piece === 'p') && CENTER.some((sq) => sq === to
@@ -1283,8 +1286,11 @@ function followUpFacts(line, add) {
     if (enemyPawn) follow('pawn_break', 'challenge_pawn', [from, to, enemyPawn.square], pawnTarget(enemyPawn.square));
   }
   const tempo = tempoAttack(before.fen(), node.uci, line[3]?.uci);
-  if (tempo) add('gains_tempo', 'positional', node, [name, tempo.piece], [from, to, tempo.square],
-    { piece: name, target: tempo.piece, targetId: tempo.square, effect: 'tempo_attack' }, 0, 0.9);
+  const targetOnBoard = tempo && first.after.get(tempo.square);
+  if (tempo && targetOnBoard?.color === other(color) && NAMES[targetOnBoard.type] === tempo.piece) {
+    add('gains_tempo', 'positional', node, [name, tempo.piece], [from, to, tempo.square],
+      { piece: name, target: tempo.piece, targetId: tempo.square, effect: 'tempo_attack' }, 0, 0.9);
+  }
 }
 
 function witnessedLineOpening(nodes, facts, add) {
