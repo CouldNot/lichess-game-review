@@ -1190,9 +1190,11 @@ function positionalFacts(nodes, ply, add) {
     if (!p || p.color !== color || p.type === 'k') continue;
     const destination = p.square === from ? to : p.square;
     const defends = after.attackers(destination, color).includes(to);
-    const removedAttacker = move.captured && before.attackers(p.square, opposing).includes(node.victim);
-    const cutsAttack = before.attackers(p.square, opposing).some((sq) => !after.attackers(destination, opposing).includes(sq));
+    const beforeAttackers = before.attackers(p.square, opposing);
+    const removedAttacker = move.captured && beforeAttackers.includes(node.victim);
+    const cutsAttack = beforeAttackers.some((sq) => !after.attackers(destination, opposing).includes(sq));
     if (destination !== to && removedAttacker && !defends) continue;
+    if (destination === to && removedAttacker && beforeAttackers.every((sq) => sq === node.victim)) continue;
     if (destination !== to && !defends && !cutsAttack && !neighbors.has(p.square) && !move.captured) continue;
     const risk = canCapture(before, p.square);
     if (risk > 0 && canCapture(after, destination) === 0

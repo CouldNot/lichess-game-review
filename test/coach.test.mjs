@@ -1434,3 +1434,15 @@ test('a single checking trade that is immediately recaptured is not described as
   };
   assert.doesNotMatch(explainMove(args), /forcing check/);
 });
+
+test('recapturing the sole attacker of a piece is described as a recapture, not moving to safety', () => {
+  const args = {
+    label: 'best', ply: 44, uci: 'e7f6', bestUci: 'e7f6',
+    fenBefore: 'r2q1rk1/3pb1p1/2n1pP1p/p1Pn4/Pp2N3/1P1R2B1/2QN1PPP/4R1K1 b - - 0 22',
+    previousCaptures: [{ to: 'f6', captured: 'p',
+      fenBefore: 'r2q1rk1/3pb1p1/2n1p2p/p1PnPp2/Pp2N3/1P1R2B1/2QN1PPP/4R1K1 w - f6 0 22' }],
+    replyPv: ['d2c4', 'f6c3'], bestPv: ['e7f6', 'd2c4', 'f6c3'],
+    playedScore: { cp: -173 }, bestScore: { cp: -173 },
+  };
+  assert.equal(explainMove(args), 'This recaptures the pawn.');
+});
