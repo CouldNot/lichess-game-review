@@ -65,11 +65,15 @@ test('great: only move that keeps the outcome', () => {
 
 test('allowing a new forced mate can be a Mistake despite a saturated evaluation', () => {
   const mistake = ply({
-    uci: 'b2b3', best: { uci: 'a2a3', score: { cp: -650 } },
-    played: { mate: -2 }, reply: 'e7e5',
+    uci: 'h7f6', best: { uci: 'c3e3', score: { cp: -650 } },
+    fenAfter: '8/ppk3p1/5np1/1PPR4/P2N2PP/2r2PK1/8/8 w - - 2 38',
+    played: { mate: -2 }, reply: 'd4e6', replyPv: ['d4e6', 'c7c8', 'd5d8'],
   });
   const unaffected = { ...mistake, played: { cp: -1500 } };
   assert.equal(classifyPlies([mistake])[0].label, 'mistake');
+  const quietMate = { ...mistake, fenAfter: '7k/8/5K2/8/8/8/5Q2/8 w - - 0 1',
+    reply: 'f6f7', replyPv: ['f6f7', 'h8h7', 'f2h4'] };
+  assert.equal(classifyPlies([quietMate])[0].label, 'mistake');
   assert.equal(classifyPlies([unaffected])[0].label, 'inaccuracy');
 });
 

@@ -246,19 +246,45 @@ function auditLine(fen, pv) {
   return line;
 }
 
+function reciprocalCapture(before, opener, counter) {
+  const move = counter?.move;
+  const target = moveVictim(move);
+  if (!before || !target || move.promotion || opener?.to === target
+    || !opener?.captured || opener.captured === 'p') return false;
+  if (counter.before.inCheck() && counter.before.moves().length === 1) return true;
+  if (move.captured === 'p') return false;
+  const witness = applyUci(counter.before.fen(), counter.uci);
+  return witness?.move.captured === move.captured && exchangeGain(witness.after, witness.move.to) < PIECE_VAL[move.captured];
+}
+
+function capturePayments(line, ply, priorCaptures) {
+  const node = line[ply];
+  const target = moveVictim(node?.move);
+  if (!target) return {};
+  const previous = line[ply - 1];
+  const earlier = line[ply - 2];
+  const firstInHistory = priorCaptures[0];
+  const next = line[ply + 1];
+  const previousAlreadyPaid = earlier?.move.captured && earlier.move.to === moveVictim(previous?.move)
+    || ply === 1 && priorCaptures.some((capture) => capture.to === moveVictim(previous?.move));
+  const prior = ply === 0
+    ? priorCaptures.find(({ to }) => to === target)
+      ?? (reciprocalCapture(firstInHistory?.fenBefore, firstInHistory, node) ? firstInHistory : null)
+    : previous.move.to === target || !previousAlreadyPaid && reciprocalCapture(previous.before, previous.move, node) ? previous.move : null;
+  const reply = moveVictim(next?.move) === node.move.to
+    || !prior?.captured && reciprocalCapture(node.before, node.move, next) ? next?.move : null;
+  return { prior: prior?.captured, reply: reply?.captured, crossReply: reply && moveVictim(reply) !== node.move.to };
+}
+
 function witnessedCaptureCost(line, ply, priorCaptures = []) {
   const current = line[ply];
   if (!current?.move.captured) return null;
   const { move, after } = current;
-  const victim = move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
-  const previous = ply === 0 ? priorCaptures.find(({ to }) => to === victim) : line[ply - 1]?.move;
-  const next = line[ply + 1]?.move;
-  const takesPrevious = previous?.captured && previous.to === victim;
-  const recaptured = next?.captured && next.to === move.to;
-  const priorCost = takesPrevious ? PIECE_VAL[previous.captured] : 0;
-  const immediateCost = recaptured ? PIECE_VAL[move.promotion ? 'p' : next.captured] : 0;
+  const { prior, reply } = capturePayments(line, ply, priorCaptures);
+  const priorCost = PIECE_VAL[prior] ?? 0;
+  const immediateCost = reply ? PIECE_VAL[move.promotion ? 'p' : reply] : 0;
   const see = exchangeGain(after, move.to);
-  return priorCost + (move.promotion && recaptured ? immediateCost : Math.max(see, immediateCost));
+  return priorCost + (move.promotion && reply ? immediateCost : Math.max(see, immediateCost));
 }
 
 function moveVictim(move) {
@@ -266,13 +292,35 @@ function moveVictim(move) {
   return move.isEnPassant() ? move.to[0] + move.from[1] : move.to;
 }
 
+function pendingCounterGain(startBoard, endBoard) {
+  const mover = endBoard.turn();
+  const opp = mover === 'w' ? 'b' : 'w';
+  let best = 0;
+  for (const row of endBoard.board()) {
+    for (const cell of row) {
+      if (!cell || cell.color !== opp || cell.type === 'k' || cell.type === 'p') continue;
+      const now = endBoard.attackers(cell.square, mover).length ? exchangeGain(endBoard, cell.square) : 0;
+      if (now <= best) continue;
+      const before = startBoard.get(cell.square);
+      const beforeGain = before?.color === opp && before.type === cell.type
+        && startBoard.attackers(cell.square, mover).length
+        ? exchangeGain(new Chess(fenForSide(startBoard, mover)), cell.square) : 0;
+      if (now > beforeGain) best = now;
+    }
+  }
+  return best;
+}
+
 function witnessedMaterial(line, color) {
   const end = line.at(-1);
   if (!end) return 0;
   const net = line.reduce((sum, { move }) => sum + (move.color === color ? 1 : -1)
     * ((PIECE_VAL[move.captured] ?? 0) + (move.promotion ? PIECE_VAL[move.promotion] - 1 : 0)), 0);
-  return net + (end.move.captured || end.move.promotion
-    ? (end.move.color === color ? -1 : 1) * exchangeGain(end.after, end.move.to) : 0);
+  const sameSq = end.move.captured || end.move.promotion ? exchangeGain(end.after, end.move.to) : 0;
+  const crossSq = end.move.color === color && end.move.captured
+    ? pendingCounterGain(line[0].before, end.after) : 0;
+  const pending = Math.max(sameSq, crossSq);
+  return net + (end.move.color === color ? -pending : pending);
 }
 
 function startingSquare(line, depth, square) {
@@ -283,6 +331,26 @@ function startingSquare(line, depth, square) {
     else if (move.isQueensideCastle() && square === 'd' + move.from[1]) square = 'a' + move.from[1];
   }
   return square;
+}
+
+function losesProtectedPiece(line, depth, target) {
+  const attacker = line[depth].after.turn();
+  let forcing = true;
+  let stationary = true;
+  for (let i = depth + 1; i < Math.min(line.length, depth + 6); i++) {
+    const step = line[i];
+    if (step.move.color !== attacker) {
+      if (startingSquare(line, i, step.move.from) === target) stationary = false;
+      continue;
+    }
+    const victim = moveVictim(step.move);
+    if (victim && startingSquare(line, i, victim) === target) {
+      return (forcing || stationary && i <= depth + 3) && witnessedMaterial(line.slice(depth + 1, i + 1), attacker)
+        > Math.max(0, witnessedMaterial(line.slice(depth + 1, i), attacker));
+    }
+    forcing &&= step.before.inCheck() || step.after.inCheck() || victim === line[i - 1].move.to;
+  }
+  return false;
 }
 
 function fenForSide(board, color) {
@@ -396,9 +464,8 @@ function hasRootCause(line, fact) {
         && PIECE_VAL[move.promotion] > exchangeGain(new Chess(move.after), move.to));
   }
   if (cause === 'forcing') {
-    return Boolean(root.move.captured || root.after.inCheck()) && line.slice(1, ply).every((step, i) =>
-      step.before.inCheck() || (step.move.color === color && step.after.inCheck())
-      || moveVictim(step.move) === line[i].move.to)
+    return Boolean(root.move.captured || root.after.inCheck()) && line.slice(1, ply).every((step) =>
+      step.before.inCheck() || step.after.inCheck() || Boolean(step.move.captured))
       && (node.move.captured || node.after.inCheck() || node.before.inCheck());
   }
   if (cause !== 'movement' || ply !== 2 || root.before.inCheck() || root.after.inCheck()) return false;
@@ -526,6 +593,25 @@ function auditCoachFacts(args, debug, push) {
     if (branch === 'misses' && meta.line !== 'best' || branch === 'allows' && actor === lines.played[0]?.move.color) {
       fail('fact assigned to the wrong branch');
     }
+    if (id === 'central_pawn' && branch === 'misses' && root?.move.piece === 'p') {
+      const control = ({ after, move }) => ['d4', 'e4', 'd5', 'e5'].filter((square) =>
+        move.to === square || after.attackers(square, move.color).includes(move.to)).length;
+      if (control(node) <= control(root)) fail('the better pawn does not control more central squares');
+    }
+    const bestReply = lines.best[1];
+    if (branch === 'allows' && plyDepth === 1 && ['attacks_piece', 'adds_attacker'].includes(id)
+      && bestReply?.uci === node.uci && args.bestUci !== args.uci) {
+      const target = meta.targetSquare;
+      const board = bestReply.after;
+      const fen = board.fen().split(' ');
+      fen[1] = actor;
+      fen[3] = '-';
+      if (PIECE_NAME[board.get(target)?.type] === meta.target
+        && board.attackers(target, actor).length >= meta.count
+        && applyUci(fen.join(' '), bestReply.move.to + target)?.move.captured) {
+        fail('the same attack already exists after the better move');
+      }
+    }
     if (positive && branch === 'played' && plyDepth >= 2 && !meta.afterExchange
       && (!hasRootCause(line, fact) || domain === 'positional' && meta.rootCause !== 'movement')) {
       fail('the continuation has no causal witness from the played move');
@@ -544,28 +630,47 @@ function auditCoachFacts(args, debug, push) {
       }
     }
     if (id === 'free_capture' && branch === 'allows' && meta.line === 'played' && meta.capturePly === 1
-      && root?.move.captured && moveVictim(payoff?.move) !== root.move.to) {
+      && root?.move.captured && moveVictim(payoff?.move) !== root.move.to
+      && !priorCaptures.some(({ to, captured }) => to === moveVictim(root.move) && captured === root.move.captured)) {
       fail('the first reply countercaptures after an off-square capture, without accounting for both sides');
     }
     if (payoff) {
       const priorInGame = meta.line === 'reply' ? [] : priorCaptures;
       const cost = witnessedCaptureCost(line, meta.capturePly, priorInGame);
       const value = PIECE_VAL[payoff.move.captured];
-      const prior = meta.capturePly === 0 ? priorInGame.find(({ to }) => to === square) : line[meta.capturePly - 1]?.move;
-      const reply = line[meta.capturePly + 1]?.move;
+      const { prior, reply, crossReply } = capturePayments(line, meta.capturePly, priorInGame);
       const names = [
-        prior?.to === square && PIECE_NAME[prior.captured],
-        moveVictim(reply) === payoff.move.to && PIECE_NAME[payoff.move.promotion ? 'p' : reply.captured],
+        PIECE_NAME[prior],
+        reply && PIECE_NAME[payoff.move.promotion ? 'p' : reply],
       ].filter(Boolean);
       if (meta.capture?.cost !== cost || meta.capture?.netGain !== value - cost
         || meta.capture?.compensation.join(',') !== names.join(',')) {
         fail(`capture cost is ${cost}, net gain is ${value - cost}, compensation is ${names.join(', ')}`);
       }
       if (id === 'free_capture' && cost !== 0) fail('capture is not free');
-      const settlement = Math.max(meta.capturePly + (moveVictim(reply) === payoff.move.to ? 1 : 0),
+      if ((meta.capture?.counterCapturedPiece ?? null) !== (crossReply ? PIECE_NAME[reply] : null)) {
+        fail('the off-square reply capture does not match the replay');
+      }
+      const settlement = Math.max(meta.capturePly + (reply ? 1 : 0),
         meta.afterExchange ? meta.exchangeEnd : meta.terms !== undefined
           ? line.findLastIndex((step) => step.move.captured || step.move.promotion) : meta.capturePly);
       if (meta.settledPly !== settlement) fail('capture settlement does not match the replay');
+      if (meta.tradeTerms) {
+        const start = meta.materialStart ?? (prior && meta.capturePly > 0 ? meta.capturePly - 1 : meta.capturePly);
+        const balance = new Map();
+        if (meta.capturePly === 0 && prior) balance.set(prior, -1);
+        for (const { move } of line.slice(start, meta.tradeEnd + 1)) {
+          if (move.captured) balance.set(move.captured, (balance.get(move.captured) ?? 0) + (move.color === actor ? 1 : -1));
+        }
+        const count = (types, piece) => types.filter((type) => type === PIECE_NAME[piece]).length;
+        const extension = line.slice(settlement + 1, meta.tradeEnd + 1);
+        if (meta.tradeEnd < settlement || !line[meta.tradeEnd]?.move.captured
+          || extension.length && (meta.tradeEnd > 4 || extension.some(({ move }) => !move.captured || move.promotion))
+          || Object.keys(PIECE_VAL).some((piece) =>
+            (balance.get(piece) ?? 0) !== count(meta.tradeTerms.wins, piece) - count(meta.tradeTerms.costs, piece))) {
+          fail('the named exchange does not account for all captures through settlement');
+        }
+      }
       if (meta.directExchange) {
         const origin = branch === 'allows' && meta.line === 'played' ? 1 : 0;
         if (!['discovered_attack', 'fork', 'pin', 'skewer'].includes(id) || plyDepth > origin + 2
@@ -575,15 +680,27 @@ function auditCoachFacts(args, debug, push) {
       }
     }
     if (payoff && materialDelta > 0 && !['pawn_promotion', 'promotion_stoppage', 'exchange_pawn'].includes(id)
+      && !(line[meta.capturePly + 1] && moveVictim(line[meta.capturePly + 1].move) !== payoff.move.to)
       && PIECE_VAL[payoff.move.captured] <= exchangeGain(payoff.after, payoff.move.to)) fail('payoff loses its local exchange');
     if (payoff && ['material_gain', 'fork', 'skewer', 'pin', 'discovered_attack', 'discovered_check',
       'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo', 'interference', 'x_ray', 'trapped_piece'].includes(id)) {
       const start = meta.materialStart ?? (branch === 'allows' && meta.line === 'played' ? 1 : 0);
-      const previous = branch !== 'allows' && start === 0
-        ? priorCaptures.find(({ to }) => to === moveVictim(line[0].move)) : null;
-      const initialCost = PIECE_VAL[previous?.captured] ?? 0;
+      const [opener, response, recovery] = line;
+      const recovered = branch !== 'allows' && start === 0 && recovery?.move.captured
+        && opener.after.inCheck() && moveVictim(response?.move) === opener.move.to
+        ? priorCaptures.find(({ to }) => to === startingSquare(line, 2, moveVictim(recovery.move)))?.captured : null;
+      const previous = branch !== 'allows' && start === 0 ? capturePayments(line, 0, priorCaptures).prior ?? recovered : null;
+      const initialCost = PIECE_VAL[previous] ?? 0;
       const net = witnessedMaterial(line.slice(start), node.move.color) - initialCost;
-      if (net <= 0 || net !== materialDelta) fail(`settled line gain is ${net}, claimed ${materialDelta}`);
+      if (id === 'fork' && meta.recovers) {
+        if (branch !== 'allows' || plyDepth !== 1 || !opener.move.captured || net !== 0
+          || meta.otherTarget !== 'king' || !node.after.inCheck() || meta.capturePly !== plyDepth + 2
+          || payoff.move.from !== node.move.to || meta.capture.cost !== 0
+          || PIECE_VAL[payoff.move.captured] !== materialDelta
+          || witnessedMaterial(line.slice(0, meta.capturePly + 2), node.move.color) < 0) {
+          fail('the checking fork does not recover the material taken by the preceding move');
+        }
+      } else if (net <= 0 || net !== materialDelta) fail(`settled line gain is ${net}, claimed ${materialDelta}`);
     }
     if (id === 'promotion_stoppage') {
       const reply = line[plyDepth + 1]?.move;
@@ -594,6 +711,40 @@ function auditCoachFacts(args, debug, push) {
           ? witnessedMaterial(line.slice(plyDepth, meta.capturePly + 1), node.move.color) : 0;
       if (!stopped || net <= 0 || net !== materialDelta || PIECE_NAME[node.move.promotion] !== meta.promotedTo) {
         fail('promotion does not win material when stopped');
+      }
+    }
+    if (id === 'checking_exchange') {
+      const { materialStart, exchangeEnd, payoffPly, terms, previousCost, recovery } = meta;
+      const first = line[branchStart];
+      const end = line[exchangeEnd];
+      const prize = line[payoffPly];
+      const sequence = line.slice(materialStart, exchangeEnd + 1);
+      const local = witnessedMaterial(sequence, actor);
+      const window = line.slice(plyDepth + 2, exchangeEnd + 1);
+      const { prior } = branchStart === 0 ? capturePayments(line, 0, priorCaptures) : {};
+      const interrupted = branchStart === 0 && first.after.inCheck() && moveVictim(line[1]?.move) === first.move.to
+        && line[2]?.move.captured && priorCaptures.find(({ to }) => to === startingSquare(line, 2, moveVictim(line[2].move)))?.captured;
+      const net = local - (PIECE_VAL[previousCost] ?? 0);
+      const balance = new Map();
+      if (previousCost && !recovery) balance.set(previousCost, -1);
+      for (const { move } of sequence) if (move.captured) {
+        balance.set(move.captured, (balance.get(move.captured) ?? 0) + (move.color === actor ? 1 : -1));
+      }
+      const count = (types, piece) => types.filter((type) => type === PIECE_NAME[piece]).length;
+      if (!node.after.inCheck() || plyDepth !== (first.after.inCheck() ? branchStart : branchStart + 2)
+        || !end || exchangeEnd <= plyDepth || exchangeEnd > plyDepth + 4 || payoffPly < plyDepth || payoffPly > exchangeEnd
+        || !prize?.move.captured || prize.move.color !== actor || terms.wins[0] !== PIECE_NAME[prize.move.captured]
+        || meta.targetId !== startingSquare(line, payoffPly, moveVictim(prize.move))
+        || window.some((step) => !step.move.captured && !step.before.inCheck() && !step.after.inCheck())
+        || end.after.inCheck() || line[exchangeEnd + 1]?.move.captured
+        || sequence.some(({ move }) => move.promotion) || exchangeGain(end.after, end.move.to) > 0
+        || (previousCost ?? null) !== (prior ?? (interrupted || null))
+        || local <= witnessedMaterial(line.slice(materialStart, plyDepth), actor)
+        || witnessedMaterial(line.slice(materialStart), actor) < local
+        || (recovery ? net !== 0 || local < 3 || materialDelta !== local || terms.wins.length !== 1
+          || terms.wins[0] !== PIECE_NAME[previousCost] || terms.costs.length : net < 3 || materialDelta !== net)
+        || Object.keys(PIECE_VAL).some((piece) => (balance.get(piece) ?? 0) !== count(terms.wins, piece) - count(terms.costs, piece))) {
+        fail('the forcing check lacks a matching short, settled material gain');
       }
     }
     if (id === 'promotion_threat') {
@@ -708,6 +859,8 @@ function auditCoachFacts(args, debug, push) {
       const checkers = checkersOn(node);
       const method = checkers.includes(moveVictim(node.move)) ? 'capture' : node.move.piece === 'k' ? 'evade' : 'block';
       if (!checkers.length || meta.method !== method || branch === 'allows') fail('check evasion is missing or framed as a concession');
+      if (branch === 'misses' && (method !== 'capture' || meta.checker !== PIECE_NAME[node.move.captured]
+        || checkers.includes(moveVictim(root?.move)))) fail('the better move does not uniquely capture the checking piece');
     }
     if (id === 'king_luft' || id === 'back_rank_weakness') {
       const victim = id === 'king_luft' ? node.move.color : meta.victimColor;
@@ -798,6 +951,16 @@ function auditCoachFacts(args, debug, push) {
         fail('the structural weakness does not persist through the reply or is also present in the better line');
       }
     }
+    if (['defends_piece', 'blocks_attack', 'saves_piece', 'prevents_material_loss'].includes(id)) {
+      if (losesProtectedPiece(line, plyDepth, meta.targetId)) fail('the claimed protected piece is lost in the short reply');
+      if (branch === 'misses') {
+        const square = piecesOf(root.after, root.move.color).find(({ square }) =>
+          startingSquare(lines.played, 1, square) === meta.targetId)?.square;
+        if (!meta.playedRisk || !square || exchangeGain(root.after, square) <= 0 && !losesProtectedPiece(lines.played, 0, meta.targetId)) {
+          fail('the played move also keeps the named piece safe');
+        }
+      }
+    }
     if (['defends_piece', 'blocks_attack', 'saves_piece'].includes(id)) {
       const { from, to, color } = node.move;
       const attacker = color === 'w' ? 'b' : 'w';
@@ -869,6 +1032,7 @@ function auditCoachFacts(args, debug, push) {
       || node.after.get(node.move.to)?.type !== node.move.promotion
       || meta.givesCheck !== node.after.inCheck())) fail('promotion or check is missing from witness');
     if (id === 'discovered_attack' || id === 'discovered_check') {
+      if (id === 'discovered_check' && !payoff && materialDelta !== 0) fail('a bare discovered check claims a material gain');
       const expected = id === 'discovered_check' ? 'king' : meta.target;
       const rays = findTrueDiscoveries(node.before.fen(), node.uci);
       if (!rays.some((ray) => ray.sliderSq === squares[0] && ray.opened.includes(squares[1]) && ray.targetSq === squares[2]
@@ -1001,6 +1165,11 @@ function auditPly(gid, p, inp, debug) {
     push('TERMINAL_DRAW_CONTEXT', 'a move that leaves insufficient material is explained without the draw');
   }
   const branch = debug.primary?.branch;
+  if (!['book', 'forced'].includes(p.label) && p.explainArgs.replyScore?.mate === 1
+    && (branch !== 'allows' || debug.primary?.meta.mateIn !== 1)
+    && applyUci(inp.fenAfter, p.explainArgs.replyUci)?.after.isCheckmate()) {
+    push('OPPONENT_MATE_IN_ONE_PRIORITY', 'the legal mating reply must lead the explanation');
+  }
   if (['blunder', 'mistake', 'miss', 'inaccuracy'].includes(p.label)
     && p.explainArgs.bestScore?.mate === 1 && p.explainArgs.playedScore?.mate > 1
     && (branch !== 'misses' || debug.primary?.meta.mateIn !== 1)) {
@@ -1011,7 +1180,10 @@ function auditPly(gid, p, inp, debug) {
     push('MATE_PRIORITY', 'an allowed forced mate is paired with a lesser missed material opportunity');
   }
   if (branch === 'allows' && ['hanging_piece', 'ignored_hanging_threat'].includes(debug.primary?.id)
-    && debug.secondary?.id === 'free_capture' && debug.primary.meta.target === debug.secondary.meta.target
+    && debug.secondary?.branch === 'misses'
+    && (['discovered_attack', 'fork', 'skewer'].includes(debug.secondary.id)
+      || debug.secondary.id === 'free_capture' && debug.secondary.meta.capture?.cost === 0)
+    && debug.primary.meta.target === debug.secondary.meta.target
     && debug.primary.meta.capture?.cost === 0 && !/\byour .*opponent’s\b/i.test(msg)) {
     push('AMBIGUOUS_OWNERSHIP', 'opposite outcomes name the same piece type without saying whose pieces they are');
   }

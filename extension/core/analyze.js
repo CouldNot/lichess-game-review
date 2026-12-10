@@ -315,7 +315,8 @@ function previousCaptures(input, index) {
   const captures = [];
   for (let i = index - 1; input[i]?.capturedPiece; i -= 2) {
     const capture = input[i];
-    captures.push({ to: capture.to, captured: capture.capturedPiece });
+    captures.push({ to: capture.to, captured: capture.capturedPiece,
+      ...(i === index - 1 && { fenBefore: capture.fenBefore }) });
     // A checking capture that was itself recaptured can interrupt an exchange on another square.
     const interruption = input[i - 1];
     if (!interruption?.capturedPiece || !interruption.san.endsWith('+') || interruption.to !== capture.to) break;
@@ -368,6 +369,12 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
   });
   const keys = markKeyMoments(plies, params);
   return plies.map((p, i) => {
+    const bestPv = (input[i].verifiedMissedMate ?? input[i].best)?.pv ?? null;
+    const replyPv = input[i].replyPv ?? null;
+    // The two searches can return different lengths for the same forcing line.
+    const matchingChecks = bestPv?.[0] === p.uci && p.replySan?.endsWith('+')
+      && replyPv?.length > 0 && replyPv.length < 5 && bestPv.length > replyPv.length + 1
+      && replyPv.every((move, ply) => move === bestPv[ply + 1]);
     const explainArgs = {
       ply: p.ply,
       label: p.label, san: p.san, uci: p.uci, color: p.color,
@@ -376,10 +383,11 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
       fenBefore: input[i].fenBefore, fenAfter: input[i].fenAfter,
       repeatedPosition: input[i].repeatedPosition,
       bestUci: p.best, bestScore: (input[i].verifiedMissedMate ?? input[i].best)?.score ?? null,
-      bestPv: (input[i].verifiedMissedMate ?? input[i].best)?.pv ?? null,
+      bestPv,
       playedScore: input[i].played ?? null,
       secondScore: input[i].second?.score ?? null,
-      replyUci: p.reply, replyScore: input[i].replyScore ?? null, replyPv: input[i].replyPv ?? null,
+      replyUci: p.reply, replyScore: input[i].replyScore ?? null,
+      replyPv: matchingChecks ? bestPv.slice(1, 6) : replyPv,
       prevLabel: i > 0 ? plies[i - 1].label : null,
       prevUci: i > 0 ? plies[i - 1].uci : null,
       prevCaptured: i > 0 ? Boolean(input[i - 1].captured) : false,

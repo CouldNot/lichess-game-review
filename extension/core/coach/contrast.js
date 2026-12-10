@@ -5,19 +5,29 @@ const GAINS = new Set([
   'free_capture', 'favorable_trade', 'exchange_win', 'exchange_pawn', 'material_gain', 'ignored_hanging_threat',
   'hanging_piece', 'abandoned_defender', 'discovered_attack', 'skewer', 'fork', 'pin',
   'removes_defender', 'overloaded_defender', 'deflection', 'attraction', 'intermezzo',
-  'interference', 'x_ray', 'trapped_piece',
+  'interference', 'x_ray', 'trapped_piece', 'checking_exchange',
 ]);
 const SHIELD = new Set(['shatters_king_shield', 'weakens_king_shield']);
+const PROTECTION = new Set(['saves_piece', 'defends_piece', 'blocks_attack', 'prevents_material_loss']);
 export const ERROR_LABELS = new Set(['blunder', 'mistake', 'miss', 'inaccuracy']);
 export const IMMEDIATE_MOVE_LABELS = new Set(['good', 'excellent', 'best', 'great', 'brilliant']);
 export const PAWN_WEAKNESSES = new Set(['doubled_pawns', 'isolated_pawn', 'backward_pawn']);
 
 function shared(fact, alternative) {
+  if (fact.id === 'checking_exchange') return GAINS.has(alternative.id)
+    && fact.meta.targetId === alternative.meta.targetId && alternative.materialDelta >= fact.materialDelta
+    && (alternative.meta.payoffPly ?? alternative.meta.capturePly) <= fact.meta.exchangeEnd;
   if (fact.id === 'material_gain' && Math.abs(fact.materialDelta - alternative.materialDelta) <= 1
     && GAINS.has(alternative.id) && (fact.meta.targetId === alternative.meta.targetId
       || alternative.id === 'material_gain' && !fact.meta.namedGain && !alternative.meta.namedGain)) return true;
   if (GAINS.has(fact.id) && GAINS.has(alternative.id) && fact.materialDelta > 0
     && fact.meta.targetId && fact.meta.targetId === alternative.meta.targetId) {
+    if (fact.branch === 'allows' && fact.id === 'free_capture' && fact.plyDepth === 1
+      && fact.materialDelta >= 3 && alternative.meta.capturePly > fact.meta.capturePly + 2) return false;
+    if (fact.branch === 'misses' && fact.id === 'fork' && fact.plyDepth === 0
+      && alternative.meta.capturePly > fact.meta.capturePly + 2
+      && fact.meta.payoffAfterReply > (alternative.meta.payoffAfterReply
+        ?? alternative.meta.capture?.netGain ?? alternative.materialDelta)) return false;
     return alternative.materialDelta >= fact.materialDelta
       || alternative.id === fact.id && alternative.materialDelta >= fact.materialDelta - 0.5;
   }
@@ -61,10 +71,18 @@ export function contrastFacts({ facts, comparison, lines }, args) {
   const missed = facts.filter((fact) => fact.branch === 'misses');
 
   return facts.filter((fact) => {
+    if (PROTECTION.has(fact.id)) {
+      if (fact.branch === 'misses' && !fact.meta.playedRisk) return false;
+      const reply = fact.branch === 'misses' ? bestOpponent : allowed;
+      if (reply.some((threat) => threat.meta.targetId === fact.meta.targetId
+        && threat.materialDelta > 0 && threat.meta.capture?.netGain > 0
+        && threat.meta.capturePly > fact.plyDepth && threat.meta.capturePly <= fact.plyDepth + 3)) return false;
+    }
     switch (fact.branch) {
       case 'allows':
         // The opponent's obligation to answer a check is context, not a concession.
-        if (fact.id === 'check_evasion') return false;
+        if (fact.id === 'check_evasion' || fact.meta.sharedReplyAttack) return false;
+        if (MATES.has(fact.id) && fact.meta.mateIn === 1 && fact.meta.terminalPly === fact.plyDepth) return true;
         // Already facing the same forced mate is not a consequence of this move.
         if (MATES.has(fact.id) && args.bestScore?.mate < 0
           && -args.bestScore.mate <= fact.meta.mateIn + 2) return false;
@@ -76,7 +94,9 @@ export function contrastFacts({ facts, comparison, lines }, args) {
       case 'misses':
         if (MATES.has(fact.id) && args.playedScore?.mate > 0
           && args.playedScore.mate <= fact.meta.mateIn) return false;
-        if (PAWN_WEAKNESSES.has(fact.id) || ['check_evasion', 'passive_retreat'].includes(fact.id)) return false;
+        if (fact.id === 'check_evasion') return error && fact.meta.method === 'capture' && fact.meta.checker !== 'pawn'
+          && !played.some((candidate) => candidate.id === 'check_evasion' && candidate.meta.method === 'capture');
+        if (PAWN_WEAKNESSES.has(fact.id) || fact.id === 'passive_retreat') return false;
         // A worse outcome after taking the same piece is a difference in the capture or its aftermath.
         if (fact.id === 'free_capture' || fact.id === 'material_gain'
           && (fact.meta.terms ? fact.meta.terms.wins.length === 1 && !fact.meta.terms.costs.length : fact.meta.namedGain)) {

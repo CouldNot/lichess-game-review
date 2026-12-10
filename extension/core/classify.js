@@ -56,11 +56,11 @@ function moveOn(chess, uci) {
   return chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
 }
 
-function forcesMateInTwoWithCheck(fen, uci) {
+function forcesMateInTwo(fen, uci, requireCheck = false) {
   try {
     const board = new Chess(fen);
     moveOn(board, uci);
-    if (!board.inCheck()) return false;
+    if (requireCheck && !board.inCheck()) return false;
     const defenses = board.moves({ verbose: true });
     return defenses.length > 0 && defenses.every(({ after }) =>
       new Chess(after).moves({ verbose: true }).some(({ san }) => san.endsWith('#')));
@@ -76,10 +76,21 @@ function hasDefenseAgainstMateInTwo(fenAfter, reply) {
   } catch { return false; }
 }
 
+function verifiesShortMate(fen, reply, pv, distance) {
+  if (!fen || !reply) return false;
+  try {
+    const board = new Chess(fen);
+    if (distance === 1) return moveOn(board, reply).san.endsWith('#');
+    if (pv?.[0] !== reply || pv.length < 3) return false;
+    for (const uci of pv.slice(0, 3)) moveOn(board, uci);
+    return board.isCheckmate() && forcesMateInTwo(fen, reply);
+  } catch { return false; }
+}
+
 export function missedForcingMateInTwo(p, label) {
   return ['best', 'excellent', 'good', 'inaccuracy'].includes(label)
     && p.best?.score?.mate === 2 && p.best.uci !== p.uci && Number.isFinite(p.played?.cp)
-    && forcesMateInTwoWithCheck(p.fenBefore, p.best.uci)
+    && forcesMateInTwo(p.fenBefore, p.best.uci, true)
     && hasDefenseAgainstMateInTwo(p.fenAfter, p.reply);
 }
 
@@ -137,7 +148,14 @@ export function classifyPlies(plies, P = CLASSIFY) {
 
     // Expected points compress changes in already losing positions. Giving the
     // opponent a forced mate still warrants a Mistake when the best move avoids it.
-    if (label === 'inaccuracy' && p.best.score?.cp < 0 && p.played?.mate < 0 && p.reply) {
+    const mateAgainst = -p.played?.mate;
+    const betterAvoidsShortMate = mateAgainst === 1 ? p.best.score?.mate !== -1
+      : mateAgainst === 2 && !(p.best.score?.mate < 0);
+    if (!isTop && !ERRORS.has(label) && betterAvoidsShortMate
+      && verifiesShortMate(p.fenAfter, p.reply, p.replyPv, mateAgainst)) {
+      return out.push({ label: 'mistake', loss, gap });
+    }
+    if (label === 'inaccuracy' && p.best.score?.cp < 0 && mateAgainst > 2 && p.reply) {
       return out.push({ label: 'mistake', loss, gap });
     }
 
@@ -146,11 +164,6 @@ export function classifyPlies(plies, P = CLASSIFY) {
       return out.push({ label: 'good', loss, gap });
     }
 
-    // A concrete mate in one remains significant when expected points are already saturated.
-    if (!isTop && p.played?.mate === -1 && !(p.best.score?.mate < 0) && !ERRORS.has(label)
-      && p.reply && ladderMateInLine(p.fenAfter, [p.reply])) {
-      return out.push({ label: 'mistake', loss, gap });
-    }
     if (!isTop && p.best.score?.mate === 1 && p.played?.mate !== 1
       && ladderMateInLine(p.fenBefore, [p.best.uci])) {
       return out.push({ label: 'miss', loss, gap });

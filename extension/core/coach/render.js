@@ -35,24 +35,30 @@ function pieceList(pieces) {
 
 function materialPayoff(fact) {
   if (isDeepPayoff(fact)) return '';
-  const { target, terms, namedGain, capture } = fact.meta;
+  const { target, terms, namedGain, capture, tradeTerms } = fact.meta;
+  if (tradeTerms) return `${pieceList(tradeTerms.wins)} for ${pieceList(tradeTerms.costs)}`;
+  if (terms?.wins.length && terms.wins.length <= 2 && terms.costs.length <= 2) {
+    return pieceList(terms.wins) + (terms.costs.length ? ` for ${pieceList(terms.costs)}` : '');
+  }
   if (capture?.cost && capture.compensation.length && ['exchange_win', 'favorable_trade', 'hanging_piece'].includes(fact.id)) {
     return `${pieceList([capture.capturedPiece])} for ${pieceList(capture.compensation)}`;
   }
   if (fact.id === 'exchange_win') return 'a rook for a minor piece';
-  if (terms?.wins.length && terms.wins.length <= 2 && terms.costs.length <= 2) {
-    return pieceList(terms.wins) + (terms.costs.length ? ` for ${pieceList(terms.costs)}` : '');
-  }
   return namedGain ? `a ${target}` : '';
 }
 
 function material(fact) {
+  const { capture, promotedVictim, terms, tradeTerms } = fact.meta;
+  if (promotedVictim) {
+    const target = `the promoted ${capture.capturedPiece}`;
+    const cost = `a ${capture.recapturedPiece}`;
+    return action(fact.branch, `take ${target} and give up ${cost}`, `takes ${target} and gives up ${cost}`);
+  }
   if (isDeepPayoff(fact)) return fact.branch === 'played'
     ? 'The continuation can win material'
     : tactic(fact, 'win material in the continuation', 'wins material in the continuation');
   const pieces = materialPayoff(fact);
-  const { capture } = fact.meta;
-  if (fact.branch === 'allows' && capture?.cost && capture.compensation.length
+  if (fact.branch === 'allows' && !tradeTerms && !terms && capture?.cost && capture.compensation.length
     && ['exchange_win', 'favorable_trade', 'hanging_piece'].includes(fact.id)) {
     return `This gives up the ${capture.capturedPiece} for ${pieceList(capture.compensation)}`;
   }
@@ -60,6 +66,9 @@ function material(fact) {
     return tactic(fact, `win material by taking the ${capture.capturedPiece}`,
       `wins material by taking the ${capture.capturedPiece}`);
   }
+  if (pieces && fact.branch === 'played' && fact.plyDepth === 0
+    && (capture?.netGain <= 0 || fact.domain === 'tactic' && capture?.cost && terms?.costs.length === 0)
+    && fact.meta.settledPly > fact.plyDepth) return `The continuation can win ${pieces}`;
   return pieces ? tactic(fact, `win ${pieces}`, `wins ${pieces}`)
     : tactic(fact, 'come out ahead in material', 'comes out ahead in material');
 }
@@ -82,7 +91,8 @@ function mate(fact, args) {
   const motif = { back_rank_mate: 'back-rank mate', smothered_mate: 'smothered mate' }[fact.id];
   const count = mateIn === 1 ? 'one' : mateIn;
   const result = motif ? `a ${motif} in ${count}` : `mate in ${count}`;
-  if (fact.branch === 'allows') return `This allows ${result}`;
+  if (fact.branch === 'allows') return mateIn === 1 && !ERROR_LABELS.has(args?.label)
+    ? `The opponent has ${result}` : `This allows ${result}`;
   if (fact.branch === 'misses') return `This misses ${result}`;
   if (mateIn === 1) return motif ? `This delivers a ${motif}` : 'Checkmate';
   return `This forces ${result}`;
@@ -109,13 +119,24 @@ function checkDescription(fact) {
 }
 
 function tacticalPrice(fact) {
-  const { capture } = fact.meta;
+  const { capture, tradeTerms } = fact.meta;
+  if (tradeTerms) return ` for ${pieceList(tradeTerms.costs)}`;
   const price = capture?.compensation ?? [];
   return !isDeepPayoff(fact) && capture?.cost > 0 && capture.netGain > 0 && price.length
     ? ` for ${pieceList(price)}` : '';
 }
 
-const tacticalPrize = (fact) => `the ${fact.meta.target}${tacticalPrice(fact)}`;
+const softenTacticalPrize = (fact) => isDeepPayoff(fact) && fact.meta.capture
+  && (fact.meta.capture.cost > 0 || fact.meta.capture.netGain > fact.materialDelta);
+
+function tacticalPrize(fact, opponentOwned = false) {
+  if (softenTacticalPrize(fact)) return 'material';
+  const { target, tradeTerms } = fact.meta;
+  const extra = tradeTerms?.wins.slice() ?? [];
+  if (extra.includes(target)) extra.splice(extra.indexOf(target), 1);
+  const prize = `${opponentOwned ? 'the opponent’s' : 'the'} ${target}`;
+  return `${prize}${extra.length ? ` and ${pieceList(extra)}` : ''}${tacticalPrice(fact)}`;
+}
 
 const POSITIONAL = {
   simplifies: ({ target, piece }) => [
@@ -188,7 +209,7 @@ const FOLLOW_UP = {
   develop_to_center: ({ piece }) => `developing the ${piece} toward the center`,
 };
 
-function describe(fact, args) {
+function describe(fact, args, opponentOwned = false) {
   if (fact.domain === 'mate') return mate(fact, args);
   const { id, branch, meta } = fact;
   const { target, attacker, piece, wing } = meta;
@@ -220,6 +241,7 @@ function describe(fact, args) {
     case 'castles': return action(branch, `castle ${wing}`,
       `castles ${wing}${meta.rookReady ? ', bringing the rook into play' : ''}`);
     case 'check_evasion': {
+      if (branch === 'misses' && meta.checker) return `The better move would capture the checking ${meta.checker}`;
       const description = {
         capture: ['capture the checking piece', 'captures the checking piece'],
         block: ['block the check', 'blocks the check'],
@@ -228,6 +250,12 @@ function describe(fact, args) {
       return action(branch, ...description[meta.method]);
     }
     case 'forcing_checks': return checkDescription(fact);
+    case 'checking_exchange': {
+      const { terms, recovery } = meta;
+      const prize = pieceList(terms.wins) + (terms.costs.length ? ` for ${pieceList(terms.costs)}` : '');
+      const verb = recovery ? 'recover' : 'win';
+      return tactic(fact, `${verb} ${prize} with a forcing check`, `${verb}s ${prize} with a forcing check`);
+    }
     case 'breaches_king_shelter': return action(branch, 'take a pawn from the king’s shelter with check',
       'takes a pawn from the king’s shelter with check');
     case 'king_luft': return 'This gives the king an escape square';
@@ -287,26 +315,31 @@ function describe(fact, args) {
       if (meta.enPassant) return tactic(fact, 'give a discovered check with en passant', 'gives a discovered check with en passant');
       return tactic(fact, 'give a discovered check', 'gives a discovered check');
     case 'discovered_attack': {
-      const payoff = `win ${tacticalPrize(fact)}`;
+      if (softenTacticalPrize(fact)) return tactic(fact, `win material with a discovered attack on the ${target}`,
+        `wins material with a discovered attack on the ${target}`);
+      const payoff = `win ${tacticalPrize(fact, opponentOwned)}`;
       return tactic(fact, `${payoff} with a discovered attack`, `${payoff.replace('win', 'wins')} with a discovered attack`);
     }
     case 'fork': {
+      if (meta.recovers) return `This lets the opponent fork the king and ${target} and recover a ${target}`;
       if (meta.otherTarget === target) {
-        const forked = `both ${target}s`;
-        const result = `one of them${tacticalPrice(fact)}`;
+        const forked = opponentOwned ? `the opponent’s two ${target}s` : `both ${target}s`;
+        const result = softenTacticalPrize(fact) ? 'material' : `one of them${tacticalPrice(fact)}`;
         return tactic(fact, `fork ${forked} and win ${result}`, `forks ${forked} and wins ${result}`);
       }
-      const prize = tacticalPrize(fact);
-      const payoff = `win ${prize} with a fork on the ${meta.otherTarget} and ${target}`;
-      return tactic(fact, payoff, `forks the ${meta.otherTarget} and ${target}, winning ${prize}`);
+      const prize = tacticalPrize(fact, opponentOwned);
+      const forked = `the ${meta.otherTarget} and ${opponentOwned && softenTacticalPrize(fact) ? 'the opponent’s ' : ''}${target}`;
+      return tactic(fact, `win ${prize} with a fork on ${forked}`, `forks ${forked}, winning ${prize}`);
     }
     case 'pin': {
+      if (softenTacticalPrize(fact)) return tactic(fact, `win material by pinning the ${target}`,
+        `pins the ${target} and wins material`);
       const price = tacticalPrice(fact);
       return tactic(fact, price ? `pin the ${target} to the ${meta.anchor} and win it${price}`
         : `win the ${target} by pinning it to the ${meta.anchor}`,
       `pins the ${target} to the ${meta.anchor} and wins it${price}`);
     }
-    case 'skewer': return tactic(fact, `skewer the ${meta.front} and win ${tacticalPrize(fact)}`,
+    case 'skewer': return tactic(fact, `skewer the ${meta.front} and win ${tacticalPrize(fact, opponentOwned)}`,
       `skewers the ${meta.front} and wins ${tacticalPrize(fact)}`);
     case 'removes_defender': return tactic(fact, `remove the defender and win the ${target}`, `removes the defender and wins the ${target}`);
     case 'overloaded_defender': return tactic(fact, `exploit the overloaded ${meta.defender} to win the ${target}`, `overloads the ${meta.defender} and wins the ${target}`);
@@ -363,13 +396,15 @@ export function renderCoach({ primary, secondary }, args) {
   if (!first) return fallback(args);
   if (!secondary) return `${first}.`;
   if (primary.branch === 'allows' && secondary.branch === 'misses' && primary.meta.target === secondary.meta.target
-    && secondary.id === 'free_capture' && secondary.meta.capture?.cost === 0) {
+    && ['hanging_piece', 'ignored_hanging_threat'].includes(primary.id) && primary.meta.capture?.cost === 0) {
     const target = primary.meta.target;
-    if (primary.id === 'ignored_hanging_threat') {
-      return `This ignores the threat to your ${target}. You could have taken the opponent’s ${target} for free.`;
+    const loss = primary.id === 'ignored_hanging_threat'
+      ? `This ignores the threat to your ${target}` : `This gives away your ${target}`;
+    if (secondary.id === 'free_capture' && secondary.meta.capture?.cost === 0) {
+      return `${loss}. You could have taken the opponent’s ${target} for free.`;
     }
-    if (primary.id === 'hanging_piece' && primary.meta.capture?.cost === 0) {
-      return `This gives away your ${target}. You could have taken the opponent’s ${target} for free.`;
+    if (['discovered_attack', 'fork', 'skewer'].includes(secondary.id)) {
+      return `${loss}. ${describe(secondary, args, true)}.`;
     }
   }
   if (primary.id === 'insufficient_material' && secondary.id === 'pawn_promotion') {

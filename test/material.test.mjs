@@ -290,7 +290,7 @@ test('a verified discovered queen loss stays a tactical mistake when expected po
   };
   const [review] = labelPlies([args]);
   assert.equal(review.label, 'mistake');
-  assert.match(review.explanation, /win the queen with a discovered attack/);
+  assert.match(review.explanation, /win material with a discovered attack on the queen/);
   assert.deepEqual(arrowForPly(review, 'black'), { from: 'c3', to: 'd5', color: 'red' });
   const [short] = labelPlies([{ ...args, replyPv: args.replyPv.slice(0, 4) }]);
   assert.equal(short.label, 'good');
