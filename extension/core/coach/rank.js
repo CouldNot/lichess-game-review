@@ -14,10 +14,10 @@ const RELEVANCE = {
   intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
   shatters_king_shield: 120, weakens_king_shield: 78, opens_king_line: 82,
   castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76, breaches_king_shelter: 116,
-  clean_recapture: 56, equal_trade: 45, offers_trade: 54, changes_capturer: 58, exchange_pawn: 84,
+  clean_recapture: 56, equal_trade: 45, offers_trade: 60, changes_capturer: 58, exchange_pawn: 84,
   saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, adds_attacker: 72, challenges_piece: 51, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
   pawn_offer_with_attack: 66,
-  creates_passer: 65, advances_passer: 51, blockades_passer: 62,
+  creates_passer: 65, advances_passer: 51, blockades_passer: 54,
   rook_seventh: 56, rook_file: 51, knight_outpost: 56, activates_king: 53,
   develops_piece: 58, center_control: 46, pawn_break: 60, prepares_fianchetto: 50, pawn_chain: 38,
   backward_pawn: 49, isolated_pawn: 45, doubled_pawns: 46, passive_retreat: 54,
@@ -81,6 +81,8 @@ function score(fact, args, preference, events, facts) {
     && candidate.meta.capturePly === fact.meta.capturePly && candidate.plyDepth < fact.plyDepth);
   const genericPenalty = explainedPayoff ? 15
     : fact.id === 'material_gain' && !fact.meta.terms && !fact.meta.namedGain ? 13 : 0;
+  const passivePasser = (fact.id === 'creates_passer' || fact.id === 'advances_passer')
+    && fact.meta.advanced === false && fact.meta.endgame === false ? -18 : 0;
   const pawnDefense = ['saves_piece', 'defends_piece', 'blocks_attack'].includes(fact.id) && fact.meta.target === 'pawn' ? -12 : 0;
   const pawnAttack = fact.id === 'attacks_piece' && fact.meta.target === 'pawn' ? -13 : 0;
   const pressure = fact.id === 'opens_king_line' && fact.meta.checks ? 6 : 0;
@@ -110,7 +112,7 @@ function score(fact, args, preference, events, facts) {
   const overshadowed = events.get(fact.branch)?.some((event) => event.ply < payoffDepth(fact) && event.magnitude > material);
   const weight = overshadowed ? decay * 0.25 : decay;
   return Math.round((relevance * fact.confidence
-    + Math.min(9, material) * 11 - genericPenalty + pawnDefense + pawnAttack + pressure + evasion + concession + forced + witnessedDetail
+    + Math.min(9, material) * 11 - genericPenalty + passivePasser + pawnDefense + pawnAttack + pressure + evasion + concession + forced + witnessedDetail
     - isolatedCheck - (forcingLead ? 24 : 0) + exchangeDetail + recoveredMaterial + checkingDiscovery
     + (ERROR_LABELS.has(args.label) ? preference[fact.branch] ?? 0 : 0)
     + Math.min(5, fact.pieces.length * 2)) * weight);

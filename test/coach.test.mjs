@@ -24,7 +24,7 @@ test('a move that clears the bishop’s next check explains the opening of the d
     assert.equal(primary.plyDepth, 0);
   }
   const quiet = explainMoveDebug({ ...args, replyPv: ['a1f6', 'c1d2'] });
-  assert.equal(quiet.text, 'This advances the passed pawn.');
+  assert.equal(quiet.text, 'This uses the pawn to control the center.');
   assert.ok(!quiet.candidates.some(({ id }) => id === 'opens_piece_lines'));
 });
 
@@ -1401,4 +1401,14 @@ test('delayed minor-piece development from its home square leads over a hypothet
     playedScore: { cp: 64 }, bestScore: { cp: 64 },
   };
   assert.equal(explainMove(args), 'This develops the bishop.');
+});
+
+test('a queen offering a trade in front of a passive sixth-rank pawn is not described as blockading a passed pawn', () => {
+  const args = {
+    label: 'best', ply: 55, uci: 'a4a5', bestUci: 'a4a5',
+    fenBefore: '2kr1r2/1pq4p/p7/3p1p2/Q2Pp2b/1NP4P/6n1/RR4K1 w - - 0 28',
+    replyPv: ['c7g3', 'a5c5', 'c8b8'], bestPv: ['a4a5', 'c7g3', 'a5c5'],
+    playedScore: { cp: -712 }, bestScore: { cp: -712 },
+  };
+  assert.doesNotMatch(explainMove(args), /blockades the passed pawn/);
 });

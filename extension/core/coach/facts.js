@@ -1087,8 +1087,10 @@ function positionalFacts(nodes, ply, add) {
         ready(id, support ? { positionSquares: [to, support] } : {});
       }
     }
-    if (createsPassedPawn(oldBoard, newBoard, move)) ready('creates_passer', { transition: 'starts' });
-    else if (isPassedPawn(oldBoard, file(from), rank(from), color)) ready('advances_passer', { transition: 'continues' });
+    const advanced = color === 'w' ? Number(to[1]) >= 5 : Number(to[1]) <= 4;
+    const endgame = gamePhase(before) === 'endgame';
+    if (createsPassedPawn(oldBoard, newBoard, move)) ready('creates_passer', { transition: 'starts', advanced, endgame });
+    else if (isPassedPawn(oldBoard, file(from), rank(from), color)) ready('advances_passer', { transition: 'continues', advanced, endgame });
     const challenged = [...oldTargets.values()].find((p) => p.type === 'p'
       && after.attackers(p.square, color).includes(to) && !before.attackers(p.square, color).includes(from)
       && (CENTER.includes(p.square) || before.attackers(p.square, opposing).some((sq) => before.get(sq).type === 'p')));
@@ -1104,7 +1106,15 @@ function positionalFacts(nodes, ply, add) {
   }
   if (piece === 'n' && safe && isKnightOutpost(newBoard, move)) ready('knight_outpost');
   const blockade = passedPawnBlockade(move, after);
-  if (blockade) ready('blockades_passer', { targetId: blockade.pawn }, [to, blockade.pawn]);
+  if (blockade) {
+    const pRank = Number(blockade.pawn[1]);
+    const enemyAdvanced = opposing === 'w' ? pRank >= 4 : pRank <= 5;
+    const enemyNearPromo = opposing === 'w' ? pRank >= 6 : pRank <= 3;
+    const endgame = gamePhase(before) === 'endgame';
+    if ((enemyAdvanced || endgame) && (piece !== 'q' || enemyNearPromo)) {
+      ready('blockades_passer', { targetId: blockade.pawn }, [to, blockade.pawn]);
+    }
+  }
   if (piece === 'k' && !before.inCheck() && !move.isKingsideCastle() && !move.isQueensideCastle()
     && gamePhase(before) === 'endgame') {
     const distance = (sq) => Math.abs(file(sq) - 3.5) + Math.abs(rank(sq) - 3.5);
