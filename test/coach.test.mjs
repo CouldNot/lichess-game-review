@@ -1423,3 +1423,14 @@ test('a relative pin on a pawn in front of a minor piece is never emitted as a p
   };
   assert.doesNotMatch(explainMove(args), /pins the pawn/);
 });
+
+test('a single checking trade that is immediately recaptured is not described as a forcing check', () => {
+  const args = {
+    label: 'inaccuracy', ply: 43, uci: 'b1b7', bestUci: 'f3e2',
+    fenBefore: 'r2q1r2/3n1pk1/p2p2p1/2pPp1np/P1P1P3/2N2B1P/3Q1PP1/1R3RK1 w - - 4 22',
+    replyPv: ['g5f3', 'g2f3', 'd7b6'],
+    bestPv: ['f3e2', 'd8e7', 'b1b7'],
+    playedScore: { cp: -64 }, bestScore: { cp: -10 },
+  };
+  assert.doesNotMatch(explainMove(args), /forcing check/);
+});

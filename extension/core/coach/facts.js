@@ -708,6 +708,8 @@ function checkSequence(nodes, start, add) {
     const checkingSquare = attackers.includes(node.move.to) ? node.move.to : attackers[0];
     checks.push({ ply: i, square: checkingSquare, piece: NAMES[node.after.get(checkingSquare).type] });
   }
+  const next = nodes[start + 1];
+  if (checks.length === 1 && first.victim && next?.victimId === first.mover && next.victim === first.move.to) return;
   const checkedKing = king(first.after, victimColor);
   const afterCount = first.after.attackers(checkedKing, color).length;
   const transition = !beforeCount ? 'starts' : afterCount > beforeCount ? 'worsens' : 'continues';
