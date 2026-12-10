@@ -1,4 +1,5 @@
 import { branchPreference, ERROR_LABELS, IMMEDIATE_MOVE_LABELS, PAWN_WEAKNESSES } from './contrast.js';
+import { scoreToCp } from '../explain/board.js';
 
 const RELEVANCE = {
   simplifies: 47, king_has_room: 51, more_active_piece: 44, opens_piece_lines: 42, central_pawn: 44, challenges_pawn: 42, backs_piece_with_pawn: 45,
@@ -163,16 +164,19 @@ function complements(a, b, facts) {
 export function rankFacts(facts, args) {
   const preference = branchPreference(args);
   const events = decisiveEvents(facts);
-  const candidates = facts.map((fact) => ({ ...fact, score: score(fact, args, preference, events, facts) }));
-  // Outcome-dominance invariant: a zero-material attack/tempo/check motif must never outrank
-  // a verified decisive material payoff (magnitude >= 3) on the same branch.
+  // Drop low-confidence deep 1-pawn material_gain drifts (depth >= 4 on truncated PVs).
+  const filtered = facts.filter((f) => !(f.id === 'material_gain' && f.plyDepth >= 4 && magnitude(f) <= 1));
+  const candidates = filtered.map((fact) => ({ ...fact, score: score(fact, args, preference, events, filtered) }));
+  // Outcome-dominance invariant: a zero-material attack/tempo/check/shelter motif must never outrank
+  // a verified material payoff (magnitude >= 2) on the same branch.
   const ZERO_MAT_SUBORDINATE = new Set([
     'discovered_check', 'attacks_piece', 'gains_tempo', 'builds_pressure',
     'adds_attacker', 'challenges_piece', 'opens_king_line', 'opens_piece_lines',
+    'breaches_king_shelter',
   ]);
   for (const branch of ['allows', 'misses', 'played']) {
     const topMaterial = candidates
-      .filter((f) => f.branch === branch && magnitude(f) >= 3 && !unlinkedFollowUp(f, facts))
+      .filter((f) => f.branch === branch && (magnitude(f) >= 3 || (magnitude(f) >= 2 && !unlinkedFollowUp(f, filtered))))
       .reduce((best, f) => Math.max(best, f.score), -Infinity);
     if (topMaterial === -Infinity) continue;
     for (const f of candidates) {
@@ -223,8 +227,21 @@ export function rankFacts(facts, args) {
   const checkOverPawnAttack = highest?.id === 'attacks_piece' && highest.meta.target === 'pawn' && highest.branch === 'played'
     && candidates.find((fact) => fact.id === 'forcing_checks' && fact.branch === 'played' && fact.plyDepth === 0);
   const decisive = highest && (highest.domain === 'mate' || magnitude(highest) >= 2);
-  const primary = terminalDraw || (!immediateMate && onlyMove) || opponentMate || (!decisive && evasion)
+  let primary = terminalDraw || (!immediateMate && onlyMove) || opponentMate || (!decisive && evasion)
     || checkOverPawnAttack || ignored || highest || null;
-  const secondary = candidates.find((candidate) => complements(primary, candidate, candidates)) ?? null;
+  // Confidence-gated fallback: on a decisive error swing (>= 250 cp), do not bluff with a
+  // zero-material minor motif (attack/tempo/development) when no concrete mate or material payoff was found.
+  const bestCp = scoreToCp(args.bestScore);
+  const playedCp = scoreToCp(args.playedScore);
+  const evalDrop = bestCp != null && playedCp != null ? bestCp - playedCp : 0;
+  const LOW_CONF_MINOR = new Set([
+    ...ZERO_MAT_SUBORDINATE, 'defends_piece', 'saves_piece', 'center_control',
+    'develops_piece', 'improves_mobility', 'king_luft', 'activates_king', 'rook_file',
+  ]);
+  if (primary && ['blunder', 'mistake', 'miss'].includes(args.label) && evalDrop >= 250
+    && primary.domain !== 'mate' && magnitude(primary) === 0 && LOW_CONF_MINOR.has(primary.id)) {
+    primary = null;
+  }
+  const secondary = primary ? (candidates.find((candidate) => complements(primary, candidate, candidates)) ?? null) : null;
   return { primary, secondary, candidates };
 }

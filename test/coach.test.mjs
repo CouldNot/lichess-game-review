@@ -1362,3 +1362,32 @@ test('unrecaptured captures and forcing check sequences lead with their material
   };
   assert.match(explainMove(forcingCheck), /win material/);
 });
+
+test('capturing an attacker does not claim to protect the previously threatened piece', () => {
+  const args = {
+    label: 'best', uci: 'h5g4', bestUci: 'h5g4',
+    fenBefore: 'r2q1rk1/pp2bppp/2n1pn2/2pp1b1p/3P2P1/1PN1PN2/PBQ1BP1P/R4RK1 b - - 0 15',
+    replyPv: ['f3e5', 'c5d4'], bestPv: ['h5g4', 'f3e5'],
+  };
+  assert.doesNotMatch(explainMove(args), /protects the threatened bishop/);
+});
+
+test('shared castling on the same wing is contrasted even when the better line castles later', () => {
+  const args = {
+    label: 'inaccuracy', uci: 'e8g8', bestUci: 'b8d7',
+    fenBefore: 'rnbqk2r/pp2bppp/4pn2/2pp4/2P5/5NP1/PP1PPPBP/RNBQ1RK1 b kq - 1 8',
+    replyPv: ['c4d5', 'e6d5'], bestPv: ['b8d7', 'd2d4', 'e8g8'],
+    playedScore: { cp: -60 }, bestScore: { cp: 0 },
+  };
+  assert.doesNotMatch(explainMove(args), /castling/);
+});
+
+test('decisive error swings fall back cleanly instead of bluffing with zero-material minor motifs', () => {
+  const args = {
+    label: 'miss', uci: 'd4c5', bestUci: 'd4e3',
+    fenBefore: 'r2qkb1r/pp1n1ppp/2p1pn2/1p6/3B4/2Q5/PPP2PPP/2KR1B1R w kq - 0 17',
+    replyPv: ['a7a5', 'c3b5'], bestPv: ['d4e3', 'a7a5'],
+    playedScore: { cp: -484 }, bestScore: { cp: -36 },
+  };
+  assert.doesNotMatch(explainMove(args), /attack the queen/);
+});

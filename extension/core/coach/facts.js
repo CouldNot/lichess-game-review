@@ -1174,9 +1174,11 @@ function positionalFacts(nodes, ply, add) {
   for (const p of oldBoard.flat()) {
     if (!p || p.color !== color || p.type === 'k') continue;
     const destination = p.square === from ? to : p.square;
+    const defends = after.attackers(destination, color).includes(to);
+    const removedAttacker = move.captured && before.attackers(p.square, opposing).includes(node.victim);
     const cutsAttack = before.attackers(p.square, opposing).some((sq) => !after.attackers(destination, opposing).includes(sq));
-    if (destination !== to && !after.attackers(destination, color).includes(to)
-      && !cutsAttack && !neighbors.has(p.square) && !move.captured) continue;
+    if (destination !== to && removedAttacker && !defends) continue;
+    if (destination !== to && !defends && !cutsAttack && !neighbors.has(p.square) && !move.captured) continue;
     const risk = canCapture(before, p.square);
     if (risk > 0 && canCapture(after, destination) === 0
       && (reply?.victimId !== mover || exchangeAfter(reply) > 0 || !canCapture(reply.after, destination))) {
@@ -1258,7 +1260,9 @@ function followUpFacts(line, add) {
   const name = NAMES[piece];
   const follow = (id, effect, squares, details = {}) => add(id, 'positional', node, [name], squares,
     { piece: name, effect, targetId: node.mover, ...details }, 0, 0.9);
-  if (move.isKingsideCastle() || move.isQueensideCastle()) follow('castles', 'castle', [from, to]);
+  if (move.isKingsideCastle() || move.isQueensideCastle()) {
+    follow('castles', 'castle', [from, to], { wing: move.isKingsideCastle() ? 'kingside' : 'queenside' });
+  }
   if (move.captured || move.promotion || canCapture(after, to)) return;
   if (piece === 'p' && createsPassedPawn(before.board(), after.board(), move)) {
     follow('creates_passer', 'create_passer', [from, to], { transition: 'starts' });

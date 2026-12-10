@@ -171,8 +171,9 @@ const POSITIONAL = {
   knight_outpost: () => ['give the knight a secure outpost', 'gives the knight a secure outpost'],
   activates_king: () => ['bring the king toward the center', 'brings the king toward the center'],
   kicks_piece: ({ target }) => [`drive the ${target} away with a pawn`, `drives the ${target} away with a pawn`],
-  attacks_piece: ({ piece, target }) => [
-    `attack the ${piece === target ? 'opposing ' : ''}${target}`, `attacks the ${piece === target ? 'opposing ' : ''}${target}`,
+  attacks_piece: ({ piece, target }, branch) => [
+    `attack the ${piece === target && branch !== 'allows' ? 'opposing ' : ''}${target}`,
+    `attacks the ${piece === target && branch !== 'allows' ? 'opposing ' : ''}${target}`,
   ],
   adds_attacker: ({ target }) => [`add an attacker to the ${target}`, `adds an attacker to the ${target}`],
   challenges_piece: ({ target }) => [`challenge the opposing ${target}`, `challenges the opposing ${target}`],
@@ -225,7 +226,7 @@ function describe(fact, args, opponentOwned = false) {
     const subject = { allows: 'The opponent can follow up', misses: 'The better line follows up', played: 'The line continues' };
     return `${subject[branch]} by ${FOLLOW_UP[meta.effect](meta)}`;
   }
-  if (POSITIONAL[id]) return action(branch, ...POSITIONAL[id](meta));
+  if (POSITIONAL[id]) return action(branch, ...POSITIONAL[id](meta, branch));
   switch (id) {
     case 'pawn_offer_with_attack': return action(branch,
       `attack the ${target} by offering a pawn`, `attacks the ${target} and offers the pawn`);
