@@ -1412,3 +1412,14 @@ test('a queen offering a trade in front of a passive sixth-rank pawn is not desc
   };
   assert.doesNotMatch(explainMove(args), /blockades the passed pawn/);
 });
+
+test('a relative pin on a pawn in front of a minor piece is never emitted as a pin', () => {
+  const args = {
+    label: 'great', ply: 16, uci: 'd8b6', bestUci: 'd8b6',
+    fenBefore: 'rnbq1rk1/pp2pp1p/2pp1npQ/8/3PP3/3B1P2/PPP3PP/RN2K1NR b KQ - 0 8',
+    replyPv: ['d4d5', 'b6b2', 'd5c6', 'b7c6'],
+    bestPv: ['d8b6', 'd4d5', 'b6b2'],
+    playedScore: { cp: 111 }, bestScore: { cp: 111 },
+  };
+  assert.doesNotMatch(explainMove(args), /pins the pawn/);
+});

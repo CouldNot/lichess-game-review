@@ -499,7 +499,7 @@ function rayAndForkFacts(nodes, node, next, gain, add) {
       continue;
     }
     const absolute = back.piece.type === 'k';
-    if (!absolute && VALUES[back.piece.type] <= VALUES[front.piece.type]) continue;
+    if (!absolute && (front.piece.type === 'p' || VALUES[back.piece.type] <= VALUES[front.piece.type])) continue;
     const pinned = asTurn(after, other(color)).moves({ square: front.square, verbose: true });
     if (!absolute && (reply?.from === front.square || !pinned.some((m) => m.to !== to))) continue;
     if (next.move.from !== to || next.victim !== front.square || !canCapture(after, front.square)
