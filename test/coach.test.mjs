@@ -25,8 +25,9 @@ test('coach visuals mark the full rook file and only mark a pawn the rook reache
   assert.deepEqual(visuals(blocked).filter(({ kind }) => kind === 'square'), []);
 });
 
-test('development control, fianchetto rays and castling use their actual squares', () => {
+test('control and fianchetto visuals survive while castling uses the board highlights', () => {
   const visualize = (fenBefore, uci) => explainMoveDebug({ label: 'best', fenBefore, uci, ply: 3 }, { includeVisuals: true }).visuals;
+  assert.deepEqual(visualize(new Chess().fen(), 'e2e4'), []);
   assert.deepEqual(visualize(new Chess().fen(), 'g1f3').map(({ kind, from, to }) => [kind, from, to]), [
     ['attack', 'f3', 'd4'], ['attack', 'f3', 'e5'],
   ]);
@@ -36,8 +37,8 @@ test('development control, fianchetto rays and castling use their actual squares
   assert.deepEqual(visualize(fianchetto, 'f1g2').map(({ kind, from, to }) => [kind, from, to]), [['ray', 'g2', 'd5']]);
   const blocked = 'rnbqkbnr/ppp1pppp/8/3p4/8/5NP1/PPPPPP1P/RNBQKB1R w KQkq - 0 3';
   assert.deepEqual(visualize(blocked, 'f1g2'), []);
-  assert.deepEqual(visualize('4k3/8/8/8/8/8/8/4K2R w K - 0 9', 'e1g1')
-    .map(({ kind, from, to }) => [kind, from, to]), [['move', 'e1', 'g1'], ['move', 'h1', 'f1']]);
+  assert.deepEqual(visualize('4k3/8/8/8/8/8/8/R3K2R w KQ - 0 9', 'e1g1'), []);
+  assert.deepEqual(visualize('4k3/8/8/8/8/8/8/R3K2R w KQ - 0 9', 'e1c1'), []);
 });
 
 test('checking forks draw both present targets and missed moves name their before board', () => {
@@ -52,6 +53,14 @@ test('checking forks draw both present targets and missed moves name their befor
   };
   assert.deepEqual(explainMoveDebug(missed, { includeVisuals: true }).visuals.map(({ kind, at }) => [kind, at]),
     [['preview', 'before']]);
+});
+
+test('capture visuals keep the en passant victim marker and omit the recorded move', () => {
+  const visualize = (fenBefore, uci) => explainMoveDebug({ label: 'best', fenBefore, uci, ply: 39 }, { includeVisuals: true }).visuals;
+  assert.deepEqual(visualize('7k/8/3p4/4P3/8/8/8/K7 w - - 0 20', 'e5d6'), []);
+  assert.deepEqual(visualize('7k/8/8/3pP3/8/8/8/K7 w - d6 0 20', 'e5d6'), [
+    { kind: 'square', square: 'd5', at: 'after', fact: 'free_capture' },
+  ]);
 });
 
 test('a pawn capture before an available recapture does not settle the knight exchange', () => {
@@ -70,11 +79,24 @@ test('a countercheck that loses the skewered rook does not refute the skewer', (
     label: 'best', ply: 42, fenBefore: '2rr2k1/p3ppb1/2pq2p1/2p5/5PQ1/2NbB2R/PP5P/R5K1 b - - 0 21',
     uci: 'd3f5', replyPv: ['g4h4', 'f5h3', 'h4h3'],
   };
-  const { primary, text } = explainMoveDebug(args);
+  const { primary, text, visuals } = explainMoveDebug(args, { includeVisuals: true });
   assert.equal(primary.id, 'skewer');
   assert.match(text, /skewers the queen and wins the rook for a bishop/);
+  assert.deepEqual(visuals, [
+    { kind: 'skewer', from: 'f5', through: 'g4', to: 'h3', at: 'after', fact: 'skewer' },
+  ]);
   const saved = explainMoveDebug({ ...args, fenBefore: args.fenBefore.replace('p3ppb1', 'p3ppB1') });
   assert.ok(!saved.candidates.some(({ id }) => id === 'skewer'));
+});
+
+test('an equal exchange on different squares names the capture and the possible reply', () => {
+  const args = {
+    label: 'great', ply: 52, uci: 'd4d3', bestUci: 'd4d3',
+    fenBefore: '2k2br1/p3pR2/1qp1N1p1/4P1Qp/3r4/2nB3P/P5PK/R7 b - - 0 26',
+    previousCaptures: [{ to: 'e6', captured: 'p', fenBefore: '2k2br1/p3pR2/1qp1p1p1/2N1P1Qp/3r4/2nB3P/P5PK/R7 w - - 0 26' }],
+    replyPv: ['e6f8', 'c3d5', 'a1c1', 'c8b7'],
+  };
+  assert.equal(explainMove(args), 'This takes a bishop and lets the other side take one in return.');
 });
 
 test('a line that traps the bishop after White cooperates does not prove a trap', () => {
@@ -1151,7 +1173,7 @@ test('mutually exposed queens are traded when each side captures on a different 
   const exchangeCloser = { label: 'best', fenBefore: after, uci: reply,
     previousCaptures: [{ to: 'f7', captured: 'q', fenBefore }],
     replyPv: ['f7c7', 'a8b8', 'b1c3', 'e8d8'] };
-  assert.equal(explainMove(exchangeOpener), 'This trades queens.');
+  assert.equal(explainMove(exchangeOpener), 'This takes a queen and lets the other side take one in return.');
   assert.equal(explainMove(exchangeCloser), 'This trades queens.');
   assert.match(explainMove({ ...exchangeCloser, previousCaptures: [] }), /free queen/);
 });
@@ -1402,7 +1424,7 @@ test('a cross-square capture uncovered by vacating a square is a trade, not a fr
     previousCaptures: [{ to: 'c4', captured: 'r', fenBefore: first.fenBefore }],
     replyPv: ['c4f4', 'a3b2'], bestPv: ['e3a3', 'c4f4'],
   };
-  assert.equal(explainMove(first), 'This trades rooks.');
+  assert.equal(explainMove(first), 'This takes a rook and lets the other side take one in return.');
   assert.equal(explainMove(second), 'This trades rooks.');
 });
 

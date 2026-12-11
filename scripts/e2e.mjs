@@ -173,23 +173,30 @@ await scenario('continuations and branches after a timeout get classifications',
   const waitForLabel = (expected) => tab.waitForFunction((labels) => labels.includes(document
     .querySelector('#lgr-review-bar-host').shadowRoot.querySelector('.coach-move').textContent), expected);
   await waitForLabel(['Book']);
+  const annotations = tab.locator('#lgr-board-overlay-host .coach-visuals line');
+  assert.equal(await annotations.count(), 0);
 
   await tab.locator('.tview2').evaluate((tree) => {
-    tree.insertAdjacentHTML('beforeend', '<move>Nf3</move><move>Ke7</move><lines><line><index>2...</index><move>Nc6</move></line></lines>');
+    tree.insertAdjacentHTML('beforeend',
+      '<move>Nf3</move><move>Ke7</move><lines><line><index>2...</index><move>Nc6</move><index>3.</index><move>g3</move></line></lines>');
   });
   await mainMoves.nth(2).click();
   await returnToGame.waitFor({ timeout: 5000 });
   await waitForLabel(['Book']);
-  const annotations = tab.locator('#lgr-board-overlay-host .coach-visuals line');
+  assert.equal(await annotations.count(), 0);
+  await mainMoves.nth(3).click();
+  await waitForLabel(['Inaccuracy', 'Mistake', 'Miss', 'Blunder']);
+  await tab.locator('.tview2 line move').nth(0).click();
+  await waitForLabel(['Book']);
+  await tab.locator('.tview2 line move').nth(1).click();
   await annotations.first().waitFor({ timeout: 5000 });
+  assert.equal(await annotations.first().getAttribute('data-kind'), 'preview');
+  assert.equal(await annotations.first().getAttribute('stroke-width'), '2.1');
+  assert.equal(await annotations.first().getAttribute('stroke-dasharray'), null);
   const whiteX = Number(await annotations.first().getAttribute('x1'));
   await tab.locator('.cg-wrap').evaluate((board) => board.classList.add('orientation-black'));
   await tab.waitForFunction((x) => Number(document.querySelector('#lgr-board-overlay-host').shadowRoot
     .querySelector('.coach-visuals line')?.getAttribute('x1')) === 100 - x, whiteX);
-  await mainMoves.nth(3).click();
-  await waitForLabel(['Inaccuracy', 'Mistake', 'Miss', 'Blunder']);
-  await tab.locator('.tview2 line move').click();
-  await waitForLabel(['Book']);
   await returnToGame.click();
   assert.equal(await tab.locator('.tview2 move.active').innerText(), 'e5');
   assert.equal(await coachMove.innerText(), 'Book');

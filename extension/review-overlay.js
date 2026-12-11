@@ -81,7 +81,7 @@
     const y1 = (from.row + 0.5) * 12.5;
     const dx = (to.col - from.col) * 12.5;
     const dy = (to.row - from.row) * 12.5;
-    const trim = arrow.kind === 'link' ? 0 : 2.6 / (Math.hypot(dx, dy) || 1);
+    const trim = arrow.kind === 'skewer' ? 0 : 2.6 / (Math.hypot(dx, dy) || 1);
     line.setAttribute('x1', x1);
     line.setAttribute('y1', y1);
     line.setAttribute('x2', x1 + dx * (1 - trim));
@@ -102,10 +102,8 @@
         return svgShape('circle', { 'data-kind': kind, cx: (col + 0.5) * 12.5, cy: (row + 0.5) * 12.5,
           r: 4.5, fill: 'none', stroke: color, 'stroke-width': 1.1 });
       }
-      const line = svgShape('line', { 'data-kind': kind, stroke: color, 'stroke-opacity': 0.78,
-        'stroke-width': 1.35, 'stroke-linecap': 'round' });
-      if (kind !== 'link') line.setAttribute('marker-end', 'url(#lgr-head-blue)');
-      if (kind === 'link' || kind === 'preview') line.setAttribute('stroke-dasharray', '2 1.5');
+      const line = svgShape('line', { 'data-kind': kind, stroke: color, 'stroke-opacity': 0.82,
+        'stroke-width': 2.1, 'stroke-linecap': 'round', 'marker-end': 'url(#lgr-head-blue)' });
       paintArrow(line, visual, flipped);
       return line;
     });

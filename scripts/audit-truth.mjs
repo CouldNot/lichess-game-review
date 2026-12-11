@@ -1179,15 +1179,14 @@ function auditVisuals(debug, before, after, played, args, push) {
       const enemies = piecesOf(after, after.turn(), 'p').filter((p) => p.square[0] === v.file);
       valid = v.at === 'after' && fact.id === 'rook_file' && played.piece === 'r' && v.file === played.to[0]
         && pawns.length === 0 && fact.meta.open === (enemies.length === 0);
-    } else if (v.kind === 'move') {
-      const rookFrom = (played.isKingsideCastle() ? 'h' : 'a') + played.from[1];
-      const rookTo = (played.isKingsideCastle() ? 'f' : 'd') + played.to[1];
-      valid = v.at === 'after' && (v.from === played.from && v.to === played.to
-        || fact.id === 'castles' && (played.isKingsideCastle() || played.isQueensideCastle())
-          && v.from === rookFrom && v.to === rookTo && after.get(rookTo)?.type === 'r');
+    } else if (v.kind === 'skewer') {
+      const [slider, front, rear] = fact.squares;
+      valid = v.at === 'after' && fact.id === 'skewer' && v.from === slider && v.through === front && v.to === rear
+        && findTruePinsAndSkewers(after, played.color).skewers
+          .some((ray) => ray.sliderSq === slider && ray.frontSq === front && ray.behindSq === rear);
     } else if (v.kind === 'square') {
       valid = v.at === 'after' && (played.isEnPassant() && v.square === moveVictim(played)
-        || Boolean(after.get(v.square)) && (['pin', 'skewer'].includes(fact.id) && fact.squares[2] === v.square
+        || Boolean(after.get(v.square)) && (fact.id === 'pin' && fact.squares[2] === v.square
           || fact.id === 'rook_file' && after.get(v.square).type === 'p' && after.get(v.square).color === after.turn()
             && after.attackers(v.square, played.color).includes(played.to)));
     } else if (v.kind === 'preview') {

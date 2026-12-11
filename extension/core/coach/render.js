@@ -294,6 +294,12 @@ function describe(fact, args, opponentOwned = false) {
     case 'equal_trade': {
       const compensation = meta.capture?.compensation;
       const [given] = compensation ?? [];
+      if (meta.capture?.counterCapturedPiece && compensation.length === 1) {
+        const victim = `${article(target)} ${target}`;
+        const payment = given === target ? 'one' : `${article(given)} ${given}`;
+        return action(branch, `take ${victim} and let the other side take ${payment} in return`,
+          `takes ${victim} and lets the other side take ${payment} in return`);
+      }
       const pieces = compensation?.length === 1
         ? given === target ? `${target}s` : `a ${given} for a ${target}`
         : `the ${target}`;

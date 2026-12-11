@@ -5,10 +5,6 @@ import { exchangeGain } from '../exchange.js';
 const CENTER = ['d4', 'e4', 'd5', 'e5'];
 const VALUES = MATERIAL.values;
 const MATES = ['forced_mate', 'back_rank_mate', 'smothered_mate'];
-const MOVEMENT = new Set([
-  'develops_piece', 'centralizes_piece', 'central_pawn', 'knight_outpost', 'activates_king', 'saves_piece',
-  'check_evasion', 'creates_passer', 'advances_passer', 'blockades_passer', 'only_legal_move',
-]);
 const CAPTURES = new Set([
   'free_capture', 'clean_recapture', 'equal_trade', 'favorable_trade', 'exchange_win', 'material_gain', 'exchange_pawn',
 ]);
@@ -44,7 +40,7 @@ function attack(board, from, to, color) {
 
 function controlArrows({ move, before, after }) {
   const { from, to, color } = move;
-  if (CENTER.includes(to)) return [arrow('move', from, to)];
+  if (CENTER.includes(to)) return [];
   return CENTER.flatMap((sq) => {
     if (!attacks(after, to, sq, color) || attacks(before, from, sq, color)) return [];
     // Verify that a pin would not prevent taking on this square.
@@ -104,7 +100,7 @@ function forkPays(board, from, squares, color) {
 function playedVisuals({ id, meta, squares, materialDelta }, node) {
   const { move, before, after, victim } = node;
   const { from, to, color, piece } = move;
-  const movement = arrow('move', from, to);
+  if (move.isKingsideCastle() || move.isQueensideCastle()) return [];
   if (meta.fianchetto && id === 'develops_piece') return [fianchettoRay(after, to, color)];
   if (id === 'center_control' || id === 'centralizes_piece') return controlArrows(node);
   if (id === 'prepares_fianchetto') {
@@ -112,11 +108,6 @@ function playedVisuals({ id, meta, squares, materialDelta }, node) {
     const landing = to[0] + from[1];
     return bishop && !after.get(landing) && targets(asTurn(after, color), bishop, color).some((m) => m.to === landing)
       ? [arrow('preview', bishop, landing)] : [];
-  }
-  if (id === 'castles' && (move.isKingsideCastle() || move.isQueensideCastle())) {
-    const rookFrom = (move.isKingsideCastle() ? 'h' : 'a') + from[1];
-    const rookTo = (move.isKingsideCastle() ? 'f' : 'd') + to[1];
-    return [movement, arrow('move', rookFrom, rookTo)];
   }
   if (id === 'opens_piece_lines' && meta.sliderFrom && meta.sliderTo) {
     const { sliderFrom, sliderTo } = meta;
@@ -130,7 +121,7 @@ function playedVisuals({ id, meta, squares, materialDelta }, node) {
     return [{ kind: 'file', file }, marker(pawns.find((p) => attacks(after, to, p.square, color))?.square)];
   }
   if (id === 'rook_seventh' && piece === 'r' && to[1] === (color === 'w' ? '7' : '2')) {
-    return [movement, attack(after, to, meta.targetSquare, color)];
+    return [attack(after, to, meta.targetSquare, color)];
   }
   if (id === 'connects_rooks' || id === 'coordinates_sliders') {
     const line = id === 'connects_rooks' ? after.findPiece({ color, type: 'r' }) : meta.ray;
@@ -149,12 +140,6 @@ function playedVisuals({ id, meta, squares, materialDelta }, node) {
   if (protection === 'defends_piece') {
     return defends(node, meta.targetId) ? [arrow('link', to, meta.targetId)] : [];
   }
-  if (protection === 'blocks_attack' || protection === 'saves_piece') {
-    const target = protection === 'saves_piece' ? to : meta.targetId;
-    const origin = protection === 'saves_piece' ? from : target;
-    return target && before.get(origin)?.color === color && after.get(target)?.color === color
-      && capturable(asTurn(before, after.turn()), origin) && !capturable(after, target) ? [movement] : [];
-  }
   if (id === 'forcing_checks' || id === 'discovered_check' || id === 'breaches_king_shelter') return royalChecks(after, color);
   if (id === 'opens_king_line' && meta.checks) return royalChecks(after, color);
   if (id === 'fork') {
@@ -169,11 +154,10 @@ function playedVisuals({ id, meta, squares, materialDelta }, node) {
       || (id === 'skewer' && materialDelta <= 0)) return [];
     const openRay = new Chess(after.fen());
     openRay.remove(front);
-    return attacks(openRay, slider, rear, color) ? [mark, marker(rear)] : [];
+    if (!attacks(openRay, slider, rear, color)) return [];
+    return id === 'skewer' ? [{ ...arrow('skewer', slider, rear), through: front }] : [mark, marker(rear)];
   }
-  if (CAPTURES.has(id) && move.captured && meta.capturePly === 0) {
-    return [movement, move.isEnPassant() ? marker(victim) : null];
-  }
+  if (CAPTURES.has(id) && move.isEnPassant() && meta.capturePly === 0) return [marker(victim)];
   if (id === 'promotion_threat' && meta.threat && !after.inCheck()) {
     const pawn = meta.threat.slice(0, 2);
     const promotion = targets(asTurn(after, color), pawn, color).find((m) => m.lan === meta.threat && m.promotion);
@@ -182,14 +166,12 @@ function playedVisuals({ id, meta, squares, materialDelta }, node) {
     }
     return [];
   }
-  if (id === 'pawn_promotion' || id === 'promotion_stoppage') return move.promotion ? [movement] : [];
   if (id === 'mate_threat' && meta.threat && !after.inCheck()) {
     const from = meta.threat.slice(0, 2);
     const mate = targets(asTurn(after, color), from, color).find((m) => m.lan === meta.threat && m.san.endsWith('#'));
     return mate ? [{ ...arrow('preview', from, mate.to), uci: mate.lan }] : [];
   }
-  if (MATES.includes(id)) return after.isCheckmate() ? [movement] : [];
-  if (MOVEMENT.has(id)) return [movement];
+  if (MATES.includes(id) && after.isCheckmate()) return royalChecks(after, color);
   return [];
 }
 
