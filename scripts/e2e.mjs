@@ -4,6 +4,7 @@
 //   2. same game reopened later -> "Game summary" pill -> cached result
 //   3. someone else's game -> no card, no analysis
 //   4. API still says "started" -> engine never runs
+//   5. hypothetical moves after a timeout use live variation analysis
 // Usage: node scripts/e2e.mjs [--screenshot out.png]
 process.env.PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS = '1';
 import { createRequire } from 'node:module';
@@ -42,6 +43,7 @@ const games = {
   refgame1: { ...fixture },                                  // finished, yours (black)
   othergm1: { ...fixture, id: 'othergm1', players: { white: { user: { id: 'alice', name: 'alice' }, rating: 1500 }, black: { user: { id: 'bob', name: 'bob' }, rating: 1500 } } },
   livegam1: { ...fixture, id: 'livegam1', status: 'started', winner: undefined },
+  postgame: { ...fixture, id: 'postgame', moves: 'e4 e5' },
   // an imported game: players have names but no lichess accounts
   legalmat: { id: 'legalmat', status: 'mate', variant: 'standard', rated: false, winner: 'white', source: 'import',
     players: { white: { name: 'Legal' }, black: { name: 'Saint Brie' } },
@@ -49,19 +51,28 @@ const games = {
 };
 const apiCalls = [];
 
-function page(user, { endsAfterMs, finished, analysis }) {
+function page(user, { endsAfterMs, finished, analysis, reviewMoves }) {
   return `<!DOCTYPE html><html><head><title>stand-in lichess</title></head>
   <body data-user="${user}" class="${endsAfterMs != null ? 'playing' : ''}" style="margin:0;background:#161512;font-family:sans-serif">
   <main style="display:flex;gap:24px;padding:24px">
-    <div class="round__app__board"><cg-wrap style="display:block;width:560px;height:560px;
-      background:repeating-conic-gradient(#b58863 0 25%,#f0d9b5 0 50%) 0 0/140px 140px"></cg-wrap></div>
+    <div class="round__app__board"><cg-wrap class="cg-wrap" style="display:block;width:560px;height:560px;
+      background:repeating-conic-gradient(#b58863 0 25%,#f0d9b5 0 50%) 0 0/140px 140px">
+      <cg-board style="display:block;width:100%;height:100%"></cg-board></cg-wrap></div>
     <div class="round__app" style="color:#bababa;width:280px">
       <a href="/@/mhdkh121">mhdkh121</a> vs <a href="/@/woozywazit">woozywazit</a>
       <div class="moves"></div>
       ${finished ? '<div class="result-wrap"><p class="result">0-1</p></div>' : ''}
     </div>
+    ${reviewMoves ? '<aside class="analyse__tools"><div class="tview2"><move>e4</move><move>e5</move></div></aside>' : ''}
   </main>
   <script>
+    ${reviewMoves ? `const tree = document.querySelector('.tview2');
+    tree.addEventListener('click', (event) => {
+      const move = event.target.closest('move');
+      if (!move) return;
+      tree.querySelector('.active')?.classList.remove('active');
+      move.classList.add('active');
+    });` : ''}
     ${analysis ? `setTimeout(() => {
       // lichess's analysis page renders its result line by script after load
       document.querySelector('.round__app').insertAdjacentHTML('beforeend',
@@ -148,6 +159,41 @@ await scenario('API still reports "started" -> engine never runs', async () => {
   assert.equal(await tab.locator('#lgr-card-host .card:not([hidden])').count(), 0);
   const calls = apiCalls.filter((c) => c === 'livegam1').length;
   assert.equal(calls, 5, `expected 5 retries, got ${calls}`);
+});
+
+await scenario('continuations and branches after a timeout get classifications', async () => {
+  pageMode = { user: 'woozywazit', finished: true, reviewMoves: true };
+  await tab.goto('https://lichess.org/game/postgame/black');
+  await tab.getByRole('button', { name: 'Game Review' }).click();
+  await tab.locator('[data-tab="review"]').click();
+  const coachMove = tab.locator('#lgr-review-bar-host .coach-move');
+  const returnToGame = tab.getByRole('button', { name: 'Return to game' });
+  const mainMoves = tab.locator('.tview2 > move');
+  await mainMoves.nth(1).click();
+  const waitForLabel = (expected) => tab.waitForFunction((labels) => labels.includes(document
+    .querySelector('#lgr-review-bar-host').shadowRoot.querySelector('.coach-move').textContent), expected);
+  await waitForLabel(['Book']);
+
+  await tab.locator('.tview2').evaluate((tree) => {
+    tree.insertAdjacentHTML('beforeend', '<move>Nf3</move><move>Ke7</move><lines><line><index>2...</index><move>Nc6</move></line></lines>');
+  });
+  await mainMoves.nth(2).click();
+  await returnToGame.waitFor({ timeout: 5000 });
+  await waitForLabel(['Book']);
+  const annotations = tab.locator('#lgr-board-overlay-host .coach-visuals line');
+  await annotations.first().waitFor({ timeout: 5000 });
+  const whiteX = Number(await annotations.first().getAttribute('x1'));
+  await tab.locator('.cg-wrap').evaluate((board) => board.classList.add('orientation-black'));
+  await tab.waitForFunction((x) => Number(document.querySelector('#lgr-board-overlay-host').shadowRoot
+    .querySelector('.coach-visuals line')?.getAttribute('x1')) === 100 - x, whiteX);
+  await mainMoves.nth(3).click();
+  await waitForLabel(['Inaccuracy', 'Mistake', 'Miss', 'Blunder']);
+  await tab.locator('.tview2 line move').click();
+  await waitForLabel(['Book']);
+  await returnToGame.click();
+  assert.equal(await tab.locator('.tview2 move.active').innerText(), 'e5');
+  assert.equal(await coachMove.innerText(), 'Book');
+  assert.equal(await returnToGame.isVisible(), false);
 });
 
 await scenario('test mode: imported game -> summary with a Brilliant', async () => {

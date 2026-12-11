@@ -1,12 +1,18 @@
 import { extractFacts } from './facts.js';
-import { contrastFacts } from './contrast.js';
+import { contrastFacts, ERROR_LABELS } from './contrast.js';
 import { rankFacts } from './rank.js';
 import { renderCoach } from './render.js';
+import { coachVisuals } from './visuals.js';
 
-export function explainMoveDebug(args) {
-  const surviving = contrastFacts(extractFacts(args), args);
+export function explainMoveDebug(args, { includeVisuals = false } = {}) {
+  const extracted = extractFacts(args);
+  const surviving = contrastFacts(extracted, args);
   const ranked = rankFacts(surviving, args);
-  return { text: renderCoach(ranked, args), ...ranked };
+  const result = { text: renderCoach(ranked, args), ...ranked };
+  if (!includeVisuals) return result;
+  const best = ERROR_LABELS.has(args.label) ? extracted.lines.best[0] : null;
+  return { ...result, visuals: coachVisuals(ranked, extracted.lines),
+    bestPreview: best ? { kind: 'preview', at: 'before', from: best.move.from, to: best.move.to, uci: best.uci } : null };
 }
 
 export function explainMove(args) {

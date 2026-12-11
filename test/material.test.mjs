@@ -75,6 +75,14 @@ test('not Brilliant: no sacrifice, already completely winning, or bad position a
   assert.notEqual(classifyPlies([{ ...brill, sacrifice: 8, best: { uci: 'f3e5', score: { cp: -200 } }, second: { uci: 'h2h3', score: { cp: -250 } } }])[0].label, 'brilliant');
 });
 
+test('Brilliant requires a practical edge over another clearly winning move', () => {
+  const winning = { ...brill, best: { uci: brill.uci, score: { cp: 608 } }, played: { cp: 613 }, sacrifice: 4 };
+  assert.notEqual(classifyPlies([{ ...winning, second: { uci: 'h2h3', score: { cp: 551 } } }])[0].label, 'brilliant');
+  assert.equal(classifyPlies([{ ...winning, second: { uci: 'h2h3', score: { cp: 480 } } }])[0].label, 'brilliant');
+  const saturated = { ...winning, best: { uci: brill.uci, score: { cp: 1100 } }, played: { cp: 1100 } };
+  assert.equal(classifyPlies([{ ...saturated, second: { uci: 'h2h3', score: { cp: 810 } } }])[0].label, 'brilliant');
+});
+
 test('sacrifice: only what the move newly offers counts', async () => {
   const { newSacrifice } = await import('../extension/core/analyze.js');
   const { Chess } = await import('../extension/vendor/chess.js');
@@ -84,6 +92,23 @@ test('sacrifice: only what the move newly offers counts', async () => {
   assert.equal(play(hanging, 'Nc4'), 0);  // moving it to safety offers nothing
   assert.equal(play(hanging, 'Nc6'), 0);
   assert.equal(play('4k3/8/3p4/8/2N5/8/8/4K3 w - - 0 1', 'Ne5'), 3);  // a safe knight moved where the pawn takes it
+  assert.equal(play('4r1k1/8/8/8/8/3N4/8/4K3 w - - 0 1', 'Ne5'), 3); // blocking check really offers the knight
+  assert.equal(play('r2r2k1/3n1pp1/2R2n1p/4pN2/1B2P3/5N1P/p4PP1/4R1K1 b - - 0 25', 'a1=Q'), 0);
+});
+
+test('25.Nh2 blocks check without sacrificing the bishop already hanging on f6', async () => {
+  const { buildReview, preparePlies } = await import('../extension/core/analyze.js');
+  const sans = ('e4 c6 d4 d5 e5 Bf5 Nf3 e6 a3 Ne7 Nc3 Nd7 Bd3 c5 dxc5 Nxc5 Bxf5 Nxf5 O-O Be7 '
+    + 'b4 Nd7 Bb2 O-O Rc1 a6 Ne2 Bg5 Nxg5 Qxg5 Nd4 Nh4 g3 Nxe5 f4 Qg6 fxe5 f5 exf6 Rxf6 Nf3 Nf5 '
+    + 'Bxf6 Nxg3 hxg3 Qxg3+ Kh1 Qh3+ Nh2').split(' ');
+  const ply = preparePlies(sans, {}).at(-1);
+  assert.equal(ply.legalMoves, 2);
+  assert.equal(ply.sacrifice, 0);
+  const evals = new Map([
+    [ply.fenBefore, [{ uci: 'f3h2', score: { cp: 706 } }, { uci: 'h1g1', score: { cp: 552 } }]],
+    [ply.fenAfter, [{ uci: 'g7f6', score: { cp: -692 }, pv: ['g7f6', 'd1d4', 'h3h6'] }]],
+  ]);
+  assert.equal(buildReview([ply], evals)[0].label, 'best');
 });
 
 test('a pawn at risk after an equal piece exchange does not make the move a sacrifice', async () => {

@@ -16,6 +16,7 @@ import { Chess } from '../extension/vendor/chess.js';
 import { classificationInput, labelPlies } from '../extension/core/analyze.js';
 import { CONFIG_VERSION } from '../extension/core/config.js';
 import { explainMoveDebug } from '../extension/core/explain.js';
+import { cannotBlockSkewer, checkingForkCost, hasPendingRecapture, verifiedTrap } from '../extension/core/coach/facts.js';
 import { exchangeGain } from '../extension/core/exchange.js';
 import { arrowForPly } from '../extension/core/keymoments.js';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
@@ -702,6 +703,10 @@ function auditCoachFacts(args, debug, push) {
         }
       } else if (net <= 0 || net !== materialDelta) fail(`settled line gain is ${net}, claimed ${materialDelta}`);
     }
+    if (domain === 'tactic' && ['material_gain', 'exchange_win'].includes(id)
+      && line.at(-1)?.move.color !== actor && hasPendingRecapture(line)) {
+      fail('material payoff still has a profitable recapture');
+    }
     if (id === 'promotion_stoppage') {
       const reply = line[plyDepth + 1]?.move;
       const stopped = node.move.promotion && moveVictim(reply) === node.move.to && reply.captured === node.move.promotion;
@@ -1047,6 +1052,10 @@ function auditCoachFacts(args, debug, push) {
       const rays = id === 'pin' ? pins : skewers;
       if (!rays.some((ray) => ray.sliderSq === squares[0]
         && (ray.pinnedSq ?? ray.frontSq) === squares[1] && ray.behindSq === squares[2])) fail('pin/skewer ray is absent');
+      if (id === 'skewer' && payoff && node.after.get(squares[1])?.type !== 'k'
+        && !cannotBlockSkewer(node.after, ...squares, PIECE_VAL[payoff.move.captured] - exchangeGain(payoff.after, square))) {
+        fail('a legal reply saves the skewered piece without equivalent material loss');
+      }
     }
     if (id === 'king_capture_skewer') {
       const accept = applyUci(node.fenAfter, meta.acceptance);
@@ -1069,12 +1078,29 @@ function auditCoachFacts(args, debug, push) {
     if (id === 'fork') {
       const targets = directTargetsFrom(node.after, node.move.to, node.move.color);
       if (!squares.slice(1).every((sq) => targets.some((target) => target.sq === sq))) fail('fork does not attack both targets');
+      if (meta.legalReplyFork) {
+        const cost = checkingForkCost(node.after, squares[0], squares[1]);
+        const piece = node.after.get(squares[1])?.type;
+        if (branch !== 'played' || plyDepth !== 0 || cost === null || PIECE_NAME[piece] !== meta.target
+          || PIECE_VAL[piece] - cost !== materialDelta
+          || (meta.tradeTerms?.costs[0] ?? null) !== (cost ? PIECE_NAME[node.move.piece] : null)) {
+          fail('checking fork payoff or compensation does not survive all legal replies');
+        }
+      }
       if (meta.winsOnRecapture && (meta.otherTarget !== 'king' || !node.after.inCheck()
         || reply?.move.from !== squares[1] || moveVictim(reply?.move) !== node.move.to
         || meta.capturePly !== plyDepth + 2 || moveVictim(payoff?.move) !== reply?.move.to
         || !(meta.capture?.netGain > 0))) {
         fail('the forked piece did not take the attacker and get profitably recaptured');
       }
+    }
+    if (id === 'trapped_piece' && payoff) {
+      const origin = meta.line === 'played' && branch === 'allows' ? 1 : 0;
+      const start = origin === plyDepth ? node : { ...line[origin], ply: origin };
+      const escape = line[meta.capturePly - 1].move;
+      const victim = moveVictim(payoff.move);
+      if (!verifiedTrap(start, origin === plyDepth ? node : { ...node, ply: plyDepth },
+        escape.to === victim ? escape.from : victim)) fail('the trap can be avoided by a legal reply');
     }
     if (['forced_mate', 'back_rank_mate', 'smothered_mate'].includes(id)) {
       if (meta.score) {
@@ -1130,6 +1156,61 @@ function auditCoachFacts(args, debug, push) {
   }
 }
 
+function auditVisuals(debug, before, after, played, args, push) {
+  const fact = debug.primary?.id === 'opening' ? debug.secondary : debug.primary;
+  const fail = (visual) => push('UNVERIFIED_COACH_VISUAL', JSON.stringify(visual));
+  if (debug.visuals.length > 2) fail(debug.visuals);
+  if (debug.bestPreview) {
+    const hint = debug.bestPreview;
+    const step = applyUci(before.fen(), hint.uci);
+    if (hint.kind !== 'preview' || hint.at !== 'before' || !step
+      || step.move.from !== hint.from || step.move.to !== hint.to
+      || (args.bestUci !== hint.uci && args.bestPv?.[0] !== hint.uci)) fail(hint);
+  }
+  for (const v of debug.visuals) {
+    if (!fact || !played || fact.id !== v.fact || !['before', 'after'].includes(v.at)) {
+      fail(v);
+      continue;
+    }
+    const board = v.at === 'before' ? before : after;
+    let valid = false;
+    if (v.kind === 'file') {
+      const pawns = piecesOf(after, played.color, 'p').filter((p) => p.square[0] === v.file);
+      const enemies = piecesOf(after, after.turn(), 'p').filter((p) => p.square[0] === v.file);
+      valid = v.at === 'after' && fact.id === 'rook_file' && played.piece === 'r' && v.file === played.to[0]
+        && pawns.length === 0 && fact.meta.open === (enemies.length === 0);
+    } else if (v.kind === 'move') {
+      const rookFrom = (played.isKingsideCastle() ? 'h' : 'a') + played.from[1];
+      const rookTo = (played.isKingsideCastle() ? 'f' : 'd') + played.to[1];
+      valid = v.at === 'after' && (v.from === played.from && v.to === played.to
+        || fact.id === 'castles' && (played.isKingsideCastle() || played.isQueensideCastle())
+          && v.from === rookFrom && v.to === rookTo && after.get(rookTo)?.type === 'r');
+    } else if (v.kind === 'square') {
+      valid = v.at === 'after' && (played.isEnPassant() && v.square === moveVictim(played)
+        || Boolean(after.get(v.square)) && (['pin', 'skewer'].includes(fact.id) && fact.squares[2] === v.square
+          || fact.id === 'rook_file' && after.get(v.square).type === 'p' && after.get(v.square).color === after.turn()
+            && after.attackers(v.square, played.color).includes(played.to)));
+    } else if (v.kind === 'preview') {
+      const source = board.get(v.from);
+      const uci = v.uci ?? v.from + v.to;
+      const step = source && applyUci(fenForSide(board, source.color), uci);
+      valid = Boolean(step && step.move.from === v.from && step.move.to === v.to
+        && (fact.branch === 'misses' ? v.at === 'before' && (args.bestUci === uci || args.bestPv?.[0] === uci)
+          : fact.branch === 'allows' ? v.at === 'after' && (args.replyUci === uci || args.replyPv?.[0] === uci)
+            : v.at === 'after' && (fact.id === 'prepares_fianchetto' && step.move.piece === 'b'
+              || fact.id === 'promotion_threat' && step.move.promotion
+              || fact.id === 'mate_threat' && step.after.isCheckmate())));
+    } else if (['attack', 'ray', 'link'].includes(v.kind)) {
+      const target = after.get(v.to);
+      valid = v.at === 'after' && v.from !== v.to && after.get(v.from)?.color === played.color
+        && after.attackers(v.to, played.color).includes(v.from)
+        && (v.kind === 'link' ? target?.color === played.color
+          : target?.color !== played.color && (target?.type !== 'k' || after.inCheck()));
+    }
+    if (!valid) fail(v);
+  }
+}
+
 function auditPly(gid, p, inp, debug) {
   const msg = p.explanation || '';
   if (!msg) return [];
@@ -1153,6 +1234,7 @@ function auditPly(gid, p, inp, debug) {
 
   // 1. Surface invariants
   auditCoachFacts(p.explainArgs, debug, push);
+  auditVisuals(debug, before, after, played, p.explainArgs, push);
   if (p.label === 'forced' && !after.isGameOver()
     && !['check_evasion', 'only_legal_move'].includes(debug.primary?.id)) {
     push('FORCED_MOVE_CONTEXT', 'an only move is explained without its compulsory context');
@@ -1476,7 +1558,7 @@ if (!isMainThread) {
     for (let i = 0; i < plies.length; i++) {
       pliesAudited++;
       const ply = plies[i];
-      const debug = explainMoveDebug(ply.explainArgs);
+      const debug = explainMoveDebug(ply.explainArgs, { includeVisuals: true });
       const errs = auditPly(g.id, { ...ply, explanation: debug.text }, input[i], debug);
       for (const e of errs) findings.push(e);
     }

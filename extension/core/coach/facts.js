@@ -178,6 +178,69 @@ function canCapture(board, victim) {
   return exchangeGain(asTurn(board, attacker), victim);
 }
 
+// An off-square capture can interrupt an exchange without removing the recapture.
+export function hasPendingRecapture(nodes) {
+  const capture = nodes.at(-2);
+  const reply = nodes.at(-1);
+  return Boolean(capture?.move.captured && reply.move.captured && capturedSquare(reply.move) !== capture.move.to
+    && canCapture(capture.after, capture.move.to) && canCapture(reply.after, capture.move.to));
+}
+
+function everyLegalReply(board, holds) {
+  const replies = board.moves({ verbose: true });
+  return replies.length > 0 && replies.every((reply) => holds(new Chess(reply.after), reply));
+}
+
+// Verify a direct, profitable capture regardless of how the defender answers check.
+export function checkingForkCost(board, from, target) {
+  const attacker = board.get(from);
+  const victim = board.get(target);
+  if (!board.inCheck() || !attacker || !victim || victim.color === attacker.color
+    || ['p', 'k'].includes(victim.type) || VALUES[victim.type] <= VALUES[attacker.type]
+    || !board.attackers(target, attacker.color).includes(from)
+    || !board.attackers(king(board, victim.color), attacker.color).includes(from)) return null;
+  let cost = 0;
+  const proved = everyLegalReply(board, (afterReply, reply) => {
+    if (reply.captured || reply.promotion || reply.from === target
+      || !legalMove(afterReply, from + target)) return false;
+    const recapture = canCapture(afterReply, target);
+    if (recapture !== 0 && recapture !== VALUES[attacker.type]
+      || pendingCounterCapture(board, afterReply) > recapture) return false;
+    cost = Math.max(cost, recapture);
+    return true;
+  });
+  return proved ? cost : null;
+}
+
+// The closing move must still work after every reply to the setup.
+export function verifiedTrap(start, closure, target) {
+  const holds = (board, square) => board.get(square)?.color === board.turn() && canCapture(board, square) > 0
+    && everyLegalReply(board, (afterReply, reply) =>
+      canCapture(afterReply, reply.from === square ? reply.to : square) > (VALUES[reply.captured] ?? 0));
+  if (start === closure) return holds(closure.after, target);
+  if (closure.ply !== start.ply + 2) return false;
+  return everyLegalReply(start.after, (board, reply) => {
+    const square = reply.from === target ? reply.to : target;
+    return legalMove(board, closure.move.lan) && holds(board, square);
+  });
+}
+
+function witnessedCheckingFork(node, add) {
+  const { move, after } = node;
+  if (move.captured || move.promotion || !after.inCheck()) return;
+  const checkedKing = king(after, after.turn());
+  for (const victim of after.board().flat()) {
+    if (!victim) continue;
+    const cost = checkingForkCost(after, move.to, victim.square);
+    if (cost === null) continue;
+    const target = NAMES[victim.type];
+    add('fork', 'tactic', node, [NAMES[move.piece], target, 'king'], [move.to, victim.square, checkedKing], {
+      target, targetId: victim.square, otherTarget: 'king', legalReplyFork: true,
+      ...(cost && { tradeTerms: { wins: [target], costs: [NAMES[move.piece]] } }),
+    }, VALUES[victim.type] - cost);
+  }
+}
+
 function opponentAttackingMaterial(board, color) {
   const enemy = other(color);
   const count = (type) => board.findPiece({ type, color: enemy }).length;
@@ -440,7 +503,7 @@ function discoveredRays(nodes, node, color, gain, add) {
   }
 }
 
-function cannotBlockSkewer(board, slider, front) {
+export function cannotBlockSkewer(board, slider, front, rear, payoff) {
   // A queen in front of a rook is a skewer only if no legal move of another piece
   // can block/capture the slider or make the queen capture unprofitable (including checks).
   const type = board.get(front).type;
@@ -449,6 +512,10 @@ function cannotBlockSkewer(board, slider, front) {
   if (!take || VALUES[type] <= exchangeGain(directCapture, front)) return false;
   return board.moves({ verbose: true }).filter((m) => m.from !== front).every((m) => {
     const answer = new Chess(m.after);
+    // The rear piece may move with check and still be lost in the forced reply.
+    if (m.from === rear && answer.inCheck()) {
+      return canCapture(answer, m.to) - (VALUES[m.captured] ?? 0) >= payoff;
+    }
     if (!answer.attackers(front, answer.turn()).includes(slider)) return false;
     const capture = legalMove(answer, slider + front);
     return capture?.captured === type && VALUES[type] > exchangeGain(answer, front);
@@ -493,7 +560,8 @@ function rayAndForkFacts(nodes, node, next, gain, add) {
     const reply = nodes[node.ply + 1]?.move;
     const skewerPayoff = reply?.from === front.square && next.move.from === to && next.victim === back.square;
     if (skewerPayoff && !canCapture(after, to) && (front.piece.type === 'k'
-      || (VALUES[front.piece.type] > VALUES[back.piece.type] && cannotBlockSkewer(after, to, front.square)))) {
+      || (VALUES[front.piece.type] > VALUES[back.piece.type]
+        && cannotBlockSkewer(after, to, front.square, back.square, VALUES[next.move.captured] - exchangeAfter(next))))) {
       add('skewer', 'tactic', node, [NAMES[front.piece.type], target], [to, front.square, back.square],
         { ...meta, front: NAMES[front.piece.type] }, gain);
       continue;
@@ -619,7 +687,8 @@ function tactics(nodes, start, score, add) {
   checkingExchange(nodes, start, materialStart, previousCost, addPayoff);
   shelterBreach(first, add);
   const last = nodes.at(-1);
-  const materialGain = last.move.color === color || !last.after.inCheck() ? gain : 0;
+  const unsettled = last.move.color !== color && (last.after.inCheck() || hasPendingRecapture(nodes));
+  const materialGain = unsettled ? 0 : gain;
   let largestCapture;
   for (let i = start; i < nodes.length; i += 2) {
     const node = nodes[i];
@@ -663,6 +732,11 @@ function tactics(nodes, start, score, add) {
       const node = nodes[motif.ply];
       const payoff = nodes[motif.capturePly];
       if (!payoff?.victim || payoff.move.promotion || VALUES[payoff.move.captured] <= exchangeAfter(payoff)) continue;
+      if (id === 'trapped_piece') {
+        const escape = nodes[payoff.ply - 1].move;
+        const target = escape.to === payoff.victim ? escape.from : payoff.victim;
+        if (!verifiedTrap(first, node, target)) continue;
+      }
       const target = NAMES[payoff.move.captured];
       addPayoff(id, 'tactic', node, [target], [node.move.from, node.move.to, payoff.victim],
         { ...motif, target, targetId: payoff.victimId }, materialGain, 0.86);
@@ -1066,7 +1140,11 @@ function positionalFacts(nodes, ply, add) {
   const homeSquare = homeRank && ((piece === 'n' && ['b', 'g'].includes(from[0]))
     || (piece === 'b' && ['c', 'f'].includes(from[0])));
   if (['n', 'b'].includes(piece) && (ply <= 20 ? homeRank : homeSquare) && safe) {
-    ready('develops_piece');
+    const sideFile = { c: 'b', f: 'g' }[from[0]];
+    const [second, third] = color === 'w' ? ['2', '3'] : ['7', '6'];
+    const fianchetto = piece === 'b' && homeRank && ply <= 20 && to === sideFile + second
+      && after.get(sideFile + third)?.type === 'p' && after.get(sideFile + third)?.color === color;
+    ready('develops_piece', fianchetto ? { fianchetto } : {});
   }
   if (safe && (ply <= 28 || piece === 'p') && CENTER.some((sq) => sq === to
     || (after.attackers(sq, color).includes(to) && !before.attackers(sq, color).includes(from)))) {
@@ -1483,6 +1561,9 @@ export function extractFacts(args) {
       own('only_legal_move', 'positional', played[0], [], [played[0].move.to]);
     }
     extractMoveConcepts(played, 0, ply, bestUci === uci ? args.bestScore ?? args.playedScore : args.playedScore, own);
+    if (IMMEDIATE_MOVE_LABELS.has(label) && !facts.some(({ id, plyDepth }) => id === 'fork' && plyDepth === 0)) {
+      witnessedCheckingFork(played[0], own);
+    }
     if (args.repeatedPosition && !played[0].after.isGameOver()) {
       own('repetition_draw', 'mate', played[0], [], [played[0].move.to]);
     }

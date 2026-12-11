@@ -68,6 +68,50 @@
     return flipped ? { col: 7 - file, row: rank } : { col: file, row: 7 - rank };
   }
 
+  function svgShape(name, attributes) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    return node;
+  }
+
+  function paintArrow(line, arrow, flipped) {
+    const from = squareToCoords(arrow.from, flipped);
+    const to = squareToCoords(arrow.to, flipped);
+    const x1 = (from.col + 0.5) * 12.5;
+    const y1 = (from.row + 0.5) * 12.5;
+    const dx = (to.col - from.col) * 12.5;
+    const dy = (to.row - from.row) * 12.5;
+    const trim = arrow.kind === 'link' ? 0 : 2.6 / (Math.hypot(dx, dy) || 1);
+    line.setAttribute('x1', x1);
+    line.setAttribute('y1', y1);
+    line.setAttribute('x2', x1 + dx * (1 - trim));
+    line.setAttribute('y2', y1 + dy * (1 - trim));
+  }
+
+  function drawCoachVisuals(group, visuals, flipped, at = 'after') {
+    const color = ARROW_COLORS.blue;
+    const shapes = visuals.filter((visual) => visual.at === at).map((visual) => {
+      const { kind } = visual;
+      if (kind === 'file') {
+        const { col } = squareToCoords(visual.file + '1', flipped);
+        return svgShape('rect', { 'data-kind': kind, x: col * 12.5, y: 0, width: 12.5, height: 100,
+          fill: color, 'fill-opacity': 0.25 });
+      }
+      if (kind === 'square') {
+        const { col, row } = squareToCoords(visual.square, flipped);
+        return svgShape('circle', { 'data-kind': kind, cx: (col + 0.5) * 12.5, cy: (row + 0.5) * 12.5,
+          r: 4.5, fill: 'none', stroke: color, 'stroke-width': 1.1 });
+      }
+      const line = svgShape('line', { 'data-kind': kind, stroke: color, 'stroke-opacity': 0.78,
+        'stroke-width': 1.35, 'stroke-linecap': 'round' });
+      if (kind !== 'link') line.setAttribute('marker-end', 'url(#lgr-head-blue)');
+      if (kind === 'link' || kind === 'preview') line.setAttribute('stroke-dasharray', '2 1.5');
+      paintArrow(line, visual, flipped);
+      return line;
+    });
+    group.replaceChildren(...shapes);
+  }
+
   function dispatchPress(el) {
     if (!el) return;
     const ptr = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1, isPrimary: true, pointerType: 'mouse' };
@@ -133,8 +177,16 @@
     return (Number(m[1]) - 1) * 2 + (m[2].length >= 2 ? 1 : 0);
   }
 
-  /** Reconstruct the full SAN list from ply 1 up to the currently active variation move in Lichess's .tview2. */
-  function readVariationSans(mainPlies) {
+  /** Reconstruct SAN through the selected hypothetical move, including continuations of the game. */
+  function readVariationSans(mainPlies, mainMoves, mainPly) {
+    const readPrefix = (length) => {
+      const sans = mainPlies.slice(0, length).map((p) => p.san);
+      sans.push(...mainMoves.slice(mainPlies.length, length).map((el) => parseMoveToken(el).san));
+      return sans.length === length && sans.every(Boolean) ? sans : null;
+    };
+    // Lichess appends the first continuation to the displayed mainline.
+    if (mainPly != null) return readPrefix(mainPly);
+
     const tview = document.querySelector('.tview2, rm6');
     const active = tview?.querySelector('move.active, move.a1t, kwdb.active, kwdb.a1t');
     if (!active) return null;
@@ -169,8 +221,9 @@
 
     // Start from mainline prefix using the outermost variation's move number
     const rootBranch = segments[0].branchLen;
-    if (rootBranch == null || rootBranch < 0 || rootBranch > mainPlies.length) return null;
-    let full = mainPlies.slice(0, rootBranch).map((p) => p.san);
+    if (rootBranch == null || rootBranch < 0) return null;
+    let full = readPrefix(rootBranch);
+    if (!full) return null;
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
       if (i > 0 && seg.branchLen != null && seg.branchLen <= full.length) {
@@ -183,8 +236,7 @@
     return full;
   }
 
-  function readLichessPosition() {
-    const moves = getLichessMoves();
+  function readLichessPosition(moves = getLichessMoves()) {
     const idx = moves.findIndex((el) => el.classList.contains('a1t') || el.classList.contains('active'));
     if (idx >= 0) return { ply: idx + 1, inVariation: false };
     const tview = document.querySelector('.tview2, rm6');
@@ -251,7 +303,8 @@
     let activeVarKey = null;
     let varReqToken = 0;
     const varCache = new Map();
-    let bestArrowOverride = null; // null = default arrow, true = force green best arrow, false = hide default green arrow
+    let bestArrowOverride = false;
+    let beforeHint = false;
 
     const isLight = (() => {
       if (document.documentElement.classList.contains('light') || document.body.classList.contains('light')) return true;
@@ -305,8 +358,7 @@
 
     // Stamp move-quality icons directly into Lichess's move list for key moments only
     // (every move still shows its icon on the board itself when stepped through).
-    function decorateLichessMoves() {
-      const moves = getLichessMoves();
+    function decorateLichessMoves(moves = getLichessMoves()) {
       const count = Math.min(moves.length, plies.length);
       for (let i = 0; i < count; i++) {
         const el = moves[i];
@@ -362,6 +414,7 @@
               <polygon points="0 0, 4 2, 0 4" fill="${hex}" fill-opacity="0.88" />
             </marker>`).join('')}
         </defs>
+        <g class="coach-visuals"></g>
         <line class="best-arrow" x1="0" y1="0" x2="0" y2="0" stroke="#5fae3e" stroke-opacity="0.82"
           stroke-width="2.1" stroke-linecap="round" marker-end="url(#lgr-head-green)" hidden />
       </svg>
@@ -370,6 +423,7 @@
     const overlayEl = boardRoot.querySelector('.overlay');
     const badgeEl = boardRoot.querySelector('.badge');
     const arrowEl = boardRoot.querySelector('.best-arrow');
+    const visualsEl = boardRoot.querySelector('.coach-visuals');
     document.body.append(boardHost);
 
     // ---- 3. Compact docked Game Review bar inside Lichess's sidebar ----
@@ -684,11 +738,20 @@
         document.documentElement.style.removeProperty('--lgr-move-tint');
         badgeEl.hidden = true;
         arrowEl.setAttribute('hidden', '');
+        visualsEl.replaceChildren();
         return;
       }
 
       const wrap = board.closest('.cg-wrap');
       const flipped = Boolean(wrap?.classList.contains('orientation-black'));
+      if (beforeHint) {
+        document.documentElement.style.removeProperty('--lgr-move-tint');
+        badgeEl.hidden = true;
+        arrowEl.setAttribute('hidden', '');
+        const visible = !suppressObserver && readLichessActivePly() === currentPly - 1;
+        drawCoachVisuals(visualsEl, visible && p.coachHint ? [p.coachHint] : [], flipped, 'before');
+        return;
+      }
       const info = META_LABELS[p.label] || META_LABELS.best;
       document.documentElement.style.setProperty('--lgr-move-tint', `color-mix(in srgb, ${info.color} 48%, transparent)`);
       const { col, row } = squareToCoords(p.to, flipped);
@@ -707,27 +770,16 @@
       badgeEl.style.top = `${row * 12.5}%`;
 
       const hint = hintMoveForPly(p);
-      let arrow = arrowForPly(p, myColor);
+      let arrow = automaticHintArrow(p);
       if (bestArrowOverride === true && hint) {
         arrow = { from: hint.uci.slice(0, 2), to: hint.uci.slice(2, 4), color: 'green' };
-      } else if (bestArrowOverride === false && arrow?.color === 'green') {
-        arrow = null;
       }
+      // The existing hint has priority. Coaching previews stay on their witnessed board.
+      drawCoachVisuals(visualsEl, arrow || isAnimating || suppressObserver ? [] : p.coachVisuals ?? [], flipped);
       if (arrow) {
-        const from = squareToCoords(arrow.from, flipped);
-        const to = squareToCoords(arrow.to, flipped);
-        const x1 = (from.col + 0.5) * 12.5;
-        const y1 = (from.row + 0.5) * 12.5;
-        const x2 = (to.col + 0.5) * 12.5;
-        const y2 = (to.row + 0.5) * 12.5;
-        const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-        const trim = 2.6;
         arrowEl.setAttribute('stroke', ARROW_COLORS[arrow.color] || ARROW_COLORS.green);
         arrowEl.setAttribute('marker-end', `url(#lgr-head-${arrow.color})`);
-        arrowEl.setAttribute('x1', String(x1));
-        arrowEl.setAttribute('y1', String(y1));
-        arrowEl.setAttribute('x2', String(x2 - (dx / len) * trim));
-        arrowEl.setAttribute('y2', String(y2 - (dy / len) * trim));
+        paintArrow(arrowEl, arrow, flipped);
         arrowEl.removeAttribute('hidden');
       } else {
         arrowEl.setAttribute('hidden', '');
@@ -792,25 +844,27 @@
       chrome.runtime.sendMessage({ type: 'explain', args: p.explainArgs }, (res) => {
         if (chrome.runtime.lastError) return;
         const text = typeof res?.text === 'string' ? res.text : '';
-        const prevArrow = arrowForPly(p, myColor);
         p.explanation = text;
         p.explainBranch = res?.branch ?? null;
-        if (token === typeToken && activeInstance) {
-          const nextArrow = arrowForPly(p, myColor);
-          if (nextArrow?.color !== prevArrow?.color || nextArrow?.from !== prevArrow?.from || nextArrow?.to !== prevArrow?.to) {
-            syncBoardOverlay();
-          }
-          streamCoachText(coachNote, text, plyIdx, token);
-        }
+        p.coachVisuals = res?.visuals ?? [];
+        p.coachHint = res?.bestPreview ?? null;
+        if (token === typeToken && activeInstance) renderState();
       });
     }
 
     function hintMoveForPly(p) {
       if (!p) return null;
-      const isError = p.label === 'inaccuracy' || p.label === 'mistake' || p.label === 'miss' || p.label === 'blunder';
-      if (isError && p.best && p.best !== p.uci) return { uci: p.best, tip: 'best move' };
       if (inVariation && p.reply) return { uci: p.reply, tip: 'best continuation' };
+      const alternative = p.coachHint;
+      if (!inVariation && alternative) return { uci: alternative.uci, tip: 'best move', before: true };
       return null;
+    }
+
+    function automaticHintArrow(p) {
+      const arrow = arrowForPly(p, myColor);
+      // A missed move belongs to the position before the played move.
+      if (arrow?.color === 'green') return null;
+      return p?.coachVisuals?.some((visual) => visual.kind === 'preview' && visual.at === 'after') ? null : arrow;
     }
 
     function renderState() {
@@ -868,8 +922,7 @@
       const hintBtn = $('.review-view .hint-btn');
       const hint = hintMoveForPly(p);
       const hasBest = Boolean(hint);
-      const defaultArrow = p ? arrowForPly(p, myColor) : null;
-      const showingBest = hasBest && (bestArrowOverride === true || (bestArrowOverride === null && defaultArrow?.color === 'green'));
+      const showingBest = hasBest && (bestArrowOverride || beforeHint);
       hintBtn.hidden = !hasBest;
       controlsEl.classList.toggle('has-hint', hasBest);
       hintBtn.disabled = isAnimating || !hasBest;
@@ -904,13 +957,20 @@
       activeVarPly = null;
       activeVarKey = null;
       varReqToken++;
-      bestArrowOverride = null;
+      bestArrowOverride = false;
+      beforeHint = false;
+      if (driveLichess) suppressObserver = true;
       renderState();
-      if (driveLichess) {
-        suppressObserver = true;
-        navigateLichessToPly(clamped);
-        setTimeout(() => { suppressObserver = false; }, 120);
-      }
+      if (driveLichess) navigateAndSync(clamped);
+    }
+
+    function navigateAndSync(ply) {
+      suppressObserver = true;
+      navigateLichessToPly(ply);
+      setTimeout(() => {
+        suppressObserver = false;
+        if (activeInstance?.destroy === destroy) syncFromLichess();
+      }, 120);
     }
 
     function animateToPly(targetPly) {
@@ -970,9 +1030,10 @@
       const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
       const hint = hintMoveForPly(p);
       if (!hint) return;
-      const defaultIsGreen = arrowForPly(p, myColor)?.color === 'green';
-      const currentlyShowingBest = bestArrowOverride === true || (bestArrowOverride === null && defaultIsGreen);
-      bestArrowOverride = currentlyShowingBest ? (defaultIsGreen ? false : null) : true;
+      if (hint.before) {
+        beforeHint = !beforeHint;
+        navigateAndSync(currentPly - Number(beforeHint));
+      } else bestArrowOverride = !bestArrowOverride;
       renderState();
     }
 
@@ -992,20 +1053,31 @@
 
     // Sync automatically whenever Lichess's move list changes or re-renders
     const syncFromLichess = () => {
-      decorateLichessMoves();
+      const moves = getLichessMoves();
+      decorateLichessMoves(moves);
       if (suppressObserver || animTimer != null) return;
-      const pos = readLichessPosition();
+      const pos = readLichessPosition(moves);
       if (!pos) {
         syncBoardOverlay();
         return;
       }
-      if (pos.inVariation) {
-        const sans = readVariationSans(plies);
+      if (beforeHint) {
+        if (!pos.inVariation && pos.ply === currentPly - 1) {
+          syncBoardOverlay();
+          return;
+        }
+        beforeHint = false;
+        renderState();
+      }
+      const pastGame = pos.ply > plies.length;
+      if (pos.inVariation || pastGame) {
+        const sans = readVariationSans(plies, moves, pastGame ? pos.ply : null);
         const key = sans ? sans.join(' ') : null;
         if (!inVariation || key !== activeVarKey) {
+          if (pastGame) currentPly = plies.length;
           inVariation = true;
           activeVarKey = key;
-          bestArrowOverride = null;
+          bestArrowOverride = false;
           varReqToken++;
           const token = varReqToken;
           if (key && varCache.has(key)) {
@@ -1031,13 +1103,13 @@
             }
           }
         }
-      } else if (inVariation || (pos.ply !== currentPly && pos.ply <= plies.length)) {
+      } else if (inVariation || pos.ply !== currentPly) {
         inVariation = false;
         activeVarPly = null;
         activeVarKey = null;
         varReqToken++;
         currentPly = pos.ply;
-        bestArrowOverride = null;
+        bestArrowOverride = false;
         renderState();
       } else {
         syncBoardOverlay();

@@ -122,13 +122,13 @@ function onlyPawnAtRiskAfterEqualExchange(chess, color) {
 /**
  * The sacrifice the move itself makes. A piece that was already en prise before the move is not a
  * new offer, so only the increase counts, unless the piece en prise is the one that just moved
- * (it moved from one attacked square to another). Before the move, "en prise" is measured as if
- * the opponent were to move; when the mover is in check that can't be asked, so nothing counts as
- * already en prise.
+ * (it moved from one attacked square to another). In check, use unchanged attack and defense
+ * relationships for pieces the evasion leaves in place.
  */
 export function newSacrifice(fenBefore, fenAfter, move, capturedValue) {
+  const promotionCredit = move.promotion ? MATERIAL.values[move.promotion] - MATERIAL.values.p : 0;
   const after = sacrificedMaterial(fenAfter, move.color, capturedValue);
-  if (after <= 0) return 0;
+  if (after <= promotionCredit) return 0;
   if (capturedValue === 0 && after === MATERIAL.values.p
     && onlyPawnAtRiskAfterEqualExchange(new Chess(fenAfter), move.color)) return 0;
   const before = new Chess(fenBefore);
@@ -138,11 +138,26 @@ export function newSacrifice(fenBefore, fenAfter, move, capturedValue) {
     f[1] = f[1] === 'w' ? 'b' : 'w';
     f[3] = '-';
     already = mostEnPrise(new Chess(f.join(' ')), move.color);
+  } else {
+    const afterChess = new Chess(fenAfter);
+    const opp = move.color === 'w' ? 'b' : 'w';
+    for (const m of afterChess.moves({ verbose: true })) {
+      if (!m.captured || m.captured === 'p' || m.captured === 'k' || m.to === move.to) continue;
+      const sq = m.to;
+      if (before.get(sq)?.color !== move.color) continue;
+      const afterDefenders = afterChess.attackers(sq, move.color);
+      const lostDefender = before.attackers(sq, move.color).some((d) => !afterDefenders.includes(d));
+      const beforeAtt = before.attackers(sq, opp);
+      const newAttacker = afterChess.attackers(sq, opp).some((a) => !beforeAtt.includes(a));
+      if (!lostDefender && !newAttacker && beforeAtt.length) {
+        already = Math.max(already, exchangeGain(afterChess, sq) - capturedValue);
+      }
+    }
   }
-  if (after > already) return after - already;
+  if (after > already) return Math.max(0, after - already - promotionCredit);
   const chess = new Chess(fenAfter);
   const moved = exchangeGain(chess, move.to) - capturedValue;
-  return moved >= after ? after : 0;
+  return moved >= after ? after - promotionCredit : 0;
 }
 
 function canProbeMissedMate(p) {
@@ -395,8 +410,9 @@ export function labelPlies(input, params, { openingName = null, lazyExplanations
       openingName: input[i].bookOpening ?? (input[i].book ? null : openingName),
     };
     if (lazyExplanations) return { ...p, keyMoment: keys[i], explanation: null, explainBranch: null, explainArgs };
-    const explained = explainMoveDebug(explainArgs);
-    return { ...p, keyMoment: keys[i], explanation: explained.text, explainBranch: explained.primary?.branch ?? null };
+    const explained = explainMoveDebug(explainArgs, { includeVisuals: true });
+    return { ...p, keyMoment: keys[i], explanation: explained.text, explainBranch: explained.primary?.branch ?? null,
+      coachVisuals: explained.visuals, coachHint: explained.bestPreview };
   });
 }
 

@@ -184,12 +184,16 @@ export function classifyPlies(plies, P = CLASSIFY) {
 
     // Brilliant: a good piece sacrifice. Best or nearly best, not in a bad position after,
     // and not already completely winning without it.
+    const cpGap = (p.best.score?.cp ?? Infinity) - (p.second?.score?.cp ?? 0);
+    const similarWinningAlternative = epSecond >= (BRILLIANT.strongAlternativeEp ?? 1)
+      && gap < (BRILLIANT.minGapOverStrongAlternative ?? 0)
+      && cpGap < (BRILLIANT.minCpGapOverStrongAlternative ?? 0);
     const brilliant = !p.verifiedMissedMate && loss <= BRILLIANT.maxLoss
       && (isTop || gap >= (BRILLIANT.nonTopMinGap ?? 0))
       && !(BRILLIANT.noKingMoves && /^K/.test(p.san ?? ''))  // castling still counts
       && (p.sacrifice ?? 0) >= BRILLIANT.minSacrifice
       && epPlayed >= BRILLIANT.minEpAfter
-      && (!p.second || epSecond < BRILLIANT.maxEpWithout);
+      && (!p.second || epSecond < BRILLIANT.maxEpWithout && !similarWinningAlternative);
     if (brilliant) return out.push({ label: 'brilliant', loss, gap });
 
     // Great: the engine's move, and either the only move that keeps the outcome,

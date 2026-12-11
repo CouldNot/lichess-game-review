@@ -107,8 +107,8 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'explain' && sender.tab && msg.args) {
     try {
-      const res = explainMoveDebug(msg.args);
-      sendResponse({ text: res?.text || '', branch: res?.primary?.branch ?? null });
+      const res = explainMoveDebug(msg.args, { includeVisuals: true });
+      sendResponse({ text: res.text, branch: res.primary?.branch ?? null, visuals: res.visuals, bestPreview: res.bestPreview });
     } catch { sendResponse({ text: '', branch: null }); }
     return;
   }

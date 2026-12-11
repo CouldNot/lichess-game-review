@@ -13,6 +13,99 @@ import { discovery, interruptedTrade, promotion, deepFork } from './fixtures/coa
 import { coachRegressions, refinementRegressions, nuanceRegressions, polishRegressions,
   attributionRegressions } from './fixtures/coach-regressions.mjs';
 
+test('coach visuals mark the full rook file and only mark a pawn the rook reaches', () => {
+  const args = { label: 'best', ply: 45, uci: 'a1e1', fenBefore: '7k/pp6/8/8/8/8/PP6/R5K1 w - - 0 23' };
+  const visuals = (fenBefore) => explainMoveDebug({ ...args, fenBefore }, { includeVisuals: true }).visuals;
+  const file = { kind: 'file', file: 'e', at: 'after', fact: 'rook_file' };
+  assert.deepEqual(visuals(args.fenBefore), [file]);
+  assert.deepEqual(visuals(args.fenBefore.replace('pp6', 'pp2p3')), [
+    file, { kind: 'square', square: 'e7', at: 'after', fact: 'rook_file' },
+  ]);
+  const blocked = args.fenBefore.replace('pp6/8', 'pp2p3/4B3');
+  assert.deepEqual(visuals(blocked).filter(({ kind }) => kind === 'square'), []);
+});
+
+test('development control, fianchetto rays and castling use their actual squares', () => {
+  const visualize = (fenBefore, uci) => explainMoveDebug({ label: 'best', fenBefore, uci, ply: 3 }, { includeVisuals: true }).visuals;
+  assert.deepEqual(visualize(new Chess().fen(), 'g1f3').map(({ kind, from, to }) => [kind, from, to]), [
+    ['attack', 'f3', 'd4'], ['attack', 'f3', 'e5'],
+  ]);
+  const occupiedCenter = 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2';
+  assert.deepEqual(visualize(occupiedCenter, 'g1f3').map(({ to }) => to), ['e5']);
+  const fianchetto = 'rnbqkbnr/ppp1pppp/8/3p4/8/6P1/PPPPPP1P/RNBQKBNR w KQkq - 0 2';
+  assert.deepEqual(visualize(fianchetto, 'f1g2').map(({ kind, from, to }) => [kind, from, to]), [['ray', 'g2', 'd5']]);
+  const blocked = 'rnbqkbnr/ppp1pppp/8/3p4/8/5NP1/PPPPPP1P/RNBQKB1R w KQkq - 0 3';
+  assert.deepEqual(visualize(blocked, 'f1g2'), []);
+  assert.deepEqual(visualize('4k3/8/8/8/8/8/8/4K2R w K - 0 9', 'e1g1')
+    .map(({ kind, from, to }) => [kind, from, to]), [['move', 'e1', 'g1'], ['move', 'h1', 'f1']]);
+});
+
+test('checking forks draw both present targets and missed moves name their before board', () => {
+  const fenBefore = 'r1q2rk1/1bpn1p1p/p3p1p1/1p1N2N1/8/1B1Q4/PPP2PPP/3RR1K1 w - - 0 16';
+  const args = { label: 'best', ply: 31, fenBefore, uci: 'd5e7', bestUci: 'd5e7',
+    replyUci: 'g8g7', replyPv: ['g8g7', 'b3e6', 'd7f6', 'e6c8', 'b7c8'] };
+  assert.deepEqual(explainMoveDebug(args, { includeVisuals: true }).visuals
+    .map(({ kind, from, to }) => [kind, from, to]), [['attack', 'e7', 'c8'], ['attack', 'e7', 'g8']]);
+  const missed = {
+    label: 'inaccuracy', ply: 17, fenBefore: 'rn1qkb1r/1bp2ppp/p3pn2/1p6/3P4/1BN2N2/PPP2PPP/R1BQ1RK1 w kq - 2 9',
+    uci: 'c1g5', bestUci: 'd1e2', bestPv: ['d1e2', 'f8e7'], bestScore: { cp: 40 }, playedScore: { cp: -5 },
+  };
+  assert.deepEqual(explainMoveDebug(missed, { includeVisuals: true }).visuals.map(({ kind, at }) => [kind, at]),
+    [['preview', 'before']]);
+});
+
+test('a pawn capture before an available recapture does not settle the knight exchange', () => {
+  const args = {
+    label: 'miss', ply: 32, fenBefore: '2rr2k1/p3ppbp/b1pq1np1/2p5/4pPNQ/2NPB2R/PPP3PP/R5K1 b - - 5 16',
+    uci: 'h7h5', bestUci: 'f6g4', bestPv: ['f6g4', 'c3e4'], bestScore: { cp: 176 },
+    playedScore: { cp: 0 }, replyPv: ['g4f6', 'd6f6'],
+  };
+  const result = explainMoveDebug(args);
+  assert.doesNotMatch(result.text, /win a knight for a pawn/);
+  assert.ok(!result.candidates.some(({ id, branch }) => id === 'material_gain' && branch === 'misses'));
+});
+
+test('a countercheck that loses the skewered rook does not refute the skewer', () => {
+  const args = {
+    label: 'best', ply: 42, fenBefore: '2rr2k1/p3ppb1/2pq2p1/2p5/5PQ1/2NbB2R/PP5P/R5K1 b - - 0 21',
+    uci: 'd3f5', replyPv: ['g4h4', 'f5h3', 'h4h3'],
+  };
+  const { primary, text } = explainMoveDebug(args);
+  assert.equal(primary.id, 'skewer');
+  assert.match(text, /skewers the queen and wins the rook for a bishop/);
+  const saved = explainMoveDebug({ ...args, fenBefore: args.fenBefore.replace('p3ppb1', 'p3ppB1') });
+  assert.ok(!saved.candidates.some(({ id }) => id === 'skewer'));
+});
+
+test('a line that traps the bishop after White cooperates does not prove a trap', () => {
+  const result = explainMoveDebug({
+    label: 'inaccuracy', ply: 17, fenBefore: 'rn1qkb1r/1bp2ppp/p3pn2/1p6/3P4/1BN2N2/PPP2PPP/R1BQ1RK1 w kq - 2 9',
+    uci: 'c1g5', bestUci: 'd1e2', bestPv: ['d1e2', 'f8e7'], bestScore: { cp: 40 }, playedScore: { cp: -5 },
+    replyUci: 'c7c5', replyPv: ['c7c5', 'd1e2', 'c5c4', 'd4d5', 'c4b3', 'd5e6', 'd8b6', 'g5f6', 'g7f6'],
+  });
+  assert.ok(!result.candidates.some(({ id }) => id === 'trapped_piece'));
+
+  const genuineTrap = explainMoveDebug({
+    label: 'mistake', fenBefore: '7k/8/p7/1p6/2P5/N7/1PP5/1R5K w - - 0 20',
+    uci: 'h1g1', replyPv: ['b5b4', 'g1f1', 'b4a3'],
+  });
+  assert.equal(genuineTrap.primary.id, 'trapped_piece');
+});
+
+test('a checking fork is credited even when the PV wins the queen with a different piece', () => {
+  const args = {
+    label: 'best', ply: 31, fenBefore: 'r1q2rk1/1bpn1p1p/p3p1p1/1p1N2N1/8/1B1Q4/PPP2PPP/3RR1K1 w - - 0 16',
+    uci: 'd5e7', bestUci: 'd5e7', replyUci: 'g8g7',
+    replyPv: ['g8g7', 'b3e6', 'd7f6', 'e6c8', 'b7c8'],
+  };
+  const result = explainMoveDebug(args);
+  assert.equal(result.primary.id, 'fork');
+  assert.equal(result.text, 'This forks the king and queen, winning the queen for a knight.');
+
+  const defended = explainMoveDebug({ ...args, fenBefore: args.fenBefore.replace('1p1N2N1', '1p1N1nN1') });
+  assert.ok(!defended.candidates.some(({ id }) => id === 'fork'));
+});
+
 test('a move that clears the bishop’s next check explains the opening of the diagonal', () => {
   const args = {
     label: 'great', ply: 31, fenBefore: '2r3nr/pp4pp/1kn5/8/1pB2Q2/P7/2PP1PPP/qNB1K2R w K - 11 16',

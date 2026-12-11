@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '162';
+export const CONFIG_VERSION = '164';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -55,6 +55,9 @@ export const BRILLIANT = {
   maxLoss: 0.05,       // best or nearly best (tuned across 120 Brilliant + 30 Stockfish games)
   minEpAfter: 0.45,    // not in a bad position after the move
   maxEpWithout: 0.975, // the second-best move must not already be completely winning
+  strongAlternativeEp: 0.90,
+  minGapOverStrongAlternative: 0.02,
+  minCpGapOverStrongAlternative: 75,
   nonTopMinGap: 0.005, // non-top moves must still have a meaningful gap over the 2nd-best move
   noKingMoves: true,   // king moves (not castling) are not Brilliant: chess.com almost never marks one
 };

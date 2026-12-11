@@ -16,11 +16,11 @@ function phaseOf({ fenBefore, ply }) {
 }
 
 function explain({ key, ratings, args }) {
-  const { primary, secondary, candidates, text } = explainMoveDebug(args);
+  const { primary, secondary, candidates, text, visuals, bestPreview } = explainMoveDebug(args, { includeVisuals: true });
   const arrow = arrowForPly({ ...args, best: args.bestUci, reply: args.replyUci, explainBranch: primary?.branch });
   // Repeated prepositions can be grammatical. Surface them for review without calling them violations.
   const repeatedPrepositions = [...text.matchAll(/\b(by|with|to)\b[^.!?]{1,35}\b\1\b/gi)].map((match) => match[0]);
-  return { key, ratings, args, phase: phaseOf(args), primary, secondary, text, arrow, repeatedPrepositions,
+  return { key, ratings, args, phase: phaseOf(args), primary, secondary, text, arrow, visuals, bestPreview, repeatedPrepositions,
     candidates: [...new Set(candidates.map(({ id }) => id))] };
 }
 

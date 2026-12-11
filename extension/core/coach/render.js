@@ -158,7 +158,8 @@ const POSITIONAL = {
   ],
   avoids_pawn_capture: ({ target }) => [`keep the opponent’s pawn from taking the ${target} profitably`, ''],
   central_pawn: ({ occupies }) => [occupies ? 'put a pawn in the center' : 'use the pawn to control more of the center', ''],
-  develops_piece: ({ piece }) => [`develop the ${piece}`, `develops the ${piece}`],
+  develops_piece: ({ piece, fianchetto }) => fianchetto ? ['fianchetto the bishop', 'fianchettoes the bishop']
+    : [`develop the ${piece}`, `develops the ${piece}`],
   center_control: ({ occupies, piece }) => [
     occupies ? 'occupy the center' : `use the ${piece} to control the center`,
     occupies ? 'occupies the center' : `uses the ${piece} to control the center`,
