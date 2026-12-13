@@ -1,6 +1,6 @@
-# Lichess Game Review
+# Game Review for Lichess
 
-A Chrome extension that adds Chess.com-style post-game Game Review directly to `lichess.org`: a summary card, accuracy %, interactive eval graph, 4-color board arrows, move-quality badges, live variation analysis, and natural-language coaching.
+A Chrome extension that adds post-game review directly to `lichess.org` with a summary card, accuracy scores, an interactive evaluation graph, board arrows, move-quality badges, live variation analysis, and coaching.
 
 Everything runs 100% locally in your browser with Stockfish 19 lite WASM and deterministic JavaScript. No external servers, API keys, or cloud LLMs.
 

@@ -1,6 +1,6 @@
 # Calibration & Accuracy Benchmarks
 
-This document summarizes how Lichess Game Review's local Stockfish classifier was calibrated against real chess.com Game Reviews, what chess.com's own internal consistency ceiling is, and how closely our extension matches it.
+This document summarizes how the local Stockfish classifier in Game Review for Lichess was calibrated against real chess.com Game Reviews, what chess.com's own internal consistency ceiling is, and how closely our extension matches it.
 
 ---
 

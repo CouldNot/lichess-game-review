@@ -2,7 +2,7 @@
   "name": "lichess-game-review",
   "version": "0.1.0",
   "private": true,
-  "description": "Chrome extension: chess.com-style post-game review for lichess.org",
+  "description": "Game Review for Lichess adds post-game analysis and coaching to lichess.org.",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {

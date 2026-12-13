@@ -1,4 +1,4 @@
-# Lichess Game Review: Project Plan
+# Game Review for Lichess Project Plan
 
 A Chrome extension that adds a post-game review to lichess.org, modeled on the chess.com flow:
 
