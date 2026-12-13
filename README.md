@@ -23,10 +23,10 @@ Game analysis starts after the game ends. Reviews and settings are saved in Chro
 
 We compared our move ratings with Chess.com Game Review on 839 moves set aside for testing.
 
-| % of Chess.com’s own agreement | What we measured | Our agreement with Chess.com | Chess.com Fast vs. Maximum |
+| % of Chess.com’s own agreement | Match type | Our agreement with Chess.com | Chess.com Fast vs. Maximum |
 | --- | --- | ---: | ---: |
-| **96%** | Within one rating tier, from Best to Blunder | 91.6% | 95.3% |
-| **86%** | Exact move rating match | 61.3% | 71.6% |
+| **96%** | Within one rating tier (Best to Blunder) | 91.6% | 95.3% |
+| **86%** | Same move rating | 61.3% | 71.6% |
 
 **Brilliant moves.** We found 22 of 28 moves rated Brilliant by Chess.com, with two false positives across 2,228 moves (**precision: 91.7%, recall: 78.6%**).
 
