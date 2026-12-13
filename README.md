@@ -1,51 +1,49 @@
-# Game Review for Lichess
+<p align="center"><img src="docs/readme-logo.png" width="96" height="96" alt="Game Review for Lichess logo"></p>
+<h1 align="center">Game Review for Lichess</h1>
+<p align="center">Free, open-source game review on your computer</p>
 
-A Chrome extension that adds post-game review directly to `lichess.org` with a summary card, accuracy scores, an interactive evaluation graph, board arrows, move-quality badges, live variation analysis, and coaching.
+![Post-game summary with move ratings and a Game Review button](docs/store-screenshots/01-post-game-summary.jpg)
 
-Everything runs 100% locally in your browser with Stockfish 19 lite WASM and deterministic JavaScript. No external servers, API keys, or cloud LLMs.
+## What you can do
 
-![Popup card](docs/popup.png)
+- See your accuracy and move ratings, from Brilliant to Blunder.
+- Jump to key moments on the evaluation graph. Read what happened and follow arrows that show the idea on the board.
+- Try a different move and see how it changes the position.
+- Customize the extension to choose when the post-game popup appears and whether to show comments, arrows, and hints.
 
-## Install (Developer Mode)
+![Game Review analysis showing 45. Rxf6 rated Brilliant](docs/store-screenshots/02-brilliant-move.jpg)
 
-```bash
-npm install
-npm run build
-```
+## How it works
 
-1. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/`.
-2. Play a finished standard game on `lichess.org` while logged in. The summary card appears automatically, and **★ Game summary** (bottom-right) opens the full review overlay.
+The extension fetches the completed game from Lichess. Stockfish runs in your browser and compares what you played with stronger alternatives. The move rating reflects how much the move changes the expected result at your rating level. The accuracy score uses Lichess’s formula.
 
-**Fair play:** Analysis never runs on games in progress. Both the background worker and offscreen engine refuse unfinished games.
+Game analysis starts after the game ends. Reviews and settings are saved in Chrome’s local extension storage. [Privacy policy](PRIVACY.md)
 
-## How It Works
+## Benchmarks vs. Chess.com Game Review and Methodology
 
-- **Local Engine:** `stockfish-19-lite-single.wasm` (1.8 MB NNUE, `MultiPV=2`, fixed `200,000` nodes per position, cleared hash) running across a parallel Web Worker pool (`~2-3 s` per 60-ply game). Fixed node budgets make results 100% deterministic across machines.
-- **Move Classification:** Centipawn scores are converted to rating-dependent expected-points win probabilities (mapping Lichess ratings to Chess.com's scale per time control). Moves are labeled `Book`, `Forced`, `Brilliant`, `Great`, `Best`, `Excellent`, `Good`, `Inaccuracy`, `Mistake`, `Miss`, or `Blunder` using expected-points loss, MultiPV gap, SEE-verified sacrifices, and tactical consequences. Opening names come from 7,982 CC0 positions in [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings), and Accuracy % uses Lichess's open-source formula.
-- **Contrastive Chess Coach (`extension/core/coach/`):** Instead of hardcoded `if/else` commentary rules or an LLM guessing from FENs, the coach uses a 4-stage pipeline:
-  1. `facts.js`: symmetrically extracts SEE/PV-verified facts (mates, free captures vs. exchanges, forks, pins, skewers, discoveries, deflections, king safety, pawn structure, piece activity) across the played move, best move, and opponent reply.
-  2. `contrast.js`: diffs the played branch against the best branch and discards shared facts that do not explain the eval change.
-  3. `rank.js`: ranks surviving facts by verified consequence, ply-depth decay, and eval direction so decisive earlier events outrank minor late motifs.
-  4. `render.js`: turns the top facts into 1-2 concise, notation-free sentences.
+We compared our move ratings with Chess.com Game Review on 839 moves set aside for testing.
 
-## Accuracy vs. Chess.com
+| % of Chess.com’s own agreement | What we measured | Our agreement with Chess.com | Chess.com Fast vs. Maximum |
+| --- | --- | ---: | ---: |
+| **96%** | Within one rating tier, from Best to Blunder | 91.6% | 95.3% |
+| **86%** | Exact move rating match | 61.3% | 71.6% |
 
-Evaluated on held-out Stockfish Game Reviews relative to Chess.com's own internal depth consistency (`Stockfish Fast` vs. `Stockfish Maximum`):
+**Brilliant moves.** We found 22 of 28 moves rated Brilliant by Chess.com, with two false positives across 2,228 moves (**precision: 91.7%, recall: 78.6%**).
 
-| Metric | Held-Out | All 30 SF Games | % of Chess.com Ceiling |
-|---|---:|---:|---:|
-| **Within 1 tier (plain moves)** | **91.6%** | **93.0%** | **96-98%** *(ceiling: 95.3%)* |
-| **Exact move match** | **61.3%** | **64.0%** | **86-89%** *(ceiling: 71.6%)* |
-| **Brilliant detection (F1)** | **92.3%** | **84.6%** | **93-100%** *(ceiling: 90.9%)* |
-| **Key Moments (`Next` stops, F1)** | N/A | **91.6%** | N/A |
+We tuned move ratings across four skill levels and tested them on separate games. To refine the sacrifice rules, we reviewed examples focused on Brilliant moves. We compared our ratings with Chess.com’s Stockfish Fast reviews. As a baseline, we measured how often Chess.com’s Fast and Maximum reviews agreed on a separate sample. The first column shows our agreement as a share of that baseline.
 
-Every summary counter (`Brilliant`, `Blunder`, `Book`, `Great`, `Miss`) averages within `< 0.75` moves per side of Chess.com. See [BENCHMARKS.md](BENCHMARKS.md) for details.
+### How the coach writes comments
 
-## Tests & License
+The coach replays Stockfish’s lines for the move played, the engine’s best alternative, and the opponent’s reply. It checks the resulting positions for concrete changes such as a fork, a missed capture, or a safer king. It compares the lines to see which changes explain the move rating, ranks the most relevant ideas, and turns them into a short comment. When the board can show the same idea, the coach draws an arrow. We reviewed comments on real games and added automated checks to catch unsupported claims.
 
-```bash
-npm test              # unit + real-engine regression suite
-npm run build:book    # rebuild extension/data/book.json from CC0 ECO data
-```
+See the [full benchmarks](BENCHMARKS.md) for the datasets and key-moment results, and the [coach source](extension/core/coach/) for the explanation logic.
 
-GPL-3.0-or-later. Stockfish is GPL-3.0. `chess.js` is BSD-2-Clause.
+## Install from source
+
+Run `npm ci` and `npm run build`. Then open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
+
+Sign in to Lichess and finish a standard game. Select **Game Review** to open the full review.
+
+## About
+
+Game Review for Lichess is an independent project. The extension is licensed under GPL-3.0-or-later.
