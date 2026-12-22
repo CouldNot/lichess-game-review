@@ -57,7 +57,7 @@
     'rate-limited': 'lichess is rate-limiting requests. Try again in a minute.',
     'not-found': 'lichess could not find this game.',
     'lichess-error': 'Could not load the game from lichess.',
-    engine: 'The engine failed to analyse this game.',
+    engine: 'Stockfish could not analyse this game. Close other analysis tabs and try again.',
     unexpected: 'Something went wrong.',
   };
 
@@ -115,7 +115,6 @@
   } else if (resultShown() || isAnalysisPage()) {
     offerSummary();
   } else {
-    if (playing()) connect().postMessage({ type: 'warm' }); // loads the engine; sends no position
     const wasPlaying = playing();
     const observer = new MutationObserver(() => {
       if (!resultShown()) return;
@@ -240,8 +239,8 @@
       else if (msg.type === 'error') {
         console.warn('[lichess-game-review]', msg.reason, msg.detail ?? '');
         loader?.remove();
-        if (card) card.setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected);
-        else showPill();
+        if (!card) showPill();
+        (card || createCard()).setError(ERROR_TEXT[msg.reason] || ERROR_TEXT.unexpected);
         p.onMessage.removeListener(onMessage);
       }
     };

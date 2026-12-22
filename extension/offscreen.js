@@ -88,7 +88,6 @@ async function runVariation({ reqId, sans, ratings }) {
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg.target !== 'offscreen' || sender.url !== chrome.runtime.getURL('background.js')) return;
-  if (msg.type === 'warm') { getPool().warm(); scheduleIdle(); }
   if (msg.type === 'analyze') queue = queue.then(() => run(msg));
   if (msg.type === 'variation') queue = queue.then(() => runVariation(msg));
 });

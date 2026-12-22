@@ -2,9 +2,10 @@
 import { cpSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const vendor = join(root, 'extension', 'vendor');
 mkdirSync(join(vendor, 'stockfish'), { recursive: true });
 

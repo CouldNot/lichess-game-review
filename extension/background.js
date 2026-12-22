@@ -90,10 +90,7 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'review' || !port.sender?.tab) return;
   port.onMessage.addListener(async (msg) => {
     try {
-      if (msg.type === 'warm') {
-        await ensureOffscreen();
-        chrome.runtime.sendMessage({ target: 'offscreen', type: 'warm' });
-      } else if (msg.type === 'review') {
+      if (msg.type === 'review') {
         await handleReview(port, msg);
       }
     } catch (e) {

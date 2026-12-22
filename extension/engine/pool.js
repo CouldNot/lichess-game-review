@@ -4,74 +4,130 @@
 import { searchCommands, setupCommands, createCollector } from './uci.js';
 
 const ENGINE_URL = new URL('../vendor/stockfish/stockfish-19-lite-single.js', import.meta.url).href;
+const COMMAND_TIMEOUT_MS = 60_000;
+
+class EngineError extends Error {}
 
 class EngineWorker {
   constructor() {
     this.worker = new Worker(ENGINE_URL);
-    this.listeners = new Set();
-    this.worker.onmessage = (e) => { for (const l of [...this.listeners]) l(String(e.data)); };
+    this.pending = null;
+    this.failure = null;
+    this.worker.onmessage = (e) => this.pending?.onLine(String(e.data));
+    this.worker.onerror = (e) => {
+      e.preventDefault();
+      this.terminate(new EngineError(e.message || 'Stockfish worker crashed'));
+    };
+    this.worker.onmessageerror = () => this.terminate(new EngineError('Stockfish message could not be read'));
   }
-  send(cmd) { this.worker.postMessage(cmd); }
-  waitFor(re, onLine) {
-    return new Promise((resolve) => {
-      const l = (line) => {
-        onLine?.(line);
-        if (re.test(line)) { this.listeners.delete(l); resolve(line); }
+
+  request(commands, expected, collect) {
+    if (this.failure) return Promise.reject(this.failure);
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.pending = null;
       };
-      this.listeners.add(l);
+      const timer = setTimeout(() => {
+        this.terminate(new EngineError(`Stockfish timed out waiting for ${expected}`));
+      }, COMMAND_TIMEOUT_MS);
+      this.pending = {
+        onLine: (line) => {
+          collect?.(line);
+          if (expected.test(line)) {
+            finish();
+            resolve(line);
+          }
+        },
+        reject: (error) => { finish(); reject(error); },
+      };
+      try {
+        for (const cmd of commands) this.worker.postMessage(cmd);
+      } catch (error) {
+        this.terminate(new EngineError(`Could not send command to Stockfish: ${error}`));
+      }
     });
   }
+
   async init() {
-    const ok = this.waitFor(/^uciok/); this.send('uci'); await ok;
-    for (const c of setupCommands()) this.send(c);
-    const ready = this.waitFor(/^readyok/); this.send('isready'); await ready;
+    await this.request(['uci'], /^uciok/);
+    await this.request([...setupCommands(), 'isready'], /^readyok/);
   }
+
   async search(fen, nodes) {
     const [newGame, ...rest] = searchCommands(fen, nodes);
-    this.send(newGame);
-    const ready = this.waitFor(/^readyok/); this.send('isready'); await ready;
-    const c = createCollector();
-    const done = this.waitFor(/^bestmove/, (line) => c.feed(line));
-    for (const cmd of rest) this.send(cmd);
-    await done;
-    return c.finish();
+    await this.request([newGame, 'isready'], /^readyok/);
+    const collector = createCollector();
+    await this.request(rest, /^bestmove/, (line) => collector.feed(line));
+    return collector.finish();
   }
-  terminate() { this.worker.terminate(); }
+
+  terminate(error = new EngineError('Stockfish worker terminated')) {
+    if (this.failure) return;
+    this.failure = error;
+    this.worker.terminate();
+    this.pending?.reject(error);
+  }
 }
 
 export class EnginePool {
-  constructor(size) { this.size = size; this.workers = []; this.ready = null; }
+  constructor(size) { this.size = size; this.workers = []; }
 
   static defaultSize() {
     const cores = navigator.hardwareConcurrency || 2;
-    return Math.max(1, Math.min(cores - 1, 8));
+    const memory = navigator.deviceMemory;
+    // deviceMemory is an approximate RAM bucket in GB. Keep room for Chrome and Lichess.
+    const memoryLimit = memory ? Math.max(1, Math.floor(memory / 2)) : 2;
+    return Math.max(1, Math.min(cores - 1, memoryLimit, 4));
   }
 
-  /** Load the WASM ahead of time. Sends no game position. */
-  warm() {
-    if (!this.ready) {
-      this.workers = Array.from({ length: this.size }, () => new EngineWorker());
-      this.ready = Promise.all(this.workers.map((w) => w.init()));
+  async warm() {
+    while (this.workers.length < this.size) {
+      let worker;
+      try {
+        worker = new EngineWorker();
+      } catch (error) {
+        throw new EngineError(`Could not create Stockfish worker: ${error}`);
+      }
+      this.workers.push(worker);
+      await worker.init();
     }
-    return this.ready;
   }
 
   async evaluate(fens, onDone = () => {}, { nodes } = {}) {
-    await this.warm();
     const results = new Map();
-    let next = 0, done = 0;
-    await Promise.all(this.workers.map(async (w) => {
-      while (next < fens.length) {
-        const fen = fens[next++];
-        results.set(fen, await w.search(fen, nodes));
-        onDone(++done);
+    const completed = new Set();
+
+    // Retain finished positions if a worker fails, then retry the rest with one worker.
+    for (;;) {
+      const remaining = fens.map((fen, index) => ({ fen, index })).filter(({ index }) => !completed.has(index));
+      if (!remaining.length) return results;
+
+      let next = 0;
+      let tasks = [];
+      try {
+        await this.warm();
+        tasks = this.workers.map(async (worker) => {
+          while (next < remaining.length) {
+            const { fen, index } = remaining[next++];
+            results.set(fen, await worker.search(fen, nodes));
+            completed.add(index);
+            onDone(completed.size);
+          }
+        });
+        await Promise.all(tasks);
+        return results;
+      } catch (error) {
+        this.terminate();
+        await Promise.allSettled(tasks);
+        if (!(error instanceof EngineError) || this.size === 1) throw error;
+        this.size = 1;
       }
-    }));
-    return results;
+    }
   }
 
   terminate() {
-    this.workers.forEach((w) => w.terminate());
-    this.workers = []; this.ready = null;
+    this.workers.forEach((worker) => worker.terminate());
+    this.workers = [];
   }
 }
