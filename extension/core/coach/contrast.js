@@ -1,6 +1,8 @@
 import { scoreToCp } from '../explain/board.js';
 
 const MATES = new Set(['forced_mate', 'back_rank_mate', 'smothered_mate']);
+const TRADE_CLAIMS = new Set(['equal_trade', 'simplifies']);
+export const MATERIAL_GAIN_CLAIMS = new Set(['free_capture', 'favorable_trade', 'exchange_win', 'material_gain']);
 const GAINS = new Set([
   'free_capture', 'favorable_trade', 'exchange_win', 'exchange_pawn', 'material_gain', 'ignored_hanging_threat',
   'hanging_piece', 'abandoned_defender', 'discovered_attack', 'skewer', 'fork', 'pin',
@@ -14,6 +16,13 @@ export const IMMEDIATE_MOVE_LABELS = new Set(['good', 'excellent', 'best', 'grea
 export const PAWN_WEAKNESSES = new Set(['doubled_pawns', 'isolated_pawn', 'backward_pawn']);
 
 function shared(fact, alternative) {
+  if (fact.branch === 'misses' && TRADE_CLAIMS.has(fact.id)
+    && (TRADE_CLAIMS.has(alternative.id) || alternative.id === 'clean_recapture')) {
+    const { capture } = fact.meta;
+    const other = alternative.meta.capture;
+    if (capture?.compensation.length === 1 && other?.compensation.length === 1
+      && capture.capturedPiece === other.capturedPiece && capture.compensation[0] === other.compensation[0]) return true;
+  }
   if (fact.id === 'checking_exchange') return GAINS.has(alternative.id)
     && fact.meta.targetId === alternative.meta.targetId && alternative.materialDelta >= fact.materialDelta
     && (alternative.meta.payoffPly ?? alternative.meta.capturePly) <= fact.meta.exchangeEnd;
@@ -62,7 +71,7 @@ function shared(fact, alternative) {
     : fact.squares.some((sq) => alternative.squares.includes(sq));
 }
 
-export function contrastFacts({ facts, comparison, lines }, args) {
+export function contrastFacts({ facts, comparison, lines, materialComparison }, args) {
   const error = ERROR_LABELS.has(args.label);
   const played = facts.filter((fact) => fact.branch === 'played');
   const allowed = facts.filter((fact) => fact.branch === 'allows');
@@ -97,6 +106,13 @@ export function contrastFacts({ facts, comparison, lines }, args) {
         if (fact.id === 'check_evasion') return error && fact.meta.method === 'capture' && fact.meta.checker !== 'pawn'
           && !played.some((candidate) => candidate.id === 'check_evasion' && candidate.meta.method === 'capture');
         if (PAWN_WEAKNESSES.has(fact.id) || fact.id === 'passive_retreat') return false;
+        const sameCapture = lines.played?.[0]?.victimId && lines.played[0].victimId === lines.best[0]?.victimId;
+        if (sameCapture && fact.id === 'equal_trade' && fact.meta.capturePly === 0) return false;
+        if (MATERIAL_GAIN_CLAIMS.has(fact.id)) {
+          if (materialComparison && lines.played.length > 1 && lines.best.length > 1
+            && materialComparison.best <= Math.max(0, materialComparison.played)) return false;
+          if (sameCapture && fact.meta.capturePly === 0 && fact.meta.targetId === lines.played[0].victimId) return false;
+        }
         // A worse outcome after taking the same piece is a difference in the capture or its aftermath.
         if (fact.id === 'free_capture' || fact.id === 'material_gain'
           && (fact.meta.terms ? fact.meta.terms.wins.length === 1 && !fact.meta.terms.costs.length : fact.meta.namedGain)) {

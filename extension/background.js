@@ -1,4 +1,4 @@
-// Service worker: talks to lichess's API, enforces "own finished games only", caches results,
+// Service worker: talks to Lichess's API, checks finished-game eligibility, caches results,
 // and relays work to the offscreen document that hosts the engine.
 import { FINISHED_STATUSES, CONFIG_VERSION } from './core/config.js';
 import { explainMoveDebug } from './core/explain.js';
@@ -37,21 +37,18 @@ async function fetchGame(gameId) {
 }
 
 /**
- * Own, finished, standard games only. In test mode (chrome.storage.local.testMode) any
- * finished standard game is allowed, seen from `colorHint` (the URL's /white or /black).
- * Games in progress are refused either way.
+ * The Analysis Board can review any finished standard game. Post-game popups
+ * are available to the players of the game.
  */
-function eligibility(game, user, { testMode = false, colorHint = null } = {}) {
+function eligibility(game, user, { allowSpectator, colorHint }) {
   const id = (c) => game.players?.[c]?.user?.id;
-  let color = id('white') === user ? 'white' : id('black') === user ? 'black' : null;
-  const spectating = !color && testMode;
-  if (spectating) color = colorHint || 'white';
-  if (!color) return { ok: false, reason: 'not-your-game' };
+  const ownColor = user && (id('white') === user ? 'white' : id('black') === user ? 'black' : null);
+  if (!ownColor && !allowSpectator) return { ok: false, reason: 'not-your-game' };
   if (game.status === 'aborted') return { ok: false, reason: 'aborted' };
   if (!FINISHED_STATUSES.has(game.status)) return { ok: false, reason: 'in-progress' };
   if (game.variant !== 'standard' || game.initialFen) return { ok: false, reason: 'not-standard' };
   if (!game.moves) return { ok: false, reason: 'no-moves' };
-  return { ok: true, color, spectating };
+  return { ok: true, color: ownColor || (colorHint === 'black' ? 'black' : 'white'), spectating: !ownColor };
 }
 
 function meta(game, color, spectating) {
@@ -61,14 +58,13 @@ function meta(game, color, spectating) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function handleReview(port, { gameId, user, justEnded, colorHint }) {
-  const { testMode } = await chrome.storage.local.get('testMode');
+async function handleReview(port, { gameId, user, justEnded, colorHint, allowSpectator }) {
   // Right after the board shows a result, the API can briefly still report the game as started.
   let game, el;
   for (let attempt = 0; attempt < (justEnded ? 5 : 1); attempt++) {
     if (attempt) await sleep(1000);
     game = await fetchGame(gameId);
-    el = eligibility(game, user, { testMode: Boolean(testMode), colorHint });
+    el = eligibility(game, user, { allowSpectator: allowSpectator === true, colorHint });
     log('game', gameId, 'status', game.status, 'players', game.players?.white?.user?.id, game.players?.black?.user?.id, '->', el);
     if (el.ok || el.reason !== 'in-progress') break;
   }

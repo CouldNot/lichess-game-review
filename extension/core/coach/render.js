@@ -1,5 +1,6 @@
 import { ERROR_LABELS } from './contrast.js';
 import { isDeepPayoff } from './rank.js';
+import { styleCoachCopy, styleFallback } from './copy.js';
 
 const ALGEBRAIC = /(?<![a-z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-z0-9])/gi;
 
@@ -14,6 +15,8 @@ function action(branch, verb, thirdPerson) {
 
 const tradeOffer = ({ piece, target }) => piece === target
   ? `a ${piece} trade` : `to trade a ${piece} for a ${target}`;
+
+const threatSource = ({ piece, square }) => `the ${piece} on ${square}`;
 
 function tactic(fact, verb, thirdPerson) {
   if (fact.plyDepth >= 4 && !verb.endsWith('in the continuation')) {
@@ -179,9 +182,17 @@ const POSITIONAL = {
   adds_attacker: ({ target }) => [`add an attacker to the ${target}`, `adds an attacker to the ${target}`],
   challenges_piece: ({ target }) => [`challenge the opposing ${target}`, `challenges the opposing ${target}`],
   improves_mobility: ({ piece }) => [`give the ${piece} more room to move`, `gives the ${piece} more room to move`],
-  blocks_attack: ({ target }) => [`cut off the attack on the ${target}`, `cuts off the attack on the ${target}`],
-  defends_piece: ({ target }) => [`protect the threatened ${target}`, `protects the threatened ${target}`],
-  saves_piece: ({ target }) => [`move the threatened ${target} to safety`, `moves the threatened ${target} to safety`],
+  blocks_attack: ({ target, threat }) => {
+    const attack = threat ? `${threatSource(threat)}’s attack on the ${target}` : `the attack on the ${target}`;
+    return [`cut off ${attack}`, `cuts off ${attack}`];
+  },
+  defends_piece: ({ target, threat }) => {
+    const defense = threat ? `the ${target} from ${threatSource(threat)}` : `the threatened ${target}`;
+    return [`protect ${defense}`, `protects ${defense}`];
+  },
+  saves_piece: ({ target, threat }) => threat
+    ? [`save the ${target} from capture by ${threatSource(threat)}`, `saves the ${target} from capture by ${threatSource(threat)}`]
+    : [`move the threatened ${target} to safety`, `moves the threatened ${target} to safety`],
   changes_capturer: ({ piece, target }) => [piece === target
     ? `use your ${piece} for the capture` : `take the ${target} with the ${piece}`, ''],
   gains_tempo: ({ piece, target, develops }) => develops
@@ -189,9 +200,11 @@ const POSITIONAL = {
     : (piece
       ? [`gain time with the ${piece} by attacking the ${target}`, `gains time with the ${piece} by attacking the ${target}`]
       : [`gain time by attacking the ${target}`, `gains time by attacking the ${target}`]),
-  builds_pressure: ({ target, transition }) => transition === 'worsens'
-    ? [`increase the pressure on the ${target}`, `increases the pressure on the ${target}`]
-    : [`put pressure on the ${target}`, `puts pressure on the ${target}`],
+  builds_pressure: ({ target, transition, targetId, attackUci }) => {
+    if (transition === 'worsens') return [`increase the pressure on the ${target}`, `increases the pressure on the ${target}`];
+    const victim = attackUci ? target === 'pawn' ? `the ${targetId}-pawn` : `the ${target} on ${targetId}` : `the ${target}`;
+    return [`put pressure on ${victim}`, `puts pressure on ${victim}`];
+  },
   pressure_on_pin: ({ target }) => [`add pressure to the pinned ${target}`, `adds pressure to the pinned ${target}`],
   coordinates_sliders: ({ piece }) => [`coordinate the ${piece} with another piece on the same line`, `lines up the ${piece} with another piece to build pressure`],
   pawn_chain: () => ['link the pawns into a chain', 'links the pawns into a chain'],
@@ -233,11 +246,7 @@ function describe(fact, args, opponentOwned = false) {
       `attack the ${target} by offering a pawn`, `attacks the ${target} and offers the pawn`);
     case 'offers_trade': return action(branch, `offer ${tradeOffer(meta)}`, `offers ${tradeOffer(meta)}`);
     case 'king_capture_skewer': return `This allows a ${piece} sacrifice. Taking it with the king allows a ${attacker} skewer on the king and ${target}`;
-    case 'prevents_material_loss': {
-      if (meta.action === 'saves_piece') return `This moves the threatened ${target} to safety`;
-      if (meta.action === 'blocks_attack') return `This cuts off the attack on the ${target}`;
-      return `This protects the threatened ${target}`;
-    }
+    case 'prevents_material_loss': return action(branch, ...(POSITIONAL[meta.action] ?? POSITIONAL.defends_piece)(meta));
     case 'only_legal_move': return 'Only legal move';
     case 'opening': return meta.openingName ? `This follows the ${meta.openingName}` : 'This follows opening theory';
     case 'castles': return action(branch, `castle ${wing}`,
@@ -290,12 +299,14 @@ function describe(fact, args, opponentOwned = false) {
       if (branch === 'allows') return `This lets the opponent take the ${target} for free`;
       return tactic(fact, verb, `captures a free ${target}`);
     }
+    case 'captures_piece': return `This captures ${article(target)} ${target}`;
     case 'clean_recapture': return action(branch, `recapture the ${target}`, `recaptures the ${target}`);
     case 'equal_trade': {
       const compensation = meta.capture?.compensation;
       const [given] = compensation ?? [];
       if (meta.capture?.counterCapturedPiece && compensation.length === 1) {
         const victim = `${article(target)} ${target}`;
+        if (branch === 'played' && fact.plyDepth === 0) return `This captures ${victim}`;
         const payment = given === target ? 'one' : `${article(given)} ${given}`;
         return action(branch, `take ${victim} and let the other side take ${payment} in return`,
           `takes ${victim} and lets the other side take ${payment} in return`);
@@ -391,7 +402,7 @@ function fallback(args) {
   return ply <= 16 ? 'This is a sound opening move.' : 'This is a solid move.';
 }
 
-export function renderCoach({ primary, secondary }, args) {
+export function renderReferenceCoach({ primary, secondary }, args) {
   if (!primary) return fallback(args);
   if (primary.id === 'opening') {
     const opening = safeOpeningName(primary.meta.openingName);
@@ -449,4 +460,11 @@ export function renderCoach({ primary, secondary }, args) {
   }
   const second = describe(secondary, args);
   return second ? `${first}. ${capitalize(second)}.` : `${first}.`;
+}
+
+export function renderCoach(ranked, args, variant) {
+  const reference = renderReferenceCoach(ranked, args);
+  return reference === fallback(args)
+    ? styleFallback(reference, args, variant)
+    : styleCoachCopy(reference, args, variant);
 }

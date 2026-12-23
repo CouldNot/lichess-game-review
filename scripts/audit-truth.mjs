@@ -16,8 +16,12 @@ import { Chess } from '../extension/vendor/chess.js';
 import { classificationInput, labelPlies } from '../extension/core/analyze.js';
 import { CONFIG_VERSION } from '../extension/core/config.js';
 import { explainMoveDebug } from '../extension/core/explain.js';
+import { renderCoach } from '../extension/core/coach/render.js';
+import { MAX_COPY_VARIANTS } from '../extension/core/coach/copy.js';
 import { cannotBlockSkewer, checkingForkCost, hasPendingRecapture, verifiedTrap } from '../extension/core/coach/facts.js';
+import { MATERIAL_GAIN_CLAIMS } from '../extension/core/coach/contrast.js';
 import { exchangeGain } from '../extension/core/exchange.js';
+import { holdsCaptureThreat } from '../extension/core/explain/positional.js';
 import { arrowForPly } from '../extension/core/keymoments.js';
 import { loadCorpus, prepareCachedPlies } from './coach-corpus.mjs';
 
@@ -621,6 +625,29 @@ function auditCoachFacts(args, debug, push) {
     const square = payoff?.move.isEnPassant() ? payoff.move.to[0] + payoff.move.from[1] : payoff?.move.to;
     if (meta.capturePly != null && (!payoff?.move.captured || (meta.target && PIECE_NAME[payoff.move.captured] !== meta.target)
       || payoff.before.get(square)?.type !== payoff.move.captured)) fail('named victim was not actually captured');
+    if (id === 'captures_piece' && (branch !== 'played' || plyDepth !== 0 || !node.move.captured
+      || meta.capturePly !== 0)) fail('the capture must be the played move');
+    if (branch === 'misses') {
+      const actual = lines.played[0]?.move;
+      const better = lines.best[0]?.move;
+      const sameCapture = actual?.captured && better?.captured && moveVictim(actual) === moveVictim(better);
+      if (sameCapture && meta.capturePly === 0 && (id === 'equal_trade' || MATERIAL_GAIN_CLAIMS.has(id))) {
+        fail('the played move already took the same piece');
+      }
+      if (['equal_trade', 'simplifies'].includes(id) && actual?.captured
+        && PIECE_NAME[actual.captured] === meta.capture?.capturedPiece && meta.capture.compensation.length === 1) {
+        const { prior, reply } = capturePayments(lines.played, 0, priorCaptures);
+        const payments = [prior, reply].filter(Boolean);
+        if (payments.length === 1 && PIECE_NAME[payments[0]] === meta.capture.compensation[0]
+          && witnessedCaptureCost(lines.played, 0, priorCaptures) === PIECE_VAL[actual.captured]) {
+          fail('the played move already makes the same kind of trade');
+        }
+      }
+      if (MATERIAL_GAIN_CLAIMS.has(id) && lines.played.length > 1 && lines.best.length > 1
+        && witnessedMaterial(lines.best, actor) <= Math.max(0, witnessedMaterial(lines.played, actor))) {
+        fail('the better line does not win more settled material');
+      }
+    }
     if (branch === 'misses' && payoff?.move.captured && (id === 'free_capture' || id === 'material_gain'
       && (meta.terms ? meta.terms.wins.length === 1 && !meta.terms.costs.length : meta.namedGain))) {
       const target = startingSquare(line, meta.capturePly, moveVictim(payoff.move));
@@ -828,7 +855,7 @@ function auditCoachFacts(args, debug, push) {
         fail('pawn break has no attacked pawn in the named region');
       }
     }
-    if (['builds_pressure', 'pressure_on_pin'].includes(id)) {
+    if (id === 'pressure_on_pin' || id === 'builds_pressure' && !meta.attackUci) {
       const beforeCount = node.before.attackers(meta.targetSquare, node.move.color).length;
       const count = node.after.attackers(meta.targetSquare, node.move.color).length;
       if (count <= beforeCount || count !== meta.count || beforeCount !== meta.beforeCount
@@ -850,8 +877,15 @@ function auditCoachFacts(args, debug, push) {
           && (query.gain > 0 || query.current.length > query.defenders);
         if (id === 'offers_trade') {
           const acceptance = applyUci(node.fenAfter, meta.acceptance);
-          if (!query.block || !equal || acceptance?.move.from !== meta.targetSquare || moveVictim(acceptance?.move) !== to
-            || exchangeGain(acceptance.after, to) < PIECE_VAL[query.target.type]) fail('equal trade cannot be accepted and recaptured');
+          const recapture = acceptance && applyUci(acceptance.fenAfter, meta.recapture);
+          if (!equal || node.move.captured || acceptance?.move.from !== meta.targetSquare || moveVictim(acceptance?.move) !== to
+            || acceptance.move.promotion || !recapture?.move.captured || recapture.move.to !== to || recapture.move.promotion
+            || !query.block && (!query.capture?.move.captured || adds)
+            || witnessedMaterial([{ ...acceptance, before: node.after }, { ...recapture, before: acceptance.after }], color) !== 0
+            || acceptance.after.moves({ verbose: true }).some((reply) => reply.to !== to && PIECE_VAL[reply.captured] > PIECE_VAL[piece]
+              && PIECE_VAL[reply.captured] - exchangeGain(new Chess(reply.after), reply.to) > PIECE_VAL[piece])) {
+            fail('equal trade cannot be accepted and recaptured safely');
+          }
         } else if (query.block || !query.capture?.move.captured
           || (id === 'adds_attacker' ? !adds : id === 'challenges_piece' ? adds || !equal || !query.defenders
             : adds || equal && query.defenders || query.gain <= 0
@@ -958,6 +992,13 @@ function auditCoachFacts(args, debug, push) {
     }
     if (['defends_piece', 'blocks_attack', 'saves_piece', 'prevents_material_loss'].includes(id)) {
       if (losesProtectedPiece(line, plyDepth, meta.targetId)) fail('the claimed protected piece is lost in the short reply');
+      const opponents = node.before.attackers(meta.targetId, actor === 'w' ? 'b' : 'w');
+      const [square] = opponents;
+      if (opponents.length === 1
+        ? meta.threat?.square !== square || meta.threat?.piece !== PIECE_NAME[node.before.get(square)?.type]
+        : meta.threat !== undefined) {
+        fail('the protection claim must name exactly one verified attacker when present');
+      }
       if (branch === 'misses') {
         const square = piecesOf(root.after, root.move.color).find(({ square }) =>
           startingSquare(lines.played, 1, square) === meta.targetId)?.square;
@@ -979,6 +1020,17 @@ function auditCoachFacts(args, debug, push) {
           && exchangeGain(reply.after, reply.move.to) === 0
           && exchangeGain(new Chess(fenForSide(reply.after, attacker)), destination) > 0)) {
         fail('the move does not remove a profitable threat to the claimed piece');
+      }
+    }
+    if (id === 'builds_pressure' && meta.attackUci) {
+      const { targetId, attackUci } = meta;
+      const oldTake = applyUci(node.before.fen(), attackUci);
+      const take = applyUci(fenForSide(node.after, actor), attackUci);
+      if (branch !== 'played' || plyDepth !== 0 || !take?.move.captured || oldTake?.move.captured !== take.move.captured
+        || PIECE_NAME[take.move.captured] !== meta.target || take.move.to !== targetId
+        || PIECE_VAL[oldTake.move.captured] > exchangeGain(oldTake.after, targetId)
+        || holdsCaptureThreat(oldTake.move) || !holdsCaptureThreat(take.move)) {
+        fail('the move must make a previously unprofitable capture viable');
       }
     }
     if (id === 'pawn_offer_with_attack') {
@@ -1300,7 +1352,17 @@ function auditPly(gid, p, inp, debug) {
     && !/\bboth\b/i.test(sentences[0])) push('AMBIGUOUS_FORK', 'two same-type fork targets are not distinguished');
   if (/\bthe engine\b|\bengine prefers\b/i.test(msg)) push('ENGINE_WORDING', 'mentions the engine');
   if (msg.includes('—')) push('EM_DASH', 'contains em-dash');
-  if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(msg)) push('ALG_NOTATION', 'contains algebraic notation');
+  let withoutAttackerSquares = msg;
+  for (const fact of [debug.primary, debug.secondary]) {
+    const threat = fact?.meta.threat;
+    if (threat) withoutAttackerSquares = withoutAttackerSquares.replace(`the ${threat.piece} on ${threat.square}`, `the ${threat.piece}`);
+    if (fact?.id === 'builds_pressure' && fact.meta.attackUci) {
+      const { target, targetId } = fact.meta;
+      const victim = target === 'pawn' ? `${targetId}-pawn` : `${target} on ${targetId}`;
+      withoutAttackerSquares = withoutAttackerSquares.replace(`pressure on the ${victim}`, `pressure on the ${target}`);
+    }
+  }
+  if (/(?<![a-zA-Z0-9])(?:[KQRBN][a-h1-8]{0,2}x?[a-h][1-8]|(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?(?![a-zA-Z0-9])/.test(withoutAttackerSquares)) push('ALG_NOTATION', 'contains algebraic notation');
   if (/\s{2,}|::|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)) push('FORMAT', 'formatting artifact');
 
   // The fact audit replays the exact discovery; bind the copy to the witness's branch.
@@ -1547,6 +1609,7 @@ if (!isMainThread) {
   const { games, book, evals } = workerData;
   let gamesAudited = 0;
   let pliesAudited = 0;
+  let copyAudited = 0;
   const findings = [];
   for (const g of games) {
     const prepared = prepareCachedPlies(g, book, evals);
@@ -1557,12 +1620,32 @@ if (!isMainThread) {
     for (let i = 0; i < plies.length; i++) {
       pliesAudited++;
       const ply = plies[i];
-      const debug = explainMoveDebug(ply.explainArgs, { includeVisuals: true });
+      const debug = explainMoveDebug(ply.explainArgs, { includeVisuals: true, referenceCopy: true });
       const errs = auditPly(g.id, { ...ply, explanation: debug.text }, input[i], debug);
       for (const e of errs) findings.push(e);
+      // The underlying claim has already been audited above. Exercise every surface form
+      // in neutral review and from both player perspectives.
+      for (const viewerSide of [null, 'w', 'b']) {
+        const args = { ...ply.explainArgs, viewerSide };
+        const variants = new Set(Array.from({ length: MAX_COPY_VARIANTS }, (_, variant) => renderCoach(debug, args, variant)));
+        for (const msg of variants) {
+          copyAudited++;
+          const directAddress = /\b(?:you|your|yours)\b/i.test(msg);
+          const wrongViewer = viewerSide !== (ply.color === 'white' ? 'w' : 'b');
+          if (/\b(?:goes begging|gives up (?:some|a little) ground|makes it count)\b/i.test(msg)) {
+            findings.push({ rule: 'COACH_IDIOM', gid: g.id, ply: ply.ply, moveNum: Math.ceil(ply.ply / 2),
+              color: ply.color, san: ply.san, label: ply.label, msg, detail: 'replace the idiom with a direct description' });
+          }
+          if (wrongViewer && directAddress || !msg || /\s{2,}|\.{2,}|\b(?:undefined|null|NaN)\b/.test(msg)
+            || msg.split(/(?<=[.!?])\s+/).length > 2 || !/[.!?]$/.test(msg)) {
+            findings.push({ rule: 'COACH_COPY', gid: g.id, ply: ply.ply, moveNum: Math.ceil(ply.ply / 2),
+              color: ply.color, san: ply.san, label: ply.label, msg, detail: 'invalid viewer address or sentence structure' });
+          }
+        }
+      }
     }
   }
-  parentPort.postMessage({ gamesAudited, pliesAudited, findings });
+  parentPort.postMessage({ gamesAudited, pliesAudited, copyAudited, findings });
 } else {
   const t0 = Date.now();
   const book = JSON.parse(fs.readFileSync('extension/data/book.json', 'utf8'));
@@ -1586,10 +1669,12 @@ if (!isMainThread) {
 
   let gamesAudited = 0;
   let pliesAudited = 0;
+  let copyAudited = 0;
   const byRule = new Map();
   for (const r of results) {
     gamesAudited += r.gamesAudited;
     pliesAudited += r.pliesAudited;
+    copyAudited += r.copyAudited;
     for (const e of r.findings) {
       if (RULE_FILTER && e.rule !== RULE_FILTER) continue;
       if (!byRule.has(e.rule)) byRule.set(e.rule, []);
@@ -1602,6 +1687,7 @@ if (!isMainThread) {
 
   console.log(`=== Mechanical Truth Audit (config ${CONFIG_VERSION}) ===`);
   console.log(`Audited ${gamesAudited} games / ${pliesAudited} plies in ${(elapsedMs / 1000).toFixed(2)}s (${workers} workers)`);
+  console.log(`Checked ${copyAudited} rendered variants across viewer perspectives`);
   console.log(`Total violations: ${totalViolations} (${((100 * totalViolations) / Math.max(1, pliesAudited)).toFixed(2)}% of plies)\n`);
 
   const sorted = [...byRule.entries()].sort((a, b) => b[1].length - a[1].length);

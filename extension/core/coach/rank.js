@@ -14,7 +14,7 @@ const RELEVANCE = {
   intermezzo: 103, interference: 106, x_ray: 103, trapped_piece: 105, sound_sacrifice: 124,
   shatters_king_shield: 120, weakens_king_shield: 78, opens_king_line: 82,
   castles: 76, check_evasion: 43, king_luft: 52, back_rank_weakness: 74, forcing_checks: 76, breaches_king_shelter: 116,
-  clean_recapture: 56, equal_trade: 45, offers_trade: 60, changes_capturer: 58, exchange_pawn: 84,
+  captures_piece: 43, clean_recapture: 56, equal_trade: 45, offers_trade: 60, changes_capturer: 58, exchange_pawn: 84,
   saves_piece: 74, defends_piece: 68, blocks_attack: 68, improves_mobility: 52, kicks_piece: 65, attacks_piece: 61, adds_attacker: 72, challenges_piece: 51, gains_tempo: 75, pressure_on_pin: 83, coordinates_sliders: 54,
   pawn_offer_with_attack: 66,
   creates_passer: 65, advances_passer: 51, blockades_passer: 54,
@@ -25,6 +25,8 @@ const RELEVANCE = {
 
 const PROMOTIONS = new Set(['pawn_promotion', 'promotion_stoppage', 'promotion_threat']);
 const MATES = new Set(['forced_mate', 'back_rank_mate', 'smothered_mate', 'prevents_mate']);
+const SAFETY = new Set(['prevents_material_loss', 'saves_piece', 'defends_piece', 'blocks_attack']);
+const VERIFIED_THREATS = new Set(['mate_threat', 'promotion_threat', 'gains_tempo', 'kicks_piece']);
 
 export const isDeepPayoff = (fact) => !fact.meta.directExchange && (fact.meta.settledPly ?? fact.meta.capturePly ?? fact.plyDepth) >= 5;
 
@@ -40,6 +42,19 @@ function magnitude(fact) {
     return Math.abs(fact.materialDelta);
   }
   return Math.max(0, Math.min(fact.materialDelta, fact.meta.capture?.netGain ?? fact.materialDelta));
+}
+
+function verifiedMoveThreat(fact, args) {
+  if (fact.branch !== 'played' || fact.plyDepth !== 0) return false;
+  if (VERIFIED_THREATS.has(fact.id) || fact.id === 'builds_pressure' && fact.meta.attackUci) return true;
+  if (fact.id === 'attacks_piece') {
+    const reply = args.replyUci || args.replyPv?.[0];
+    // A quiet attack explains the move when the reply actually moves the threatened piece.
+    return reply && !/[+#]$/.test(args.san ?? '') && ['knight', 'bishop', 'rook', 'queen'].includes(fact.meta.target)
+      && reply.slice(0, 2) === fact.meta.targetSquare;
+  }
+  return fact.domain === 'tactic' && fact.id !== 'material_gain' && magnitude(fact) > 0
+    && (fact.meta.legalReplyFork || fact.meta.capturePly <= 4);
 }
 
 function quietFollowUp(fact) {
@@ -166,8 +181,13 @@ function complements(a, b, facts) {
 export function rankFacts(facts, args) {
   const preference = branchPreference(args);
   const events = decisiveEvents(facts);
-  // Drop low-confidence deep 1-pawn material_gain drifts (depth >= 4 on truncated PVs).
-  const filtered = facts.filter((f) => !(f.id === 'material_gain' && f.plyDepth >= 4 && magnitude(f) <= 1));
+  const filtered = facts.filter((f) => {
+    if (f.id === 'material_gain' && f.plyDepth >= 4 && magnitude(f) <= 1) return false;
+    // Prefer the witnessed consequence of an exchange when the same offer has a concrete payoff.
+    return f.id !== 'offers_trade' || f.meta.checker || !facts.some((payoff) => payoff.id === 'exchange_pawn'
+      && payoff.branch === f.branch && payoff.meta.exchangeStart === f.plyDepth + 1
+      && payoff.meta.traded === f.meta.piece && payoff.meta.traded === f.meta.target);
+  });
   const candidates = filtered.map((fact) => ({ ...fact, score: score(fact, args, preference, events, filtered) }));
   // Outcome-dominance invariant: a zero-material attack/tempo/check/shelter motif must never outrank
   // a verified material payoff (magnitude >= 2) on the same branch.
@@ -228,9 +248,16 @@ export function rankFacts(facts, args) {
     && fact.branch === 'played' && fact.plyDepth === 0);
   const checkOverPawnAttack = highest?.id === 'attacks_piece' && highest.meta.target === 'pawn' && highest.branch === 'played'
     && candidates.find((fact) => fact.id === 'forcing_checks' && fact.branch === 'played' && fact.plyDepth === 0);
+  const captureOverDrift = highest?.id === 'material_gain' && highest.branch === 'played' && isDeepPayoff(highest)
+    && candidates.find((fact) => fact.branch === 'played'
+      && fact.plyDepth === 0 && ['clean_recapture', 'captures_piece'].includes(fact.id));
+  const verifiedCaptureChoice = highest?.branch === 'misses' && highest.domain === 'positional'
+    && candidates.find((fact) => fact.id === 'changes_capturer');
+  const threatOverSafety = IMMEDIATE_MOVE_LABELS.has(args.label) && SAFETY.has(highest?.id)
+    && candidates.find((fact) => verifiedMoveThreat(fact, args));
   const decisive = highest && (highest.domain === 'mate' || magnitude(highest) >= 2);
   let primary = terminalDraw || (!immediateMate && onlyMove) || opponentMate || (!decisive && evasion)
-    || checkOverPawnAttack || ignored || highest || null;
+    || checkOverPawnAttack || captureOverDrift || ignored || verifiedCaptureChoice || threatOverSafety || highest || null;
   // Confidence-gated fallback: on a decisive error swing (>= 250 cp), do not bluff with a
   // zero-material minor motif (attack/tempo/development) when no concrete mate or material payoff was found.
   const bestCp = scoreToCp(args.bestScore);

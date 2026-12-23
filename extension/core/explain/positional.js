@@ -120,6 +120,46 @@ function captureExposedByPin(move, pinnerSq) {
   return netCaptureValue(take) > (VAL[move.captured] ?? 0) ? take : null;
 }
 
+const capturesOn = (fen) => new Chess(fen).moves({ verbose: true }).filter((move) => move.captured);
+
+function captureProbe(fen, color) {
+  const parts = fen.split(' ');
+  parts[1] = color;
+  parts[3] = '-';
+  return parts.join(' ');
+}
+
+// A recapture can lose material on another square. Count that payoff only if the reply makes it available.
+export function holdsCaptureThreat(take) {
+  const prize = VAL[take.captured];
+  const beforeReply = captureProbe(take.after, take.color);
+  return capturesOn(take.after).every((reply) => {
+    if (reply.promotion) return false;
+    if (netCaptureValue(reply) < prize) return true;
+    if (reply.to !== take.to) return false;
+    return capturesOn(reply.after).some((payoff) => payoff.to !== take.to && !payoff.promotion
+      && prize + netCaptureValue(payoff) > VAL[reply.captured]
+      && netCaptureValue(moveOnBoard(beforeReply, payoff.lan)) <= 0);
+  });
+}
+
+/** Find an existing capture that a quiet move makes profitable, including replies on other squares. */
+export function newCaptureThreat(before, after, move) {
+  if (move.captured || move.promotion || before.inCheck() || after.inCheck() || exchangeGain(after, move.to) > 0) return null;
+  const prior = capturesOn(before.fen()).filter((take) => !take.promotion && !take.isEnPassant())
+    .sort((a, b) => VAL[b.captured] - VAL[a.captured]);
+  const probe = captureProbe(after.fen(), move.color);
+  for (const oldTake of prior) {
+    if (oldTake.from === move.from || netCaptureValue(oldTake) > 0) continue;
+    const take = moveOnBoard(probe, oldTake.lan);
+    if (take?.captured === oldTake.captured && holdsCaptureThreat(take)
+      && !prior.some((priorTake) => priorTake.to === take.to && holdsCaptureThreat(priorTake))) {
+      return { target: NAMES[take.captured], targetId: take.to, attackUci: take.lan };
+    }
+  }
+  return null;
+}
+
 /** Check whether aligning two sliders makes a capture more profitable. */
 export function coordinatesSliders(fen, uci) {
   if (!fen || !uci) return false;

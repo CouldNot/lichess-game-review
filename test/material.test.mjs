@@ -132,7 +132,7 @@ test('a pawn at risk after an equal piece exchange does not make the move a sacr
   const [review] = buildReview([ply], evals);
   assert.equal(review.label, 'great');
   assert.equal(review.keyMoment, true);
-  assert.match(review.explanation, /attack on the pawn|protects the threatened pawn/);
+  assert.match(review.explanation, /attack on the pawn|protects the (?:threatened )?pawn/);
 
   const [best] = evals.get(move.before);
   evals.set(move.before, [best, { uci: 'c6e5', score: { cp: 105 } }]);
@@ -171,7 +171,7 @@ test('deeper verification can find a missed mate while the played line drops a r
   const [review] = labelPlies(await verifyMissedMates(input, evaluate));
   assert.equal(review.label, 'miss');
   assert.equal(review.bestSan, 'Qd6+');
-  assert.match(review.explanation, /threat on the rook.*misses mate in 8/);
+  assert.match(review.explanation, /threat on the rook.*(?:had|there was) mate in 8/i);
 
   deeper.set(move.after, [{ uci: 'f3d1', score: { mate: -8 } }]);
   assert.equal(await verifyMissedMates(input, evaluate), input);
@@ -207,7 +207,7 @@ test('a deeper search can prefer the played move when it adds pressure to a pinn
   assert.equal(review.label, 'best');
   assert.equal(review.best, move.lan);
   assert.equal(review.reply, deepReply.uci);
-  assert.equal(review.explanation, 'This adds pressure to the pinned knight.');
+  assert.match(review.explanation, /adds pressure to the pinned knight/);
 
   deeper.set(move.after, [{ ...deepReply, score: { cp: -476 } }]);
   assert.equal(await verifyPinnedPressure(input, evaluate), input);
@@ -274,12 +274,12 @@ test('an immediate free queen and a verified missed mate remain significant in l
   const queenInputs = { best: { uci: 'e2d1', score: { cp: -591 } }, played: { cp: -1758 } };
   const [queen] = labelPlies([position(queenFen, 'Qh5', { ...queenInputs, reply: 'h8h5' })]);
   assert.equal(queen.label, 'mistake');
-  assert.equal(queen.explanation, 'This gives away a free queen.');
+  assert.match(queen.explanation, /gives away a free queen/);
   assert.deepEqual(arrowForPly(queen), { from: 'h8', to: 'h5', color: 'red' });
 
   const [pawnCapture] = labelPlies([position(queenFen.replace('7r', 'r7'), 'Qh5',
     { ...queenInputs, reply: 'g6h5' })]);
-  assert.equal(pawnCapture.explanation, 'This gives away a free queen.');
+  assert.match(pawnCapture.explanation, /gives away a free queen/);
   const [safeQueen] = labelPlies([position(queenFen.replace('1np1p1p1', '1np1p2p'), 'Qh5',
     { ...queenInputs, reply: 'c1g5' })]);
   assert.doesNotMatch(safeQueen.explanation, /free queen/);
@@ -291,7 +291,7 @@ test('an immediate free queen and a verified missed mate remain significant in l
   };
   const [miss] = labelPlies([position(mateFen, 'Rg5', mateInputs)]);
   assert.equal(miss.label, 'miss');
-  assert.match(miss.explanation, /misses mate in 2/);
+  assert.match(miss.explanation, /mate in 2/);
   assert.deepEqual(arrowForPly(miss), { from: 'c1', to: 'h1', color: 'green' });
 
   // A defending rook can take the queen after the checking move.

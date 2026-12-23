@@ -42,7 +42,7 @@ See the [full benchmarks](BENCHMARKS.md) for the datasets and key-moment results
 
 Run `npm ci` and `npm run build`. Then open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
 
-Sign in to Lichess and finish a standard game. Select **Game Review** to open the full review.
+For your own finished games, sign in to Lichess to see the post-game summary. To review another player’s finished standard game, open its Analysis Board and click **Game Review** in the sidebar.
 
 ## About
 

@@ -88,8 +88,13 @@ export const CLASSIFY = {
   bucket: BUCKET,
 };
 
-// Popup: first three non-zero categories in this order.
+// Popup: first three non-zero categories for each display mode.
 export const POPUP_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];
+export const POPUP_ORDERS = {
+  best: POPUP_ORDER,
+  highlights: ['brilliant', 'blunder', 'great', 'miss', 'mistake', 'best', 'inaccuracy', 'excellent', 'good', 'book'],
+  mistakes: ['blunder', 'miss', 'mistake', 'inaccuracy'],
+};
 
 // Lichess game statuses that mean "the game is over". Anything else (created, started, ...)
 // is treated as in progress and the engine must not run.

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Game Review for Lichess</title>
+    <link rel="stylesheet" href="settings.css">
+    <script src="settings.js" defer></script>
+    <script src="settings-popup.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <img src="icons/icon32.png" width="28" height="28" alt="">
+      <h1>Game Review for Lichess</h1>
+    </header>
+    <fieldset disabled aria-label="Review settings">
+      <label>
+        <span>Show Game Review after each game</span>
+        <input name="postGamePopup" type="checkbox">
+      </label>
+      <label>
+        <span>Post-game summary stats<small>Which move types appear in the post-game popup.</small></span>
+        <select name="popupStats">
+          <option value="best">Best moves</option>
+          <option value="highlights">Key highlights</option>
+          <option value="mistakes">Mistakes &amp; misses</option>
+        </select>
+      </label>
+      <label>
+        <span>Show the Game Review corner button<small>On finished game pages.</small></span>
+        <input name="cornerReviewButton" type="checkbox">
+      </label>
+      <label>
+        <span>Show coach comments</span>
+        <input name="coachComments" type="checkbox">
+      </label>
+      <label>
+        <span>Show coaching arrows</span>
+        <input name="coachingArrows" type="checkbox">
+      </label>
+      <label>
+        <span>Reveal best moves<small>Show in the panel automatically, or use the hint button or H.</small></span>
+        <select name="bestMoveReveal">
+          <option value="on-request">On request</option>
+          <option value="automatic">Automatic</option>
+        </select>
+      </label>
+      <label>
+        <span>Review scope<small>Applies to Next and Previous Moment.</small></span>
+        <select name="reviewScope">
+          <option value="mine">My moves</option>
+          <option value="both">Both sides</option>
+          <option value="errors">Mistakes and misses</option>
+        </select>
+      </label>
+    </fieldset>
+    <p role="status" hidden></p>
+  </body>
+</html>

@@ -76,6 +76,7 @@ async function runVariation({ reqId, sans, ratings }) {
       sans,
       book: await loadBook(),
       ratings: ratings || {},
+      lazyExplanations: true,
       evaluate: (fens, onDone, options) => cachedEvaluate(fens, onDone, options),
     });
     send({ type: 'variation-result', reqId, ply });
