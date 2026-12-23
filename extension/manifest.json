@@ -1,14 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Game Review for Lichess",
-  "version": "0.1.0",
-  "description": "A post-game summary for your own lichess games: move-quality counters computed by Stockfish on your machine.",
+  "version": "0.1.5",
+  "description": "Review your Lichess.org games for free! See your brilliant moves and learn from your mistakes with analysis 100% on your computer.",
   "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "action": {
+    "default_title": "Game Review for Lichess",
+    "default_popup": "settings.html",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png" }
+  },
   "permissions": ["offscreen", "storage"],
   "host_permissions": ["https://lichess.org/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
-    { "matches": ["https://lichess.org/*"], "js": ["review-overlay.js", "content.js"], "run_at": "document_idle" }
+    { "matches": ["https://lichess.org/*"], "js": ["settings.js", "review-overlay.js", "content.js"], "run_at": "document_idle" }
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

@@ -3,15 +3,20 @@ import assert from 'node:assert/strict';
 import { Chess } from '../extension/vendor/chess.js';
 import { buildReview, labelPlies, preparePlies } from '../extension/core/analyze.js';
 import { arrowForPly } from '../extension/core/keymoments.js';
-import { explainMove, explainMoveDebug } from '../extension/core/explain.js';
+import { explainMove as displayedCoach, explainMoveDebug as explainCoach } from '../extension/core/explain.js';
 import { extractFacts, safeMobility, settledMaterial, survivesImmediateReply, traceLine } from '../extension/core/coach/facts.js';
 import { branchPreference, contrastFacts } from '../extension/core/coach/contrast.js';
 import { rankFacts } from '../extension/core/coach/rank.js';
-import { renderCoach } from '../extension/core/coach/render.js';
+import { renderCoach as renderDisplayedCoach, renderReferenceCoach as renderCoach } from '../extension/core/coach/render.js';
+import { styleCoachCopy } from '../extension/core/coach/copy.js';
+import { newCaptureThreat } from '../extension/core/explain/positional.js';
 import { blindAuditRegressions } from './fixtures/coach-blind-audit.mjs';
 import { discovery, interruptedTrade, promotion, deepFork } from './fixtures/coach-trade-settlement.mjs';
 import { coachRegressions, refinementRegressions, nuanceRegressions, polishRegressions,
   attributionRegressions } from './fixtures/coach-regressions.mjs';
+
+const explainMoveDebug = (args, options) => explainCoach(args, { ...options, referenceCopy: true });
+const explainMove = (args) => explainMoveDebug(args).text;
 
 test('coach visuals mark the full rook file and only mark a pawn the rook reaches', () => {
   const args = { label: 'best', ply: 45, uci: 'a1e1', fenBefore: '7k/pp6/8/8/8/8/PP6/R5K1 w - - 0 23' };
@@ -89,14 +94,54 @@ test('a countercheck that loses the skewered rook does not refute the skewer', (
   assert.ok(!saved.candidates.some(({ id }) => id === 'skewer'));
 });
 
-test('an equal exchange on different squares names the capture and the possible reply', () => {
+test('a positive capture leads with the verified move before an off-square reply', () => {
   const args = {
     label: 'great', ply: 52, uci: 'd4d3', bestUci: 'd4d3',
     fenBefore: '2k2br1/p3pR2/1qp1N1p1/4P1Qp/3r4/2nB3P/P5PK/R7 b - - 0 26',
     previousCaptures: [{ to: 'e6', captured: 'p', fenBefore: '2k2br1/p3pR2/1qp1p1p1/2N1P1Qp/3r4/2nB3P/P5PK/R7 w - - 0 26' }],
     replyPv: ['e6f8', 'c3d5', 'a1c1', 'c8b7'],
   };
-  assert.equal(explainMove(args), 'This takes a bishop and lets the other side take one in return.');
+  assert.equal(explainMove(args), 'This captures a bishop.');
+});
+
+test('a different way to take the same piece does not miss the exchange', () => {
+  const result = explainMoveDebug({
+    label: 'mistake', ply: 53, uci: 'f7f8', bestUci: 'e6f8',
+    fenBefore: '2k2br1/p3pR2/1qp1N1p1/4P1Qp/8/2nr3P/P5PK/R7 w - - 0 27',
+    previousCaptures: [{ to: 'd3', captured: 'b', fenBefore: '2k2br1/p3pR2/1qp1N1p1/4P1Qp/3r4/2nB3P/P5PK/R7 b - - 0 26' }],
+    bestPv: ['e6f8', 'c3d5', 'a1c1', 'c8b7'], replyPv: ['g8f8', 'e6f8', 'b6e3'],
+    bestScore: { cp: 81 }, playedScore: { cp: 0 },
+  });
+  assert.equal(result.text, 'The better move would take the bishop with the knight.');
+  assert.ok(!result.candidates.some(({ id, branch }) => branch === 'misses' && id === 'equal_trade'));
+});
+
+test('an equal settled material gain does not become a missed gain', () => {
+  const args = {
+    label: 'mistake', ply: 77, uci: 'h2f4', bestUci: 'd5f4',
+    fenBefore: '8/5k1p/p5pb/1p1N4/3P1p2/2P5/1r3P1B/5BK1 w - - 0 39',
+    bestPv: ['d5f4', 'a6a5', 'c3c4', 'a5a4', 'c4b5', 'f7e8', 'f4d5', 'a4a3', 'f1c4', 'h6g7'],
+    replyPv: ['h6f4', 'd5f4', 'a6a5', 'f4d5', 'a5a4', 'd5b4', 'a4a3', 'f1b5', 'f7f6'],
+    bestScore: { cp: -62 }, playedScore: { cp: -209 },
+  };
+  const result = explainMoveDebug(args);
+  assert.equal(result.text, 'The better move would take the pawn with the knight.');
+  assert.ok(!result.candidates.some(({ id, branch }) => branch === 'misses' && id === 'material_gain'));
+});
+
+test('trading pawns on a different square is a shared trade', () => {
+  const args = {
+    label: 'miss', ply: 21, uci: 'd4e5', bestUci: 'c5d6',
+    fenBefore: 'r1bqk2r/4bppp/n1pp1n2/p1P1p1B1/Np1PP3/1P1B1P2/P5PP/R2QK1NR w KQkq - 2 11',
+    bestPv: ['c5d6', 'd8d6', 'a4b6', 'd6d4', 'b6a8', 'd4a7', 'd3c4', 'e8g8', 'd1c2', 'a7a8'],
+    replyPv: ['d6e5', 'g5e3', 'f6d7', 'd1c2', 'a6c5', 'a4c5', 'd7c5', 'e3c5', 'e7c5', 'c2c5'],
+    bestScore: { cp: 165 }, playedScore: { cp: 12 },
+  };
+  const tradeIds = ['equal_trade', 'simplifies'];
+  const missedTrade = ({ id, branch }) => branch === 'misses' && tradeIds.includes(id);
+  assert.ok(extractFacts(args).facts.some(missedTrade));
+  assert.ok(!explainMoveDebug(args).candidates.some(missedTrade));
+  assert.ok(explainMoveDebug({ ...args, replyPv: ['f6d7'] }).candidates.some(missedTrade));
 });
 
 test('a line that traps the bishop after White cooperates does not prove a trap', () => {
@@ -155,10 +200,41 @@ test('a passed pawn nearing promotion leads over a line it also opens', () => {
   }
 });
 
+test('a verified new threat can lead when recapturing loses material on another square', () => {
+  const args = {
+    label: 'best', ply: 27, uci: 'f4g5', replyPv: ['h7h6', 'g5h4'],
+    fenBefore: 'r2qr1k1/pp3ppp/2nb1n2/3p3b/P2P1B2/2N2N1P/1P2BPP1/R2Q1RK1 w - - 3 14',
+  };
+  const result = explainMoveDebug(args);
+  assert.equal(result.text, 'This puts pressure on the d5-pawn.');
+  assert.equal(result.primary.id, 'builds_pressure');
+  assert.equal(result.primary.meta.attackUci, 'c3d5');
+  assert.ok(result.candidates.some(({ id }) => id === 'saves_piece'));
+  const fallback = { ...args, fenBefore: args.fenBefore.replace('r2qr1k1', 'r3rqk1') };
+  assert.equal(explainMove(fallback), 'This saves the bishop from capture by the bishop on d6.');
+  const extraDefender = explainMoveDebug({ ...args, fenBefore: args.fenBefore.replace('2nb1n2', '2pb1n2') });
+  assert.ok(!extraDefender.candidates.some(({ id, meta }) => id === 'builds_pressure' && meta.attackUci));
+  assert.equal(explainMove({ ...fallback, fenBefore: fallback.fenBefore.replace('2nb1n2', '3bnn2') }),
+    'This moves the threatened bishop to safety.');
+  const evenTrade = explainMoveDebug({ ...args, fenBefore: args.fenBefore.replace('2N2N1P/1P2BPP1', '2N2NPP/1P2BP2') });
+  assert.ok(!evenTrade.candidates.some(({ id }) => ['saves_piece', 'prevents_material_loss'].includes(id)));
+});
+
+test('the same capture-threat check recognizes support added by a knight', () => {
+  const position = 'r6k/8/8/p7/8/8/3N4/R6K w - - 0 1';
+  const threat = (fen) => {
+    const before = new Chess(fen);
+    const after = new Chess(fen);
+    return newCaptureThreat(before, after, after.move('Nc4'));
+  };
+  assert.deepEqual(threat(position), { target: 'pawn', targetId: 'a5', attackUci: 'a1a5' });
+  assert.equal(threat(position.replace('r6k', '7k')), null);
+});
+
 test('a concrete defense or trade still leads when the move also opens a line', () => {
   const positions = [
     { label: 'best', fenBefore: 'r3k2r/pp3ppb/2p1p2p/4P2P/2B2P2/2P1b1N1/PP4PK/R2R4 w kq - 0 18',
-      uci: 'd1f1', replyPv: ['a8d8', 'a1e1'], text: 'This protects the threatened pawn.' },
+      uci: 'd1f1', replyPv: ['a8d8', 'a1e1'], text: 'This protects the pawn from the bishop on e3.' },
     { label: 'great', fenBefore: 'r4rk1/bppnq3/p2p3p/3PP1pn/PP3p2/1QP2NB1/3N1PPP/R3R1K1 w - - 0 19',
       uci: 'e5d6', replyPv: ['e7d6', 'e1e6'], text: 'This trades pawns.' },
   ];
@@ -439,7 +515,7 @@ test('a checking capture and its recapture can interrupt an ongoing trade on ano
   evals.set(last.fenBefore, [{ uci: last.uci, score: { cp: -520 }, pv: [last.uci, 'e5f4'] }]);
   evals.set(last.fenAfter, [{ uci: 'e5f4', score: { cp: 520 }, pv: ['e5f4'] }]);
   const move = buildReview(prepared, evals).at(-1);
-  assert.match(move.explanation, /recaptures the queen/);
+  assert.match(move.explanation, /recaptures, taking the queen|the queen is recaptured/i);
 });
 
 test('promotion and recapture account for the pawn invested, not the nominal queen value', () => {
@@ -612,12 +688,12 @@ test('a bishop joining an existing attack adds an attacker, even on the same typ
   assert.equal(primary.meta.count, 2);
 });
 
-test('a new attack on a defended piece of the same type is a challenge', () => {
+test('a defended equal-value piece without a mutual capture is a challenge', () => {
   const { text, primary } = explainMoveDebug({
-    label: 'best', fenBefore: '5rk1/5b2/8/8/B7/8/2P5/6K1 w - - 0 1', uci: 'a4b3',
+    label: 'best', fenBefore: '5rk1/5n2/8/8/B7/8/2P5/6K1 w - - 0 1', uci: 'a4b3',
   });
   assert.equal(primary.id, 'challenges_piece');
-  assert.equal(text, 'This challenges the opposing bishop.');
+  assert.equal(text, 'This challenges the opposing knight.');
 });
 
 test('a capture sequence can leave a passed pawn after the trades', () => {
@@ -715,6 +791,22 @@ test('Qg1 blocks the check and offers a verified queen trade', () => {
   assert.equal(secondary.id, 'offers_trade');
   assert.equal(text, 'This blocks the check and offers a queen trade.');
   assert.ok(!candidates.some((fact) => fact.id === 'attacks_piece' && fact.meta.targetId === 'd1'));
+});
+
+test('a mutual attack offers a trade only with a safe acceptance', () => {
+  const args = {
+    label: 'best', ply: 26, uci: 'e7d6', replyPv: ['f4g5', 'h7h6'],
+    fenBefore: 'r2qr1k1/pp2bppp/2n2n2/3p3b/P2P1B2/2N2N1P/1P2BPP1/R2Q1RK1 b - - 2 13',
+  };
+  const { text, primary } = explainMoveDebug(args);
+  assert.equal(text, 'This offers a bishop trade.');
+  assert.equal(primary.meta.acceptance, 'f4d6');
+  assert.equal(primary.meta.recapture, 'd8d6');
+  const noRecapture = args.fenBefore.replace('r2qr1k1', 'r3r1kq');
+  const countercapture = 'r2qr1rk/pp2bp1p/2n2n2/3p3b/P2P1B2/2N2NQP/1P2BPP1/R4RK1 b - - 2 13';
+  for (const fenBefore of [noRecapture, countercapture]) {
+    assert.ok(!explainMoveDebug({ ...args, fenBefore }).candidates.some(({ id }) => id === 'offers_trade'));
+  }
 });
 
 test('defended queens and rooks face a trade or challenge', () => {
@@ -996,6 +1088,19 @@ test('a direct check takes priority over an incidental pawn attack and fallback 
   assert.match(fallback(-180), /difficult to hold/);
 });
 
+test('an immediate verified threat can lead over safety while incidental attacks do not', () => {
+  const safety = { id: 'saves_piece', domain: 'positional', branch: 'played', plyDepth: 0,
+    pieces: ['rook'], squares: [], materialDelta: 0, confidence: 1, meta: { target: 'rook' } };
+  const attack = { ...safety, id: 'attacks_piece', pieces: ['rook', 'bishop'],
+    meta: { target: 'bishop', targetSquare: 'd5' } };
+  const args = { label: 'best', san: 'Rd1', replyUci: 'd5e4' };
+  assert.equal(rankFacts([safety, attack], args).primary.id, 'attacks_piece');
+  assert.equal(rankFacts([safety, { ...attack, id: 'gains_tempo', meta: { target: 'queen' } }], args).primary.id, 'gains_tempo');
+  assert.equal(rankFacts([safety, attack], { ...args, replyUci: 'e8g8' }).primary.id, 'saves_piece');
+  assert.equal(rankFacts([safety, attack], { ...args, san: 'Rd1+' }).primary.id, 'saves_piece');
+  assert.equal(rankFacts([safety, { ...attack, plyDepth: 2 }], args).primary.id, 'saves_piece');
+});
+
 test('rare templates retain readable, role-specific copy outside the cached coverage', () => {
   const samples = [
     ['backs_piece_with_pawn', 'misses', 'positional', { target: 'knight' }, /give the knight pawn support/],
@@ -1173,7 +1278,7 @@ test('mutually exposed queens are traded when each side captures on a different 
   const exchangeCloser = { label: 'best', fenBefore: after, uci: reply,
     previousCaptures: [{ to: 'f7', captured: 'q', fenBefore }],
     replyPv: ['f7c7', 'a8b8', 'b1c3', 'e8d8'] };
-  assert.equal(explainMove(exchangeOpener), 'This takes a queen and lets the other side take one in return.');
+  assert.equal(explainMove(exchangeOpener), 'This captures a queen.');
   assert.equal(explainMove(exchangeCloser), 'This trades queens.');
   assert.match(explainMove({ ...exchangeCloser, previousCaptures: [] }), /free queen/);
 });
@@ -1185,8 +1290,8 @@ test('moving an attacked piece does not save it when the reply forces its loss',
     playedScore: { cp: -861 }, replyScore: { cp: 861 },
     replyPv: ['b2b4', 'a5a6', 'd3a6', 'b8a6', 'a1b1', 'a6c5'],
   };
-  assert.doesNotMatch(explainMove(args), /queen to safety/);
-  assert.match(explainMove({ ...args, replyPv: [] }), /queen to safety/);
+  assert.doesNotMatch(explainMove(args), /queen to safety|saves the queen/);
+  assert.match(explainMove({ ...args, replyPv: [] }), /saves the queen from capture by the pawn on c5/);
 });
 
 test('material claims account for an opponent capture made before the payoff', () => {
@@ -1330,20 +1435,20 @@ test('a check and intervening recapture do not make the eventual victim safe', (
     fenBefore: 'r3k2r/pp2pp1p/3p2p1/8/4qP2/2B2RP1/P1P2K1n/R2Q4 b kq - 1 18',
     playedScore: { cp: 351 }, replyPv: ['d1f3', 'h2f3', 'c3h8', 'f3h2'],
   };
-  assert.match(explainMove({ ...args, replyPv: args.replyPv.slice(0, 2) }), /protects the threatened rook/);
-  assert.doesNotMatch(explainMove(args), /protects the threatened rook/);
+  assert.match(explainMove({ ...args, replyPv: args.replyPv.slice(0, 2) }), /protects the rook from the bishop on c3/);
+  assert.doesNotMatch(explainMove(args), /protects the (?:threatened )?rook/);
   const exchange = {
     label: 'best', uci: 'a4c6',
     fenBefore: 'r4rk1/5pp1/1qpbp1p1/3p4/Qp1Nn3/2P1P2P/PB3PP1/3RK2R w K - 0 19',
     replyPv: ['b6c6', 'd4c6', 'b4c3', 'b2c3', 'e4c3'],
   };
-  assert.doesNotMatch(explainMove(exchange), /protects the threatened pawn/);
+  assert.doesNotMatch(explainMove(exchange), /protects the (?:threatened )?pawn/);
   const tempo = {
     label: 'best', uci: 'f5d7',
     fenBefore: '1r2kb1r/p1qNpppp/1pB2n2/3P1b2/2p5/2N3P1/PP2PP1P/R1BQ1RK1 b k - 0 13',
     replyPv: ['c1f4', 'c7c8', 'f4b8', 'c8b8'],
   };
-  assert.doesNotMatch(explainMove(tempo), /protects the threatened rook/);
+  assert.doesNotMatch(explainMove(tempo), /protects the (?:threatened )?rook/);
 });
 
 test('a decisive capture takes priority over a quiet benefit or a check alone', () => {
@@ -1424,7 +1529,7 @@ test('a cross-square capture uncovered by vacating a square is a trade, not a fr
     previousCaptures: [{ to: 'c4', captured: 'r', fenBefore: first.fenBefore }],
     replyPv: ['c4f4', 'a3b2'], bestPv: ['e3a3', 'c4f4'],
   };
-  assert.equal(explainMove(first), 'This takes a rook and lets the other side take one in return.');
+  assert.equal(explainMove(first), 'This captures a rook.');
   assert.equal(explainMove(second), 'This trades rooks.');
 });
 
@@ -1484,7 +1589,7 @@ test('capturing an attacker does not claim to protect the previously threatened 
     fenBefore: 'r2q1rk1/pp2bppp/2n1pn2/2pp1b1p/3P2P1/1PN1PN2/PBQ1BP1P/R4RK1 b - - 0 15',
     replyPv: ['f3e5', 'c5d4'], bestPv: ['h5g4', 'f3e5'],
   };
-  assert.doesNotMatch(explainMove(args), /protects the threatened bishop/);
+  assert.doesNotMatch(explainMove(args), /protects the (?:threatened )?bishop/);
 });
 
 test('shared castling on the same wing is contrasted even when the better line castles later', () => {
@@ -1560,4 +1665,41 @@ test('recapturing the sole attacker of a piece is described as a recapture, not 
     playedScore: { cp: -173 }, bestScore: { cp: -173 },
   };
   assert.equal(explainMove(args), 'This recaptures the pawn.');
+});
+
+test('displayed coach copy keeps the claim, varies the wording and uses the viewer’s side', () => {
+  const args = {
+    label: 'best', ply: 26, uci: 'e7d6', replyPv: ['f4g5', 'h7h6'],
+    fenBefore: 'r2qr1k1/pp2bppp/2n2n2/3p3b/P2P1B2/2N2N1P/1P2BPP1/R2Q1RK1 b - - 2 13',
+  };
+  const ranked = explainCoach(args);
+  const variants = Array.from({ length: 4 }, (_, i) => renderDisplayedCoach(ranked, args, i));
+  assert.equal(new Set(variants).size, 4);
+  assert.ok(variants.every((text) => /bishop.*exchang|exchang.*bishop|trade (?:of )?bishops/i.test(text)));
+  assert.ok(variants.includes(displayedCoach(args)));
+  assert.equal(displayedCoach(args), displayedCoach(args));
+  assert.doesNotMatch(renderDisplayedCoach(ranked, { ...args, viewerSide: 'w' }, 2), /\byour\b/i);
+  assert.match(renderDisplayedCoach(ranked, { ...args, viewerSide: 'b' }, 2), /^Your move/);
+});
+
+test('fallback wording has six alternatives without adopting the viewer’s color', () => {
+  const args = { label: 'good', color: 'black', ply: 37, playedScore: { cp: 150 } };
+  const ranked = { primary: null, secondary: null };
+  const variants = Array.from({ length: 6 }, (_, i) => renderDisplayedCoach(ranked, args, i));
+  assert.equal(new Set(variants).size, 6);
+  assert.ok(variants.every((text) => /black/i.test(text) && !/\b(?:you|your|white)\b/i.test(text)));
+  const consecutive = Array.from({ length: 6 }, (_, i) => renderDisplayedCoach(ranked, { ...args, ply: args.ply + i }));
+  assert.equal(new Set(consecutive).size, 6);
+});
+
+test('missed fork wording keeps the targets, the prize and the missed opportunity', () => {
+  const claim = 'This misses a chance to win the bishop with a fork on the king and bishop.';
+  const variants = Array.from({ length: 4 }, (_, i) => styleCoachCopy(claim, { color: 'white' }, i));
+  assert.equal(new Set(variants).size, 4);
+  assert.equal(variants[0], 'A fork on the king and bishop could have won the bishop.');
+  for (const wording of variants) {
+    assert.match(wording, /(?:could have|chance to)/);
+    assert.match(wording, /(?:win|won) the bishop/);
+    assert.match(wording, /fork (?:on )?the king and bishop/);
+  }
 });

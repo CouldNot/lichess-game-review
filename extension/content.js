@@ -1,11 +1,10 @@
-// Content script on lichess.org. Watches one of your own games; when it ends, shows the
-// summary card. It never sends anything to the engine itself: the service worker checks
-// with lichess's API that the game is finished and yours before any analysis runs.
+// Shows the post-game summary for your own games and offers manual reviews on the
+// Analysis Board. The service worker verifies eligibility before starting analysis.
 (() => {
   // lichess game & analysis URLs:
   //   /game/{gameId}, /game/{gameId}/{white|black}, /game/{fullId}
   //   /{gameId}, /{gameId}/{white|black}, /{fullId}  (analysis board & direct game links)
-  const GAME_PATH = /^\/(?:game\/)?([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4}|\/(?:white|black))?\/?$/;
+  const GAME_PATH = /^\/(?:game\/)?([a-zA-Z0-9]{8})(?:[a-zA-Z0-9]{4}|\/(?:white|black)(?:\/analysis)?)?\/?$/;
   const NON_GAME_SLUGS = new Set([
     'training', 'practice', 'analysis', 'settings', 'timeline', 'streamer',
     'features', 'security', 'sponsors', 'messages', 'insights', 'calendar',
@@ -21,15 +20,30 @@
   });
   const log = (...a) => (debug === null ? pending.push(a) : debug && console.info('[lichess-game-review]', ...a));
   const match = location.pathname.match(GAME_PATH);
-  const colorHint = location.pathname.match(/\/(white|black)\/?$/)?.[1] ?? null;
+  const colorHint = location.pathname.match(/\/(white|black)(?:\/analysis)?\/?$/)?.[1] ?? null;
   const user = document.body?.dataset.user; // lichess sets <body data-user="{userId}"> when logged in
   const isBareSlug = match && !location.pathname.startsWith('/game/');
   const isGamePage = Boolean(match) && (!isBareSlug || (!NON_GAME_SLUGS.has(match[1].toLowerCase()) && Boolean(document.querySelector('cg-board, .analyse__board, .round__app__board'))));
   log('loaded on', location.pathname, isGamePage ? '(game/analysis page)' : '(not a game page)');
   if (!isGamePage) return;
-  if (!user) return log('not logged in (no body[data-user]); doing nothing');
   const gameId = match[1];
   const isAnalysisPage = () => Boolean(document.querySelector('.analyse__board, .analyse__tools, .tview2'));
+  const settings = globalThis.lgrSettings;
+  let cornerReviewButton;
+  let popupStats = settings.defaults.popupStats;
+  let activeCard = null;
+  let reviewEntryOffered = false;
+  settings.read().then((s) => { popupStats = s.popupStats; activeCard?.renderTiles(); }, () => {});
+  settings.subscribe((changes) => {
+    if (Object.hasOwn(changes, 'cornerReviewButton')) {
+      cornerReviewButton = changes.cornerReviewButton;
+      syncReviewEntry();
+    }
+    if (Object.hasOwn(changes, 'popupStats')) {
+      popupStats = changes.popupStats;
+      activeCard?.renderTiles();
+    }
+  });
   log('game page', gameId, 'user', user, 'analysis:', isAnalysisPage(), 'playing:', document.body.classList.contains('playing'),
     'finished at load:', Boolean(document.querySelector('.result-wrap')));
 
@@ -39,14 +53,33 @@
     best:      `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M12 4.3 L14.4 9.1 L19.7 9.9 L15.8 13.6 L16.8 18.9 L12 16.4 L7.2 18.9 L8.2 13.6 L4.3 9.9 L9.6 9.1 Z" fill="currentColor"/></svg>`,
     check:     `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M6.2 12.6 L10.2 16.6 L17.8 7.8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
     book:      `<svg viewBox="0 0 24 24" width="68%" height="68%" fill="currentColor" aria-hidden="true"><path d="M11.2 6.4C9.7 5.2 7.4 4.6 4.5 4.6c-.8 0-1.5.7-1.5 1.5v11.4c0 .8.7 1.5 1.5 1.5 2.7 0 4.9.5 6.7 1.6V6.4zm1.6 0v14.2c1.8-1.1 4-1.6 6.7-1.6.8 0 1.5-.7 1.5-1.5V6.1c0-.8-.7-1.5-1.5-1.5-2.9 0-5.2.6-6.7 1.8z"/></svg>`,
+    inaccuracy: `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M6.6 9.0 C6.6 7.1 7.9 5.9 9.6 5.9 C11.3 5.9 12.5 7.0 12.5 8.5 C12.5 9.9 11.5 10.6 10.5 11.3 C9.8 11.8 9.6 12.3 9.6 13.3" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="9.6" cy="17.5" r="1.55" fill="currentColor"/><rect x="15.9" y="5.0" width="2.8" height="8.8" rx="1.4" fill="currentColor"/><circle cx="17.3" cy="17.5" r="1.55" fill="currentColor"/></svg>`,
+    mistake:    `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M8.6 8.7 C8.6 6.6 10.1 5.2 12.1 5.2 C14.1 5.2 15.5 6.4 15.5 8.1 C15.5 9.7 14.3 10.6 13.1 11.4 C12.3 11.9 11.9 12.5 11.9 13.6" fill="none" stroke="currentColor" stroke-width="3.0" stroke-linecap="round"/><circle cx="11.9" cy="18.3" r="1.85" fill="currentColor"/></svg>`,
+    miss:       `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M7.2 7.2 L16.8 16.8 M16.8 7.2 L7.2 16.8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg>`,
+    blunder:    `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><path d="M4.9 9.1 C4.9 7.3 6.1 6.1 7.8 6.1 C9.5 6.1 10.6 7.1 10.6 8.6 C10.6 9.9 9.6 10.6 8.6 11.3 C7.9 11.8 7.7 12.3 7.7 13.3" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="7.7" cy="17.4" r="1.5" fill="currentColor"/><path d="M13.4 9.1 C13.4 7.3 14.6 6.1 16.3 6.1 C18.0 6.1 19.1 7.1 19.1 8.6 C19.1 9.9 18.1 10.6 17.1 11.3 C16.4 11.8 16.2 12.3 16.2 13.3" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><circle cx="16.2" cy="17.4" r="1.5" fill="currentColor"/></svg>`,
   };
   const LABELS = {
-    brilliant: { name: 'Brilliant', glyph: '!!', svg: ICONS.brilliant, color: '#1fb5a8' },
-    great:     { name: 'Great',     glyph: '!',  svg: ICONS.great,     color: '#4b8fd6' },
-    best:      { name: 'Best',      glyph: '★',  svg: ICONS.best,      color: '#5fae3e' },
-    excellent: { name: 'Excellent', glyph: '✓',  svg: ICONS.check,     color: '#86b84a' },
-    good:      { name: 'Good',      glyph: '✓',  svg: ICONS.check,     color: '#9bb37a' },
-    book:      { name: 'Book',      glyph: '≡',  svg: ICONS.book,      color: '#a88865' },
+    brilliant:  { name: 'Brilliant',  glyph: '!!', svg: ICONS.brilliant,  color: '#1fb5a8' },
+    great:      { name: 'Great',      glyph: '!',  svg: ICONS.great,      color: '#4b8fd6' },
+    best:       { name: 'Best',       glyph: '★',  svg: ICONS.best,       color: '#5fae3e' },
+    excellent:  { name: 'Excellent',  glyph: '✓',  svg: ICONS.check,      color: '#86b84a' },
+    good:       { name: 'Good',       glyph: '✓',  svg: ICONS.check,      color: '#9bb37a' },
+    book:       { name: 'Book',       glyph: '≡',  svg: ICONS.book,       color: '#a88865' },
+    inaccuracy: { name: 'Inaccuracy', glyph: '?!', svg: ICONS.inaccuracy, color: '#e6b422' },
+    mistake:    { name: 'Mistake',    glyph: '?',  svg: ICONS.mistake,    color: '#e58f2a' },
+    miss:       { name: 'Miss',       glyph: '✕',  svg: ICONS.miss,       color: '#e05a47' },
+    blunder:    { name: 'Blunder',    glyph: '??', svg: ICONS.blunder,    color: '#cc3333' },
+  };
+  const POPUP_ORDERS = {
+    best: ['brilliant', 'great', 'best', 'excellent', 'good', 'book'],
+    highlights: ['brilliant', 'blunder', 'great', 'miss', 'mistake', 'best', 'inaccuracy', 'excellent', 'good', 'book'],
+    mistakes: ['blunder', 'miss', 'mistake', 'inaccuracy'],
+  };
+  const selectPopupCounters = (summary, mode) => {
+    const counts = summary?.counts;
+    if (!counts) return summary?.popup ?? [];
+    const order = POPUP_ORDERS[mode] ?? POPUP_ORDERS.best;
+    return order.filter((l) => counts[l] > 0).slice(0, 3).map((l) => ({ label: l, count: counts[l] }));
   };
   const STATUS_TEXT = {
     mate: 'By checkmate', resign: 'By resignation', outoftime: 'On time', timeout: 'Opponent left the game',
@@ -76,15 +109,17 @@
   const playing = () => document.body.classList.contains('playing');
 
   function offerSummary() {
-    // Finished game: on the Analysis Board, show the docked sidebar button;
-    // on a finished non-analysis game page, open the summary popup by default.
-    const mine = document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`);
-    chrome.storage.local.get('testMode').then(({ testMode }) => {
-      log('finished game; your name on the page:', Boolean(mine), 'test mode:', Boolean(testMode));
-      if (!(mine || testMode)) return;
-      if (isAnalysisPage()) showPill();
-      else startReview(false);
-    });
+    if (isAnalysisPage()) {
+      showPill();
+    } else if (user && document.querySelector(`main a[href$="/@/${CSS.escape(user)}" i]`)) {
+      offerPostGamePopup(false);
+    }
+  }
+
+  async function offerPostGamePopup(justEnded) {
+    const { postGamePopup } = await settings.read().catch(() => settings.defaults);
+    if (postGamePopup) startReview(justEnded);
+    else showPill();
   }
 
   // Check if we just navigated here from the post-game popup's "Game Review" button.
@@ -112,16 +147,17 @@
 
   if (isAnalysisPage() && consumeAutoOpen()) {
     startReview(false, { autoOpenReview: true });
-  } else if (resultShown() || isAnalysisPage()) {
+  } else if (resultShown()) {
     offerSummary();
   } else {
-    const wasPlaying = playing();
+    const wasPlaying = Boolean(user) && playing();
     const observer = new MutationObserver(() => {
       if (!resultShown()) return;
       observer.disconnect();
-      const ownControls = wasPlaying || Boolean(document.querySelector('.rcontrols, .follow-up'));
-      log('result appeared; your game just ended:', ownControls);
-      if (ownControls) startReview(true);
+      const ownControls = Boolean(user) && !isAnalysisPage()
+        && (wasPlaying || Boolean(document.querySelector('.rcontrols, .follow-up')));
+      log('result appeared; post-game controls:', ownControls);
+      if (ownControls) offerPostGamePopup(true);
       else offerSummary(); // e.g. an analysis page that rendered after load
     });
     observer.observe(document.body, { childList: true, subtree: true });
@@ -135,11 +171,26 @@
     return m && m.length >= 3 ? (0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2]) > 140 : false;
   }
 
-  function showPill() {
-    if (document.getElementById('lgr-entry-host')) return;
+  async function showPill() {
+    reviewEntryOffered = true;
+    if (cornerReviewButton === undefined) {
+      const saved = await settings.read().catch(() => settings.defaults);
+      cornerReviewButton ??= saved.cornerReviewButton;
+    }
+    syncReviewEntry();
+  }
+
+  function syncReviewEntry() {
+    if (!reviewEntryOffered) return;
     // Only dock inside Lichess's sidebar on the Analysis Board (.analyse__tools is a flex column;
     // .round__app__table on a finished game page is a CSS grid where prepending overlaps player names).
     const analysisSidebar = document.querySelector('.analyse__tools');
+    const existing = document.getElementById('lgr-entry-host');
+    if (!analysisSidebar && !cornerReviewButton) {
+      existing?.remove();
+      return;
+    }
+    if (existing) return;
     const isLight = detectLightTheme();
     const host = document.createElement('div');
     host.id = 'lgr-entry-host';
@@ -181,6 +232,7 @@
       document.body.append(host);
     }
     root.querySelector('button').addEventListener('click', () => {
+      reviewEntryOffered = false;
       host.remove();
       startReview(false, { autoOpenReview: isAnalysisPage() });
     });
@@ -224,7 +276,12 @@
     const p = connect();
     const onMessage = (msg) => {
       log('message', msg.type, msg.type === 'progress' ? `${msg.done}/${msg.total}` : (msg.reason ?? msg.detail ?? ''));
-      if (msg.type === 'ineligible') { card?.remove(); loader?.remove(); if (!justEnded) showPill(); }
+      if (msg.type === 'ineligible') {
+        p.onMessage.removeListener(onMessage);
+        card?.remove();
+        loader?.remove();
+        if (!justEnded) showPill();
+      }
       else if (msg.type === 'meta') { autoMeta = msg.meta; card?.setMeta(msg.meta); }
       else if (msg.type === 'progress') { card?.setProgress(msg.done, msg.total); loader?.setProgress(msg.done, msg.total); }
       else if (msg.type === 'result') {
@@ -246,7 +303,7 @@
     };
     p.onMessage.addListener(onMessage);
     log('requesting review', { gameId, justEnded, autoOpenReview });
-    p.postMessage({ type: 'review', gameId, user, justEnded, colorHint });
+    p.postMessage({ type: 'review', gameId, user, justEnded, colorHint, allowSpectator: autoOpenReview });
   }
 
   function createCard() {
@@ -310,7 +367,12 @@
       spinTimer = setInterval(renderSlots, 220);
     }
 
-    const remove = () => { stopSpin(); host.remove(); document.removeEventListener('keydown', onKey); };
+    const remove = () => {
+      stopSpin();
+      if (activeCard === api) activeCard = null;
+      host.remove();
+      document.removeEventListener('keydown', onKey);
+    };
     const dismiss = () => { remove(); if (!isAnalysisPage()) showPill(); };
     const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
     $('.close').addEventListener('click', dismiss);
@@ -332,18 +394,14 @@
     }
 
     document.body.append(host);
-    return {
+    const api = {
       remove,
       setMeta(meta) {
         lastMeta = meta;
         myColor = meta.color;
         const won = meta.winner === meta.color;
-        const side = meta.color === 'white' ? 'White' : 'Black';
-        $('.title').textContent = meta.spectating
-          ? (meta.winner == null ? 'Draw' : `${meta.winner === 'white' ? 'White' : 'Black'} won`)
-          : meta.winner == null ? 'Draw' : won ? 'You won!' : 'You lost';
-        if (meta.spectating) $('.subtitle').dataset.prefix = `Test mode · ${side}'s moves`;
-        $('.subtitle').textContent = [$('.subtitle').dataset.prefix, STATUS_TEXT[meta.status]].filter(Boolean).join(' · ');
+        $('.title').textContent = meta.winner == null ? 'Draw' : won ? 'You won!' : 'You lost';
+        $('.subtitle').textContent = STATUS_TEXT[meta.status] ?? '';
         const me = meta[meta.color];
         if (meta.rated && typeof me.rating === 'number') {
           const diff = me.ratingDiff ?? 0;
@@ -363,15 +421,15 @@
         $('.fill').style.width = `${pct}%`;
         $('.pct').textContent = `${pct}%`;
       },
-      setResult(review) {
-        stopSpin();
-        lastReview = review;
-        $('.progress').hidden = true;
-        const counters = review.summary[myColor].popup;
+      renderTiles() {
+        if (!lastReview || !myColor) return;
+        const counters = selectPopupCounters(lastReview.summary[myColor], popupStats);
         const tiles = $('.tiles');
         tiles.innerHTML = '';
         if (!counters.length) {
-          tiles.innerHTML = '<p class="empty">No standout moves this time.</p>';
+          tiles.innerHTML = popupStats === 'mistakes'
+            ? '<p class="empty">No mistakes or misses this game!</p>'
+            : '<p class="empty">No standout moves this time.</p>';
         }
         counters.forEach(({ label, count }, idx) => {
           const l = LABELS[label];
@@ -384,6 +442,12 @@
           tile.querySelector('.name').textContent = l.name;
           tiles.append(tile);
         });
+      },
+      setResult(review) {
+        stopSpin();
+        lastReview = review;
+        $('.progress').hidden = true;
+        api.renderTiles();
         $('.review').disabled = false;
         backdrop.hidden = false;
       },
@@ -397,6 +461,8 @@
         place();
       },
     };
+    activeCard = api;
+    return api;
   }
 
   const CSS_TEXT = `

@@ -293,8 +293,16 @@
     if (activeInstance) activeInstance.destroy();
 
     const plies = review.plies || [];
-    const keyIndices = [];
-    plies.forEach((p, idx) => { if (p.keyMoment) keyIndices.push(idx + 1); });
+    const settings = globalThis.lgrSettings;
+    let preferences = settings.defaults;
+    const ownColor = meta?.spectating ? null : meta?.color;
+    const errorLabels = new Set(['mistake', 'miss', 'blunder']);
+    const keyIndices = () => plies.flatMap((p, index) => {
+      const { reviewScope } = preferences;
+      const included = reviewScope === 'errors' ? errorLabels.has(p.label)
+        : p.keyMoment && (reviewScope === 'both' || !ownColor || p.color === ownColor);
+      return included ? [index + 1] : [];
+    });
     let currentPly = 0;
     let inVariation = false;
     let activeVarPly = null;
@@ -372,9 +380,10 @@
           if (info.svg) badge.innerHTML = info.svg;
           else badge.textContent = info.glyph;
           badge.style.background = info.color;
-          badge.title = `${info.name}: ${p.explanation || p.san}`;
           el.append(badge);
         }
+        const title = `${info.name}: ${(preferences.coachComments && p.explanation) || p.san}`;
+        if (badge.title !== title) badge.title = title;
       }
     }
 
@@ -491,6 +500,7 @@
               <span class="eval-pill">0.00</span>
             </div>
             <div class="coach-note" hidden></div>
+            <div class="coach-best" hidden></div>
             <div class="coach-extra" hidden>
               <button class="coach-action" type="button">Return to game</button>
             </div>
@@ -699,6 +709,8 @@
     const $ = (s) => root.querySelector(s);
 
     const myColor = meta?.color || 'white';
+    const urlSide = location.pathname.match(/\/(white|black)\/?$/)?.[1];
+    const viewerSide = !meta?.spectating && urlSide === meta?.color ? { white: 'w', black: 'b' }[urlSide] : null;
     let activeTab = 'summary';
 
     function setTab(tab) {
@@ -747,7 +759,7 @@
         badgeEl.hidden = true;
         arrowEl.setAttribute('hidden', '');
         const visible = !suppressObserver && readLichessActivePly() === currentPly - 1;
-        drawCoachVisuals(visualsEl, visible && p.coachHint ? [p.coachHint] : [], flipped, 'before');
+        drawCoachVisuals(visualsEl, visible && preferences.coachingArrows && p.coachHint ? [p.coachHint] : [], flipped, 'before');
         return;
       }
       const info = META_LABELS[p.label] || META_LABELS.best;
@@ -768,12 +780,12 @@
       badgeEl.style.top = `${row * 12.5}%`;
 
       const hint = hintMoveForPly(p);
-      let arrow = automaticHintArrow(p);
-      if (bestArrowOverride === true && hint) {
+      let arrow = preferences.coachingArrows ? automaticHintArrow(p) : null;
+      if (preferences.coachingArrows && bestArrowOverride && hint && !hint.before) {
         arrow = { from: hint.uci.slice(0, 2), to: hint.uci.slice(2, 4), color: 'green' };
       }
       // The existing hint has priority. Coaching previews stay on their witnessed board.
-      drawCoachVisuals(visualsEl, arrow || isAnimating || suppressObserver ? [] : p.coachVisuals ?? [], flipped);
+      drawCoachVisuals(visualsEl, !preferences.coachingArrows || arrow || isAnimating || suppressObserver ? [] : p.coachVisuals ?? [], flipped);
       if (arrow) {
         arrowEl.setAttribute('stroke', ARROW_COLORS[arrow.color] || ARROW_COLORS.green);
         arrowEl.setAttribute('marker-end', `url(#lgr-head-${arrow.color})`);
@@ -832,29 +844,31 @@
         return;
       }
       const token = typeToken;
-      if (typeof p.explanation === 'string') {
+      if (preferences.coachComments && typeof p.explanation === 'string') {
         streamCoachText(coachNote, p.explanation, plyIdx, token);
         return;
       }
       coachNote.hidden = true;
       coachNote.textContent = '';
-      if (!p.explainArgs) return;
-      chrome.runtime.sendMessage({ type: 'explain', args: p.explainArgs }, (res) => {
+      if (!p.explainArgs || typeof p.explanation === 'string') return;
+      chrome.runtime.sendMessage({ type: 'explain', args: { ...p.explainArgs, gameId: meta?.gameId, viewerSide } }, (res) => {
         if (chrome.runtime.lastError) return;
         const text = typeof res?.text === 'string' ? res.text : '';
         p.explanation = text;
         p.explainBranch = res?.branch ?? null;
         p.coachVisuals = res?.visuals ?? [];
         p.coachHint = res?.bestPreview ?? null;
-        if (token === typeToken && activeInstance) renderState();
+        if (token === typeToken && activeInstance?.destroy === destroy) renderState();
       });
     }
 
     function hintMoveForPly(p) {
       if (!p) return null;
-      if (inVariation && p.reply) return { uci: p.reply, tip: 'best continuation' };
+      if (inVariation && p.reply) return { uci: p.reply, san: p.replySan, tip: 'best continuation' };
       const alternative = p.coachHint;
-      if (!inVariation && alternative) return { uci: alternative.uci, tip: 'best move', before: true };
+      if (!inVariation && alternative && alternative.uci !== p.uci) {
+        return { uci: alternative.uci, san: alternative.uci === p.best ? p.bestSan : null, tip: 'best move', before: true };
+      }
       return null;
     }
 
@@ -911,8 +925,9 @@
         coachExtra.hidden = !inVariation;
       }
 
-      const nextKey = keyIndices.find((k) => k > currentPly);
-      const prevKey = [...keyIndices].reverse().find((k) => k < currentPly);
+      const keys = keyIndices();
+      const nextKey = keys.find((k) => k > currentPly);
+      const prevKey = keys.findLast((k) => k < currentPly);
       $('.review-view .key-prev').disabled = isAnimating || prevKey == null;
       $('.review-view .key-next').disabled = isAnimating || nextKey == null;
 
@@ -920,13 +935,24 @@
       const hintBtn = $('.review-view .hint-btn');
       const hint = hintMoveForPly(p);
       const hasBest = Boolean(hint);
+      const automatic = preferences.bestMoveReveal === 'automatic';
+      const canToggle = hasBest && (!automatic || preferences.coachingArrows);
       const showingBest = hasBest && (bestArrowOverride || beforeHint);
-      hintBtn.hidden = !hasBest;
-      controlsEl.classList.toggle('has-hint', hasBest);
-      hintBtn.disabled = isAnimating || !hasBest;
+      const bestNote = $('.coach-best');
+      const showBestNote = !isAnimating && hasBest && (showingBest || automatic);
+      bestNote.hidden = !showBestNote;
+      bestNote.textContent = showBestNote
+        ? `${hint.before ? 'Best move' : 'Best continuation'}: ${hint.san || hint.uci}` : '';
+      hintBtn.hidden = !canToggle;
+      controlsEl.classList.toggle('has-hint', canToggle);
+      hintBtn.disabled = isAnimating || !canToggle;
       hintBtn.classList.toggle('active', showingBest);
       hintBtn.setAttribute('aria-pressed', String(showingBest));
-      hintBtn.dataset.tip = showingBest ? `Hide ${hint.tip} (H)` : `Show ${hint ? hint.tip : 'best move'} (H)`;
+      const hintAction = automatic && preferences.coachingArrows
+        ? (showingBest ? 'Hide hint on board' : 'Show hint on board')
+        : (showingBest ? `Hide ${hint.tip}` : `Show ${hint?.tip || 'best move'}`);
+      hintBtn.dataset.tip = `${hintAction} (H)`;
+      hintBtn.setAttribute('aria-label', hintAction);
 
       decorateLichessMoves();
       syncBoardOverlay();
@@ -1000,12 +1026,12 @@
 
     function nextKeyMoment() {
       if (isAnimating) return;
-      const next = keyIndices.find((k) => k > currentPly);
+      const next = keyIndices().find((k) => k > currentPly);
       if (next != null) animateToPly(next);
     }
     function prevKeyMoment() {
       if (isAnimating) return;
-      const prev = [...keyIndices].reverse().find((k) => k < currentPly);
+      const prev = keyIndices().findLast((k) => k < currentPly);
       if (prev != null) animateToPly(prev);
     }
 
@@ -1027,8 +1053,8 @@
       if (isAnimating) return;
       const p = inVariation ? activeVarPly : (currentPly > 0 ? plies[currentPly - 1] : null);
       const hint = hintMoveForPly(p);
-      if (!hint) return;
-      if (hint.before) {
+      if (!hint || (!preferences.coachingArrows && preferences.bestMoveReveal === 'automatic')) return;
+      if (hint.before && preferences.coachingArrows) {
         beforeHint = !beforeHint;
         navigateAndSync(currentPly - Number(beforeHint));
       } else bestArrowOverride = !bestArrowOverride;
@@ -1129,7 +1155,26 @@
     window.addEventListener('scroll', syncBoardOverlay, true);
     window.addEventListener('hashchange', syncFromLichess);
 
+    const applyPreferences = (next) => {
+      if (next.coachingArrows !== preferences.coachingArrows) bestArrowOverride = false;
+      preferences = next;
+      if (beforeHint && !next.coachingArrows) {
+        beforeHint = false;
+        navigateAndSync(currentPly);
+      }
+      renderState();
+    };
+    let updatedPreferences = {};
+    const unsubscribe = settings.subscribe((changes) => {
+      updatedPreferences = { ...updatedPreferences, ...changes };
+      applyPreferences({ ...preferences, ...changes });
+    });
+    settings.read().then((saved) => {
+      if (activeInstance?.destroy === destroy) applyPreferences({ ...saved, ...updatedPreferences });
+    }, () => {});
+
     function destroy() {
+      unsubscribe();
       stopAnimation();
       moveObserver.disconnect();
       orientObserver?.disconnect();
@@ -1213,8 +1258,8 @@
       display: inline-flex; align-items: center; justify-content: center; }
     .coach-icon.wide { font-size: 16px; }
     .coach-move { flex: 1; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
-    .coach-note { font-size: 14px; font-weight: 400; color: #dedcd8; line-height: 1.4; padding-left: 40px; }
-    .coach-note[hidden] { display: none; }
+    .coach-note, .coach-best { font-size: 14px; font-weight: 400; color: #dedcd8; line-height: 1.4; padding-left: 40px; }
+    .coach-note[hidden], .coach-best[hidden] { display: none; }
     .coach-extra { display: flex; align-items: center; padding-left: 40px; }
     .coach-extra[hidden] { display: none; }
     .coach-action { border: 0; background: none; padding: 0; cursor: pointer; font-family: inherit;
@@ -1278,7 +1323,7 @@
     .bar.light .close { color: #78746e; }
     .bar.light .close:hover { color: #1f1d1a; }
     .bar.light .coach { background: #ffffff; }
-    .bar.light .coach-note { color: #423f3b; }
+    .bar.light .coach-note, .bar.light .coach-best { color: #423f3b; }
     .bar.light .coach-action { color: #2b6cb0; }
     .bar.light .coach-action:hover { color: #1d4f85; }
     .bar.light .eval-pill { background: #edebe9; color: #33302d; }

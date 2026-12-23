@@ -1,9 +1,9 @@
 import { Chess } from '../../vendor/chess.js';
 import { MATERIAL } from '../config.js';
 import { exchangeGain } from '../exchange.js';
-import { NAMES, RAYS, toMoveObj } from '../explain/board.js';
+import { NAMES, RAYS, netCaptureValue, toMoveObj } from '../explain/board.js';
 import {
-  createsPassedPawn, isPassedPawn, isOpenOrSemiOpenFile, isCompletelyOpenFile, passedPawnBlockade, overloadAtCapture, coordinatesSliders, detectAddedPressure, tempoAttack, preparesCastling, connectsRooks,
+  createsPassedPawn, isPassedPawn, isOpenOrSemiOpenFile, isCompletelyOpenFile, passedPawnBlockade, overloadAtCapture, coordinatesSliders, detectAddedPressure, tempoAttack, preparesCastling, connectsRooks, newCaptureThreat,
 } from '../explain/positional.js';
 import { isKnightOutpost, firstPieceAlongRay } from '../explain/tactics.js';
 import { inspectCoachMotifs } from '../explain/puzzler.js';
@@ -828,19 +828,26 @@ function attackRelationship(node, target) {
   const equal = VALUES[piece] === VALUES[target.type];
   const evidence = { target: NAMES[target.type], targetId: target.square, targetSquare: target.square,
     beforeCount: previous.length, count: current.length, defenders, checker };
-  if (checker) {
-    const accepts = equal && legalMove(new Chess(after.fen()), target.square + to);
-    if (accepts?.captured === piece && exchangeGain(new Chess(accepts.after), to) >= VALUES[target.type]) {
-      return { id: 'offers_trade', meta: { ...evidence, acceptance: accepts.lan } };
-    }
-    return null;
-  }
   const probe = asTurn(after, color);
-  const takes = legalMove(probe, to + target.square);
-  if (!takes?.captured) return null;
-  const gain = VALUES[target.type] - exchangeGain(probe, target.square);
+  if (!checker && !legalMove(probe, to + target.square)?.captured) return null;
+  const gain = checker ? 0 : VALUES[target.type] - exchangeGain(probe, target.square);
   const adds = current.length > previous.length && previous.some((sq) => current.includes(sq));
-  if (adds && (gain > 0 || current.length > defenders)) return { id: 'adds_attacker', meta: evidence };
+  if (!checker && adds && (gain > 0 || current.length > defenders)) return { id: 'adds_attacker', meta: evidence };
+  if (equal && !move.captured && after.attackers(to, target.color).includes(target.square)) {
+    const accepts = legalMove(new Chess(after.fen()), target.square + to);
+    if (accepts?.captured === piece && !accepts.promotion) {
+      const accepted = new Chess(accepts.after);
+      const replies = accepted.moves({ verbose: true }).filter((reply) => reply.captured);
+      const recapture = replies.find((reply) => reply.to === to && !reply.promotion
+        && settledMaterial(traceLine(after.fen(), [accepts.lan, reply.lan]), color) === 0);
+      const punishment = replies.some((reply) => reply.to !== to && VALUES[reply.captured] > VALUES[piece]
+        && netCaptureValue(reply) > VALUES[piece]);
+      if (recapture && !punishment) {
+        return { id: 'offers_trade', meta: { ...evidence, acceptance: accepts.lan, recapture: recapture.lan } };
+      }
+    }
+  }
+  if (checker) return null;
   if (equal && defenders) return { id: 'challenges_piece', meta: evidence };
   if (gain <= 0 || gain <= canCapture(before, target.square)) return null;
   return { id: 'attacks_piece', meta: evidence };
@@ -1103,10 +1110,8 @@ function compareQuietMoves(played, best, add) {
       && (cell.type !== 'p' || piece !== 'p'));
     for (const target of targets) {
       const attack = attackRelationship(better, target);
-      if (!attack || actual.after.attackers(target.square, color).length >= attack.meta.count) continue;
-      if (attack.id === 'offers_trade') {
-        add(attack.id, 'trade', better, [name, NAMES[target.type]], [from, to, target.square], { ...attack.meta, piece: name });
-      } else place(attack.id, attack.meta, [from, to, target.square], [name, NAMES[target.type]]);
+      if (!attack || attack.id === 'offers_trade' || actual.after.attackers(target.square, color).length >= attack.meta.count) continue;
+      place(attack.id, attack.meta, [from, to, target.square], [name, NAMES[target.type]]);
     }
   }
 }
@@ -1278,7 +1283,9 @@ function positionalFacts(nodes, ply, add) {
     if (risk > 0 && canCapture(after, destination) === 0
       && (reply?.victimId !== mover || exchangeAfter(reply) > 0 || !canCapture(reply.after, destination))) {
       const id = destination === to ? 'saves_piece' : cutsAttack && !move.captured ? 'blocks_attack' : 'defends_piece';
-      ready(id, { target: NAMES[p.type], targetId: p.square, risk, positionSquares: [destination] },
+      const [attackerSquare] = beforeAttackers;
+      const threat = beforeAttackers.length === 1 ? { piece: NAMES[before.get(attackerSquare).type], square: attackerSquare } : undefined;
+      ready(id, { target: NAMES[p.type], targetId: p.square, risk, threat, positionSquares: [destination] },
         [from, to, p.square], [NAMES[p.type]]);
     }
   }
@@ -1531,6 +1538,7 @@ export function extractFacts(args) {
   const facts = [];
   const comparison = [];
   const lines = { played: [], best: [] };
+  let materialComparison;
   if (!fenBefore && !fenAfter) return { facts, comparison, lines };
   const ply = args.ply ?? 20;
   const responseLine = replyUci || replyPv?.length ? lineWith(replyUci, replyPv)
@@ -1561,6 +1569,16 @@ export function extractFacts(args) {
       own('only_legal_move', 'positional', played[0], [], [played[0].move.to]);
     }
     extractMoveConcepts(played, 0, ply, bestUci === uci ? args.bestScore ?? args.playedScore : args.playedScore, own);
+    const [root] = played;
+    if (IMMEDIATE_MOVE_LABELS.has(label) && facts.some((fact) => fact.plyDepth === 0 && PROTECTION_FACTS.has(fact.id))) {
+      const threat = newCaptureThreat(root.before, root.after, root.move);
+      if (threat) own('builds_pressure', 'positional', root, [threat.target],
+        [root.move.to, threat.targetId], threat);
+    }
+    if (IMMEDIATE_MOVE_LABELS.has(label) && root.victim && !root.move.promotion) {
+      own('captures_piece', 'trade', root, [NAMES[root.move.captured]], [root.move.from, root.victim],
+        { target: NAMES[root.move.captured], targetId: root.victimId, capturePly: 0 });
+    }
     if (IMMEDIATE_MOVE_LABELS.has(label) && !facts.some(({ id, plyDepth }) => id === 'fork' && plyDepth === 0)) {
       witnessedCheckingFork(played[0], own);
     }
@@ -1577,7 +1595,7 @@ export function extractFacts(args) {
       for (const fact of facts.filter((f) => f.branch === 'played'
         && ['saves_piece', 'defends_piece', 'blocks_attack'].includes(f.id) && f.meta.risk >= 3)) {
         prevented('prevents_material_loss', 'tactic', played[0], fact.pieces, fact.squares,
-          { target: fact.meta.target, targetId: fact.meta.targetId, action: fact.id }, fact.meta.risk);
+          { target: fact.meta.target, targetId: fact.meta.targetId, threat: fact.meta.threat, action: fact.id }, fact.meta.risk);
       }
     }
     soundSacrifice(played, args, own);
@@ -1602,8 +1620,12 @@ export function extractFacts(args) {
     if (played.length && ['blunder', 'mistake', 'miss', 'inaccuracy'].includes(label)) {
       compareQuietMoves(played, best, missed);
     }
-    if (played[0]?.victim && played[0].victim === best[0].victim && played[0].move.piece !== best[0].move.piece
-      && settledMaterial(best, best[0].move.color) >= settledMaterial(played, played[0].move.color)) {
+    if (ERROR_LABELS.has(label) && played[0]) {
+      const { color } = played[0].move;
+      materialComparison = { played: settledMaterial(played, color), best: settledMaterial(best, color) };
+    }
+    if (ERROR_LABELS.has(label) && played[0]?.victimId && played[0].victimId === best[0].victimId
+      && played[0].move.piece !== best[0].move.piece) {
       const { move } = best[0];
       missed('changes_capturer', 'positional', best[0], [NAMES[move.piece], NAMES[move.captured]], [move.from, move.to],
         { piece: NAMES[move.piece], target: NAMES[move.captured], targetId: best[0].victimId });
@@ -1634,5 +1656,5 @@ export function extractFacts(args) {
       }
     }
   }
-  return { facts, comparison, lines };
+  return { facts, comparison, lines, materialComparison };
 }

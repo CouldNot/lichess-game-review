@@ -42,7 +42,13 @@ See the [full benchmarks](BENCHMARKS.md) for the datasets and key-moment results
 
 Run `npm ci` and `npm run build`. Then open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
 
-Sign in to Lichess and finish a standard game. Select **Game Review** to open the full review.
+For your own finished games, sign in to Lichess to see the post-game summary. To review another player’s finished standard game, open its Analysis Board and click **Game Review** in the sidebar.
+
+## Publish an update
+
+Check the published version in the Chrome Web Store dashboard and make sure the latest released source is on GitHub before making changes. Bump the version in `extension/manifest.json` and run `npm version <new-version> --no-git-tag-version` to update both npm metadata files.
+
+Run `npm ci`, `npm run build`, `npm test`, and `npm run release:check -- <published-version>`. Load the unpacked extension and check the toolbar icon, settings popup, and a completed game review. Commit and push the release source, then ZIP the contents of `extension/` with `manifest.json` at the archive root and upload that ZIP. Keep the release ZIP or tag the corresponding source commit in GitHub for recovery.
 
 ## About
 

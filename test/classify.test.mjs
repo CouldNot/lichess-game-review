@@ -114,6 +114,21 @@ test('popup shows first three non-zero positive categories', () => {
   assert.deepEqual(popupCounters(countLabels(['blunder'])), []);
 });
 
+test('popup supports highlights and mistakes display modes', () => {
+  const wild = countLabels(['brilliant', 'best', 'best', 'blunder', 'blunder', 'mistake', 'mistake', 'mistake']);
+  assert.deepEqual(popupCounters(wild, 'highlights'), [
+    { label: 'brilliant', count: 1 }, { label: 'blunder', count: 2 }, { label: 'mistake', count: 3 },
+  ]);
+  const clean = countLabels(['great', 'best', 'best', 'excellent']);
+  assert.deepEqual(popupCounters(clean, 'highlights'), [
+    { label: 'great', count: 1 }, { label: 'best', count: 2 }, { label: 'excellent', count: 1 },
+  ]);
+  assert.deepEqual(popupCounters(wild, 'mistakes'), [
+    { label: 'blunder', count: 2 }, { label: 'mistake', count: 3 },
+  ]);
+  assert.deepEqual(popupCounters(clean, 'mistakes'), []);
+});
+
 test('2-move rook skewer after opponent error stays Blunder (not Miss) and explains skewer', () => {
   const fenBefore = '2k4r/pRp2pp1/3r1p2/8/2P2n2/8/P3P1BP/1R5K b - - 0 27';
   const fenAfter = '2k4r/pRp2pp1/3r1p2/8/2P5/8/P3n1BP/1R5K w - - 0 28';

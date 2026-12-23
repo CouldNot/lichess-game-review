@@ -1,6 +1,6 @@
 // Every tunable number lives here. Changing any of them must bump CONFIG_VERSION,
 // which invalidates cached reviews (results are cached per version).
-export const CONFIG_VERSION = '165';
+export const CONFIG_VERSION = '166';
 
 export const ENGINE = {
   name: 'stockfish-19-lite-single',
@@ -88,8 +88,13 @@ export const CLASSIFY = {
   bucket: BUCKET,
 };
 
-// Popup: first three non-zero categories in this order.
+// Popup: first three non-zero categories for each display mode.
 export const POPUP_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book'];
+export const POPUP_ORDERS = {
+  best: POPUP_ORDER,
+  highlights: ['brilliant', 'blunder', 'great', 'miss', 'mistake', 'best', 'inaccuracy', 'excellent', 'good', 'book'],
+  mistakes: ['blunder', 'miss', 'mistake', 'inaccuracy'],
+};
 
 // Lichess game statuses that mean "the game is over". Anything else (created, started, ...)
 // is treated as in progress and the engine must not run.

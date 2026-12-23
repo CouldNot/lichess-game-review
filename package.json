@@ -1,12 +1,13 @@
 {
   "name": "lichess-game-review",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "private": true,
-  "description": "Game Review for Lichess adds post-game analysis and coaching to lichess.org.",
+  "description": "Review your Lichess.org games for free! See your brilliant moves and learn from your mistakes with analysis 100% on your computer.",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "build": "node scripts/build-vendor.mjs",
+    "release:check": "node scripts/check-release.mjs",
     "build:book": "node scripts/build-book.mjs",
     "test": "node --test test/*.test.mjs",
     "bench:coach": "node scripts/bench-coach.mjs",
